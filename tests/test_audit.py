@@ -224,3 +224,9 @@ def test_relayout_keeps_other_sheets(env):
     a = sheet.compose(p, r)
     b = sheet.compose(p, r, a[0].fmt, a[1:])
     assert len(b) == len(a) and b[1:] == a[1:] and [t.s for t in b[0].txts] == [t.s for t in a[0].txts]
+
+
+def test_every_data_file_is_packed(env):
+    """Файл в data, которого нет в сборке, ломает установленную программу, а тесты из исходников этого не видят. icon.png нужна только README."""
+    spec = (env.root / "installer/vk.spec").read_text("utf-8")
+    assert [f.name for f in (env.root / "data").iterdir() if f"\"{f.name}\"" not in spec and f.name not in ("examples", "icon.png")] == []
