@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFileDialog,
 
 from vkcore import docs, gaps, water
 from vkcore.schema import CONS, CONS_NORM, FIRE_ZONE, GROUPS, READY_ZONE, SEG, ZONE, F, fire_by_zones, new_zone
-from vkcore.units import LS, M3H, fmt
+from vkcore.units import LS, M3H, M_PER_MPA, fmt
 
 from .state import State
 from .style import C
@@ -389,6 +389,8 @@ class ZonesPage(Page):
         self.grid.setContentsMargins(16, 12, 16, 14)
         self.grid.setHorizontalSpacing(12)
         self.box.addWidget(self.card)
+        self.regs = label("", "sub", True)
+        self.box.addWidget(self.regs)
         self.box.addStretch(1)
         st.replaced.connect(self.rebuild)
         st.changed.connect(self.sync)
@@ -411,7 +413,10 @@ class ZonesPage(Page):
 
     def marks(self) -> None:
         """Что программа взяла вместо пустого, и чего не хватает."""
-        used = {g.key: g for g in self.st.result.gaps}
+        r = self.st.result
+        used = {g.key: g for g in r.gaps}
+        out = [f"Зона {z.n}: на выходе регулятор, настройка {fmt(z.prv_set / M_PER_MPA)} МПа" for z in r.zones if z.prv] + [z.reg_text for z in r.zones if z.regs]
+        self.regs.setText("Регуляторы давления (предел у прибора 0,45 МПа). " + "; ".join(out).rstrip(".") + ". Настройка и количество — на странице «Насосная»." if out else "")
         for (j, k), e in self.eds.items():
             g = used.get(f"zone{j}.{k}")
             if isinstance(e.w, QLineEdit) and e.w.isEnabled():

@@ -16,10 +16,12 @@ def test_two(env):
     assert "fire:reserve" in codes(r, WARN)                 # ТЗ, раздел 11: нулевой запас В2 — предупреждение
     x, z = r.x, r.zones[1]
     # напор 2-й зоны вручную от отметки ТУ, ведущая система Т3
-    hand = (52.1 + 0.9) + x["dh_in"] + x["dh_m"] + 5.0 + (1.0 + 2.0) + 6.5 + 20
+    rd = (x["q_in"] * 3600 / 45) ** 2 * 10.197                 # регулятор на вводе DN65, Kv 45: максимум в сети 48 м, на оси насосов 49,8 > 45
+    assert x["prv_main"] and x["dh_prv"] == pytest.approx(rd, rel=1e-3) and x["cut"] == 0
+    hand = (52.1 + 0.9) + x["dh_in"] + x["dh_m"] + x["dh_prv"] + 5.0 + (1.0 + 2.0) + 6.5 + 20
     assert z.lead == "Т3" and z.h_req == pytest.approx(hand)
     assert z.h_pump == pytest.approx(hand - 40 + 2.8)
-    assert x["h_fire"] == pytest.approx(52.35 + 0.9 + x["dh_in_f"] + x["dh_m_f"] + 3.0 + 4.0 + 0.1 * 101.9716, rel=1e-6)
+    assert x["h_fire"] == pytest.approx(52.35 + 0.9 + x["dh_in_f"] + x["dh_m_f"] + x["dh_prv_f"] + 3.0 + 4.0 + 0.1 * 101.9716, rel=1e-6)
     assert [g.sysm for g in r.groups] == ["В1.1", "В1.2", "В2", "Т4"]
     for g in r.groups[:2]:
         assert g.point[1] == pytest.approx(g.h)              # ЧРП держит требуемую точку
@@ -143,10 +145,7 @@ def test_pn_error(env):
 def test_zone_regulator_only_when_it_helps(env):
     p = env.load("one")
     r = env.run(p)
-    assert "zone0:low" in codes(r, WARN) and not r.zones[0].prv       # верхнему прибору нужно больше, чем можно нижнему
-    p.data["zones"][0]["z"], p.data["zones"][0]["h_h"], p.data["zones"][0]["z_low"] = 13.1, 2.0, 7.1
-    r = env.run(p)
-    assert r.zones[0].prv == (r.zones[0].h_low > 45)
+    assert r.zones[0].regs and not r.zones[0].prv                     # верхнему прибору нужно больше, чем можно нижнему: регуляторы по этажам
 
 
 def test_combined_fire_system(env):
@@ -187,7 +186,6 @@ def test_ready_flows(env):
 def test_silent_gaps_are_reported(env):
     """То, чего программа не считает, должно быть видно в журнале."""
     p = env.load("two")
-    assert "prv:loss" in codes(env.run(p), WARN)
     p.set("tu.direct_ban", True)
     assert "res:volume" in codes(env.run(p), WARN)
 
@@ -206,5 +204,6 @@ def test_independent_hand_calculation(env):
         lam = (-2 * log10(1e-5 / d / 3.7 + 2.51 / (re * lam ** 0.5))) ** -2
     h_in = lam * 18 / d * v * v / 19.62 * 1.3
     h_m = (q / (26 / 3.6)) ** 2                                       # ВСХНд-40: 1 м при 26 м³/ч
-    h = 52.1 + 0.9 + h_in + h_m + 5 + 3 + 6.5 + 20 - 40 + 2.8
+    h_r = (q * 3.6 / 45) ** 2 * 10.197                                # регулятор Kv 45
+    h = 52.1 + 0.9 + h_in + h_m + h_r + 5 + 3 + 6.5 + 20 - 40 + 2.8
     assert r.zones[1].h_pump == pytest.approx(h, rel=0.02)

@@ -33,8 +33,8 @@ class Gap:
 FIX = {"fire:qjet": "fire.q_jet", "fire:qmin": "fire.q_jet", "fire:jets": "fire.jets", "fire:table": "fire.nozzle", "fire:confirm": "fire.confirmed", "fire:absent": "fire.on", "fire:lines": "fire.lines", "fire:npk": "fire.n_pk",
        "fire:inlets": "inlet.count", "fire:heads": "fire.heads", "fire:wt": "wt.bypass", "fire:res": "ps.n_res_fire", "fire:jockey": "fire.jockey", "fire:reserve": "fire.reserve", "tu:day": "tu.q_day", "tu:hr": "tu.q_hr", "tu:hmax": "tu.h_max",
        "tu:hfire": "tu.h_gar_fire", "inlet:dn": "inlet.dn", "v:Ввод": "inlet.dn", "pn:inlet": "inlet.mat", "ps:living": "bld.near_living", "ps:vfd": "ps.control", "ps:bypass": "ps.bypass", "wt:wash": "wt.q_wash", "wt:q": "wt.q",
-       "circ:none": "gvs.q_ht", "circ:h": "gvs.h_circ", "aupt:h": "aupt.h", "prv:loss": "ps.h_int", "net:rest": "tu.direct_ban", "pipe:none": "pref.mat"}
-FIX_ZONE = {"hfree": "h_free", "reserve": "reserve", "zlow": "z_low", "low": "z_low", "zero": "supply"}
+       "circ:none": "gvs.q_ht", "circ:h": "gvs.h_circ", "aupt:h": "aupt.h", "prv:loss": "ps.h_int", "ps:prv_set": "ps.prv_floor_set", "fire:static": "fire.prv", "fire:diaphragm": "fire.cut", "fire:prv": "fire.prv", "net:rest": "tu.direct_ban", "pipe:none": "pref.mat"}
+FIX_ZONE = {"hfree": "h_free", "reserve": "reserve", "zlow": "z_low", "zero": "supply"}
 
 
 def fix_for(code: str) -> str:
@@ -43,7 +43,7 @@ def fix_for(code: str) -> str:
         return code[3:]
     m = re.fullmatch(r"zone(\d+):(\w+)", code)
     if m:
-        return f"zone{m[1]}.{FIX_ZONE[m[2]]}" if m[2] in FIX_ZONE else "ps.n_res" if m[2] == "res" else "ps.tank_v" if m[2] == "tank" else ""
+        return f"zone{m[1]}.{FIX_ZONE[m[2]]}" if m[2] in FIX_ZONE else "ps.prv_floor" if m[2] == "low" else "ps.n_res" if m[2] == "res" else "ps.tank_v" if m[2] == "tank" else ""
     return next((v for k, v in FIX.items() if code == k or code.startswith(k + ":")), "")
 
 
@@ -155,6 +155,11 @@ def complete(src: Data, norms: Norms) -> tuple[Data, list[Gap]]:
         if z["z"] is None:
             v = (top_floor(z["floors"], i, len(zs), floors) - 1) * fh + 1.1
             need(key + "z", v, elev(v) + " — по этажности", title=nm + ZF["z"].title.lower())
+        if z["z_low"] is None:
+            nums = re.findall(r"\d+", str(z["floors"] or ""))
+            v = (int(nums[0]) - 1) * fh + 1.1 if nums else 1.1 if i == 0 else zs[i - 1]["z"] + fh
+            v = min(v, z["z"])
+            need(key + "z_low", v, elev(v) + " — нижний этаж зоны", title=nm + ZF["z_low"].title.lower())
         for k in ("h_free", "reserve"):
             if z[k] is None:
                 v = new_zone()[k]
@@ -166,6 +171,8 @@ def complete(src: Data, norms: Norms) -> tuple[Data, list[Gap]]:
             need(key + "h_h", v, fmt(v, 1) + " м — как в В1", title=nm + "потери в сети Т3")
         if by_zones and z["z_pk"] is None:
             need(key + "z_pk", z["z"] + 0.25, elev(z["z"] + 0.25) + " — на этаже диктующего прибора", title=nm + "отметка диктующего ПК")
+        if by_zones and z["z_pk_low"] is None:
+            need(key + "z_pk_low", z["z_low"] + 0.25, elev(z["z_low"] + 0.25) + " — нижний этаж зоны", title=nm + "отметка нижнего ПК")
         if by_zones and z["h_pk_net"] is None:
             v = z["h_c"] if z["h_c"] is not None else H_NET
             need(key + "h_pk_net", v, fmt(v, 1) + " м — как в В1", title=nm + "потери в сети В2 до ПК")

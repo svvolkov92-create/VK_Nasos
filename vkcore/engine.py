@@ -16,10 +16,10 @@ from .norms import Norms, interp, jets_by_norm
 from .project import ASSUMED, Project
 from .result import ERROR, INFO, WARN, Check, FireZone, Option, Position, PumpGroup, Result, Step, Val, ZoneRes
 from .rules import Rules
-from .schema import FIELDS, fire_by_zones, visible
+from .schema import FIELDS, FLOOR_PRV, fire_by_zones, visible
 from .select import ZONE as REC_ZONE
 from .select import meter_option, pump_curve, pump_option, statuses
-from .units import LS, M3H, M_PER_MPA, elev, fmt, sig
+from .units import LS, M3H, M_PER_MPA, elev, fmt, ranges, sig
 
 P_ATM = 101325.0
 SYS = {"c": "В1", "h": "Т3"}
@@ -361,8 +361,8 @@ class Calc:
         tu, ps = d["tu"], d["ps"]
         z_axis = d["bld"]["z_pump"] + (ps["axis"] or 0)
         x["z_axis"] = z_axis
-        up = x["dh_in"] + x["dh_m"] + x["dh_node"] + x["dh_wt"]
-        x["h_in_min"] = tu["h_gar"] - (z_axis - tu["z_ref"]) - up
+        x.update(dh_prv=0.0, dh_prv_f=0.0, cut=0.0, cut_f=0.0, prv_main=False)
+        self.lost()
         hmax = tu["h_max"] if tu["h_max"] is not None else tu["h_gar"]
         x["h_net_max"] = hmax
         x["h_in_max"] = hmax - (z_axis - tu["z_ref"])
@@ -370,40 +370,18 @@ class Calc:
             self.check(INFO, "tu:hmax", "Максимальный напор в сети не задан — принят равным гарантированному", fmt(tu["h_gar"], 1) + " м", "", "", "Запросите максимальный напор у водоканала.", "tu")
         if tu["h_gar_fire"] > tu["h_gar"]:
             self.check(WARN, "tu:hfire", "Напор при пожаре больше хозяйственно-питьевого", fmt(tu["h_gar_fire"], 1) + " м", fmt(tu["h_gar"], 1) + " м", "", "Проверьте ТУ.", "tu")
-        closed = d["gvs"]["scheme"] == "closed"
-        # первый проход: какие зоны требуют насосов
-        for zr, z in zip(r.zones, d["zones"], strict=True):
-            zr.z_dev, zr.h_free, zr.reserve = z["z"], z["h_free"], z["reserve"]
-            nm = f"Зона {z['n']}"
-            zr.h_net = self.net_loss(z, "c")
-            hint = ps["h_int"] or 0
-            common = up + hint + zr.dh_own
-            zr.dh_common = common
-            geo = z["z"] - tu["z_ref"]
-            txt = f"({elev(z['z'])} − ({elev(tu['z_ref'])})) + {fmt(x['dh_in'])} + {fmt(x['dh_m'] + zr.dh_own)} + {fmt(x['dh_wt'])} + {{to}} + {fmt(hint + x['dh_node'])} + {{net}} + {fmt(z['h_free'], 1)}"
-            f = "H_тр = (z_пр − z_ТУ) + Δh_ввод + Δh_сч + Δh_вп + Δh_то + Δh_обв + Δh_сеть + H_св"
-            zr.h_c = self.val(f"zone{zr.idx}:h_c", nm, "Требуемый напор, В1", "head", geo + common + zr.h_net + z["h_free"])
-            self.step("Требуемые напоры", f"{nm}: требуемый напор, В1", f, txt.format(to="0", net=fmt(zr.h_net)), f"{fmt(zr.h_c)} м", self.n.ref("h_free"))
-            zr.h_req, zr.lead = zr.h_c, "В1"
-            if closed:
-                net = self.net_loss(z, "h")
-                zr.h_t = self.val(f"zone{zr.idx}:h_t", nm, "Требуемый напор, Т3", "head", geo + common + d["gvs"]["dh_hx"] + zr.dh_gvs + net + z["h_free"])
-                self.step("Требуемые напоры", f"{nm}: требуемый напор, Т3", f, txt.format(to=fmt(d["gvs"]["dh_hx"] + zr.dh_gvs), net=fmt(net)), f"{fmt(zr.h_t)} м", self.n.ref("h_free"))
-                if zr.h_t > zr.h_c:
-                    zr.h_req, zr.lead, zr.h_net = zr.h_t, "Т3", net + d["gvs"]["dh_hx"] + zr.dh_gvs
-            if z["h_free"] < self.n.v("h_free") - 1e-9:
-                self.check(WARN, f"zone{zr.idx}:hfree", f"{nm}: свободный напор меньше нормы", fmt(z["h_free"], 1) + " м", fmt(self.n.v("h_free"), 1) + " м", self.n.ref("h_free"), "Обоснуйте паспортами приборов.", "zones")
-            zn = {**x["names"], "supply": z["supply"], "h_req": zr.h_req, "h_gar": tu["h_gar"]}
-            zr.pumped = self.rules.on("zone_pumps", zn, nm.lower())
-        # напор при пожаре
-        self.fire_heads()
+        back = self.mark()
+        self.zone_heads()
         any_pumps = any(z.pumped for z in r.zones)
         nn = {**x["names"], "pumps": any_pumps, "direct_ban": bool(tu["direct_ban"]), "h_in_min": x["h_in_min"], "h_reservoir": self.n.v("h_reservoir"), "h_in_max": x["h_in_max"], "h_max_device": self.n.v("h_max_device")}
         x["reservoir"] = self.rules.on("reservoir", nn, "насосная")
-        x["prv_main"] = not x["reservoir"] and self.rules.on("prv_main", nn, "после водомерного узла")
-        if x["prv_main"]:
-            x["h_in_max"] = min(x["h_in_max"], self.n.v("h_max_device"))
-            x["h_net_max"] = x["h_in_max"] + (z_axis - tu["z_ref"])
+        if self.main_prv(nn):                              # регулятор меняет напор перед насосами: зоны считаются заново
+            res = [a for a in self.rules.applied[back["applied"]:] if a["where"] in ("насосная", "после водомерного узла")]
+            self.back(back)
+            self.rules.applied += res
+            self.main_prv_step()
+            self.zone_heads()
+            any_pumps = any(z.pumped for z in r.zones)
         if any_pumps and not x["reservoir"]:
             lim = self.n.v("h_net_min")
             if x["h_in_min"] < lim:
@@ -420,6 +398,107 @@ class Calc:
             self.pump_zone(zr)
         self.fire_pumps()
 
+    def lost(self) -> None:
+        """Потери от сети до насосов, в том числе в регуляторе и то, что он срезал; напор перед насосами."""
+        x, tu = self.r.x, self.d["tu"]
+        x["up"] = x["dh_in"] + x["dh_m"] + x["dh_node"] + x["dh_wt"] + x["dh_prv"] + x["cut"]
+        x["up_f"] = x["dh_in_f"] + x["dh_m_f"] + x["dh_node"] + x["dh_prv_f"] + x["cut_f"]
+        x["h_in_min"] = tu["h_gar"] - (x["z_axis"] - tu["z_ref"]) - x["up"]
+        x["h_in_fire"] = tu["h_gar_fire"] - (x["z_axis"] - tu["z_ref"]) - x["up_f"]
+
+    # ---------------------------------------------------------------- регуляторы давления
+    def mark(self) -> dict[str, int]:
+        """Точка возврата: сколько уже записано шагов, проверок, групп."""
+        r, x = self.r, self.r.x
+        return {"steps": len(r.steps), "vals": len(r.vals), "journal": len(r.journal), "groups": len(r.groups), "applied": len(self.rules.applied), **{k: len(x.get(k, [])) for k in ("no_pn", "pn_checks", "unverified_equipment")}}
+
+    def back(self, m: dict[str, int]) -> None:
+        for k in ("steps", "vals", "journal", "groups"):
+            del getattr(self.r, k)[m[k]:]
+        del self.rules.applied[m["applied"]:]
+        for k in ("no_pn", "pn_checks", "unverified_equipment"):
+            if k in self.r.x:
+                del self.r.x[k][m[k]:]
+
+    def prv_rec(self, key: str, dn: float) -> dict | None:
+        """Запись регулятора: выбранная инженером, иначе из базы на диаметр трубы. По ней берётся Kv."""
+        items = [a for a in self.db.items("prv") if a.get("kv")]
+        ed = self.p.elements.get(key, {})
+        mine = next((a for a in items if a["model"] == ed.get("model") and a["maker"] == ed.get("maker")), None)
+        return mine or next((a for a in items if a["dn"] == dn), None)
+
+    @staticmethod
+    def prv_loss(rec: dict | None, q: float) -> float | None:
+        """Потери в полностью открытом регуляторе: Δh = (Q/Kv)², бар → м."""
+        return None if rec is None else (q / M3H / rec["kv"]) ** 2 * 1e5 / (P.RHO * P.G)
+
+    def main_prv(self, nn: dict[str, Any]) -> bool:
+        """Нужен ли регулятор после водомерного узла. Сам он не должен отнимать у насосов гарантированный напор."""
+        d, x = self.d["inlet"], self.r.x
+        lim = self.n.v("h_max_device")
+        ps = self.pipes(self.d["pref"]["mat"]) or self.pipes(d["mat"])
+        x["main_pipe"] = max(HY.choose(ps, x["q_in"], 1.5) or max(ps, key=lambda t: t.d), HY.choose(ps, x["q_in"] + x["q_fire"], 3.0) or max(ps, key=lambda t: t.d), key=lambda t: t.d)
+        if x["reservoir"] or d["prv"] == "no":
+            return False
+        rec = self.prv_rec("prv_main", x["main_pipe"].dn)
+        dh, dhf = self.prv_loss(rec, x["q_in"]), self.prv_loss(rec, x["q_in"] + x["q_fire"])
+        top = d["prv_set"] or lim
+        if d["prv"] == "auto" and not (x["h_in_min"] - (dh or 0) <= top and self.rules.on("prv_main", nn, "после водомерного узла")):
+            return False
+        x.update(prv_main=True, prv_set=top, prv_rec=rec, dh_prv=dh or 0.0, dh_prv_f=(dhf or 0.0) if x["q_fire"] else 0.0)
+        self.lost()
+        x["cut"], x["cut_f"] = max(x["h_in_min"] - top, 0.0), max(x["h_in_fire"] - top, 0.0)
+        self.lost()
+        x["h_in_max"] = min(x["h_in_max"], top)
+        x["h_net_max"] = x["h_in_max"] + (x["z_axis"] - self.d["tu"]["z_ref"])
+        return True
+
+    def main_prv_step(self) -> None:
+        x = self.r.x
+        rec, sec = x["prv_rec"], "Регуляторы давления"
+        if rec is None:
+            self.no_kv("prv:loss", "Регулятор после водомерного узла", x["main_pipe"].dn)
+        else:
+            for t, q, dh in (("", x["q_in"], x["dh_prv"]), (" при пожаре", x["q_in"] + x["q_fire"], x["dh_prv_f"])):
+                if dh:
+                    self.step(sec, f"Потери в регуляторе после водомерного узла{t}", "Δh = (Q/Kv)²", f"({fmt(q / M3H, 1)}/{fmt(rec['kv'], 1, True)})² бар", f"{fmt(dh)} м", "", f"Kv — {rec['maker']} {rec['model']}. Входят в требуемый напор.")
+        self.step(sec, "Настройка регулятора после водомерного узла", "H_нас ≤ H_пред", f"до регулятора до {fmt((self.d['tu']['h_max'] if self.d['tu']['h_max'] is not None else self.d['tu']['h_gar']) - (x['z_axis'] - self.d['tu']['z_ref']), 1)} м",
+                  f"{fmt(x['prv_set'], 1)} м ({fmt(x['prv_set'] / M_PER_MPA)} МПа)", self.n.ref("h_max_device"), f"Срезает {fmt(x['cut'], 1)} м гарантированного напора: на столько больше напор насосов." if x["cut"] else "")
+
+    def no_kv(self, code: str, title: str, dn: float) -> None:
+        self.check(WARN, code, f"{title}: потери не посчитаны", f"DN {dn:g}", "нужен Kv", "", "В базе нет регулятора такого диаметра. Добавьте его или внесите потери в «Потери в обвязке насосной».", "db")
+
+    def zone_heads(self) -> None:
+        """Требуемые напоры зон и ВПВ: каким зонам нужны насосы."""
+        d, x, r = self.d, self.r.x, self.r
+        tu, ps, up = d["tu"], d["ps"], x["up"]
+        closed = d["gvs"]["scheme"] == "closed"
+        for zr, z in zip(r.zones, d["zones"], strict=True):
+            zr.z_dev, zr.h_free, zr.reserve = z["z"], z["h_free"], z["reserve"]
+            nm = f"Зона {z['n']}"
+            zr.h_net = self.net_loss(z, "c")
+            hint = ps["h_int"] or 0
+            common = up + hint + zr.dh_own
+            zr.dh_common = common - x["cut"]                 # срезанное регулятором — не потери: с расходом не меняется
+            rd = x["dh_prv"] + x["cut"]
+            geo = z["z"] - tu["z_ref"]
+            txt = f"({elev(z['z'])} − ({elev(tu['z_ref'])})) + {fmt(x['dh_in'])} + {fmt(x['dh_m'] + zr.dh_own)} + {fmt(x['dh_wt'])}{f' + {fmt(rd)}' if rd else ''} + {{to}} + {fmt(hint + x['dh_node'])} + {{net}} + {fmt(z['h_free'], 1)}"
+            f = "H_тр = (z_пр − z_ТУ) + Δh_ввод + Δh_сч + Δh_вп" + (" + Δh_рд" if rd else "") + " + Δh_то + Δh_обв + Δh_сеть + H_св"
+            zr.h_c = self.val(f"zone{zr.idx}:h_c", nm, "Требуемый напор, В1", "head", geo + common + zr.h_net + z["h_free"])
+            self.step("Требуемые напоры", f"{nm}: требуемый напор, В1", f, txt.format(to="0", net=fmt(zr.h_net)), f"{fmt(zr.h_c)} м", self.n.ref("h_free"))
+            zr.h_req, zr.lead = zr.h_c, "В1"
+            if closed:
+                net = self.net_loss(z, "h")
+                zr.h_t = self.val(f"zone{zr.idx}:h_t", nm, "Требуемый напор, Т3", "head", geo + common + d["gvs"]["dh_hx"] + zr.dh_gvs + net + z["h_free"])
+                self.step("Требуемые напоры", f"{nm}: требуемый напор, Т3", f, txt.format(to=fmt(d["gvs"]["dh_hx"] + zr.dh_gvs), net=fmt(net)), f"{fmt(zr.h_t)} м", self.n.ref("h_free"))
+                if zr.h_t > zr.h_c:
+                    zr.h_req, zr.lead, zr.h_net = zr.h_t, "Т3", net + d["gvs"]["dh_hx"] + zr.dh_gvs
+            if z["h_free"] < self.n.v("h_free") - 1e-9:
+                self.check(WARN, f"zone{zr.idx}:hfree", f"{nm}: свободный напор меньше нормы", fmt(z["h_free"], 1) + " м", fmt(self.n.v("h_free"), 1) + " м", self.n.ref("h_free"), "Обоснуйте паспортами приборов.", "zones")
+            zn = {**x["names"], "supply": z["supply"], "h_req": zr.h_req, "h_gar": tu["h_gar"]}
+            zr.pumped = self.rules.on("zone_pumps", zn, nm.lower())
+        self.fire_heads()
+
     def fire_heads(self) -> None:
         """Требуемый напор ВПВ: для здания или для каждой зоны, если у зон свои пожарные насосы."""
         d, x, tu, ps = self.d, self.r.x, self.d["tu"], self.d["ps"]
@@ -432,12 +511,12 @@ class Calc:
         else:
             fz = [FireZone("fire", "В2", "", fr["z_pk"], fr["z_low"], fr["h_net"])]
         x["fire_zones"] = fz
-        lost = x["dh_in_f"] + x["dh_m_f"] + x["dh_node"] + (ps["h_int"] or 0)
+        lost, rd = x["up_f"] + (ps["h_int"] or 0), x["dh_prv_f"] + x["cut_f"]
         for f in fz:
             sfx = "" if f.key == "fire" else ":" + f.key
             f.h_req = self.val("h_fire" + sfx, "Пожаротушение", f"Требуемый напор {f.code}", "head", (f.z_pk - tu["z_ref"]) + lost + f.h_net + x["h_pk"])
-            self.step("Требуемые напоры", f"{f.code}: требуемый напор при пожаре", "H_тр = (z_ПК − z_ТУ) + Δh_ввод + Δh_сч + Δh_обв + Δh_сеть + H_ПК",
-                      f"({elev(f.z_pk)} − ({elev(tu['z_ref'])})) + {fmt(x['dh_in_f'])} + {fmt(x['dh_m_f'])} + {fmt(x['dh_node'] + (ps['h_int'] or 0))} + {fmt(f.h_net)} + {fmt(x['h_pk'])}",
+            self.step("Требуемые напоры", f"{f.code}: требуемый напор при пожаре", "H_тр = (z_ПК − z_ТУ) + Δh_ввод + Δh_сч" + (" + Δh_рд" if rd else "") + " + Δh_обв + Δh_сеть + H_ПК",
+                      f"({elev(f.z_pk)} − ({elev(tu['z_ref'])})) + {fmt(x['dh_in_f'])} + {fmt(x['dh_m_f'])}{f' + {fmt(rd)}' if rd else ''} + {fmt(x['dh_node'] + (ps['h_int'] or 0))} + {fmt(f.h_net)} + {fmt(x['h_pk'])}",
                       f"{fmt(f.h_req)} м", self.n.ref("pk_table"), "Водоподготовка при пожаре не учтена: поток идёт по её обводной линии." if x["wt"] else "")
             if fr["system"] == "aupt":
                 ha = d["aupt"]["h"] + (x["z_axis"] - tu["z_ref"]) + lost
@@ -481,7 +560,7 @@ class Calc:
         d, x, tu = self.d, self.r.x, self.d["tu"]
         nm = f"Зона {zr.n}"
         gar, z0 = self.base_head(tu["h_gar"])
-        up = (x["dh_in"] + x["dh_m"] + x["dh_node"] + x["dh_wt"]) if x["reservoir"] else 0.0
+        up = x["up"] if x["reservoir"] else 0.0
         need = zr.h_req - up - (z0 - tu["z_ref"])          # тот же H_тр, но от источника
         h = self.val(f"zone{zr.idx}:h_pump", nm, "Напор насосов", "head", need - gar + zr.reserve)
         zr.h_pump = h
@@ -564,7 +643,7 @@ class Calc:
     def npsh(self, g: PumpGroup, rec: dict, h_gar: float, q1: float) -> None:
         d, x = self.d, self.r.x
         assert g.branch is not None
-        h_in = (d["ps"]["tank_level"] or 0) if x["reservoir"] else (x["h_in_min"] if not g.fire else h_gar - (x["z_axis"] - d["tu"]["z_ref"]) - x["dh_in_f"] - x["dh_m_f"] - x["dh_node"])
+        h_in = (d["ps"]["tank_level"] or 0) if x["reservoir"] else x["h_in_fire" if g.fire else "h_in_min"]
         v = HY.velocity(q1, g.branch.d)
         pv = HY.vapor_pressure(g.t)
         g.npsh_a = P.npsh_available(P_ATM, h_in, pv, v)
@@ -591,23 +670,67 @@ class Calc:
             self.check(INFO, "fire:jockey", "Жокей-насос не нужен: пожарных насосов нет", "", "", "", "", "fire")
 
     def fire_pump(self, f: FireZone) -> None:
+        """Насосы В2. Если без расхода давление у нижнего ПК выше предела, за насосами ставится регулятор, и насосы подбираются с его потерями."""
+        d, x, fr = self.d, self.r.x, self.d["fire"]
+        back, had = self.mark(), "fire_group" in x
+        g = self.fire_group(f)
+        top = self.fire_static(f)
+        lim = self.n.v("fire_static_joint" if fr["system"] == "joint" else "fire_static_sep") * M_PER_MPA
+        if fr["prv"] == "auto" and f.z_low is not None and top + x["z_axis"] - f.z_low > lim and g.pressure:
+            rec = self.prv_rec(f.key + ".prv", g.pressure.dn)
+            dh = self.prv_loss(rec, g.q)
+            f.prv_set = lim - (x["z_axis"] - f.z_low)
+            f.prv_dh = dh or 0.0
+            self.back(back)
+            if not had:
+                x.pop("fire_group", None)
+            g = self.fire_group(f)
+            h_in = x["h_in_fire"] if not x["reservoir"] else (d["ps"]["tank_level"] or 0)
+            work = h_in + g.h - f.prv_dh                    # нужно на выходе при пожаре
+            title = f"Регулятор после насосов {f.code}"
+            if work > f.prv_set + 1e-6:                     # настройка ниже нужного напора: регулятор оставит верхние ПК без воды
+                need = work + x["z_axis"] - f.z_low
+                self.back(back)
+                f.prv_set, f.prv_dh = None, None
+                if not had:
+                    x.pop("fire_group", None)
+                g = self.fire_group(f)
+                self.check(WARN, f.key + ":zones", f"{f.code}: регулятор после насосов не поможет", f"верхнему ПК нужно, чтобы у нижнего было {fmt(need / M_PER_MPA)} МПа", fmt(lim / M_PER_MPA) + " МПа", self.n.ref("fire_static_sep"), "Разделите пожарный водопровод на зоны.", "fire")
+            else:
+                if rec is None:
+                    self.no_kv(f.key + ":prvloss", title, g.pressure.dn if g.pressure else 0)
+                else:
+                    self.step("Регуляторы давления", f"{title}: потери", "Δh = (Q/Kv)²", f"({fmt(g.q / M3H, 1)}/{fmt(rec['kv'], 1, True)})² бар", f"{fmt(f.prv_dh)} м", "", f"Kv — {rec['maker']} {rec['model']}. Входят в напор насосов.")
+                self.step("Регуляторы давления", f"{title}: настройка", "H = H_пред − (z_нас − z_ПК)", f"{fmt(lim, 1)} − ({elev(x['z_axis'])} − ({elev(f.z_low)}))", f"{fmt(f.prv_set, 1)} м ({fmt(f.prv_set / M_PER_MPA)} МПа)", "СП 10.13130.2020, п. 13.12–13.15")
+                self.check(INFO, f.key + ":prv", f"{f.code}: после насосов поставлен регулятор давления", f"{fmt(f.prv_set / M_PER_MPA)} МПа", fmt(lim / M_PER_MPA) + " МПа у нижнего ПК", "СП 10.13130.2020, п. 13.12", "", "fire")
+        if fr["jockey"]:
+            f.jockey = self.jockey(f, g)
+
+    def fire_static(self, f: FireZone) -> float:
+        """Напор за насосами при нулевой подаче, на оси насосов."""
+        x = self.r.x
+        assert f.group is not None
+        top = (x["h_in_max"] if not x["reservoir"] else (self.d["ps"]["tank_level"] or 0)) + max(f.group.dead, f.jockey.dead if f.jockey else 0.0)
+        return top if f.prv_set is None else min(top, f.prv_set)
+
+    def fire_group(self, f: FireZone) -> PumpGroup:
         d, x, tu, fr = self.d, self.r.x, self.d["tu"], self.d["fire"]
         sfx = "" if f.key == "fire" else ":" + f.key
         gar, z0 = self.base_head(tu["h_gar_fire"])
-        up = x["dh_in_f"] + x["dh_m_f"] + x["dh_node"] if x["reservoir"] else 0.0
-        h = self.val("h_fire_pump" + sfx, "Пожаротушение", f"Напор насосов {f.code}", "head", f.h_req - up - (z0 - tu["z_ref"]) - gar + (fr["reserve"] or 0))
+        up = x["up_f"] if x["reservoir"] else 0.0
+        rd = f.prv_dh or 0.0
+        h = self.val("h_fire_pump" + sfx, "Пожаротушение", f"Напор насосов {f.code}", "head", f.h_req + rd - up - (z0 - tu["z_ref"]) - gar + (fr["reserve"] or 0))
         more = {"joint": x["q_in"], "aupt": d["aupt"]["q"]}.get(fr["system"], 0)
         q = self.val("q_fire_pump" + sfx, "Пожаротушение", f"Подача насосов {f.code}", "flow_s", x["q_pk"] + more, 2)
-        self.step("Насосные установки", f"{f.code}: напор насосов", "H_нас = H_тр − H_гар + H_зап", f"{fmt(f.h_req)} − {fmt(up + (z0 - tu['z_ref']) + gar)} + {fmt(fr['reserve'] or 0, 1)}", f"{fmt(h)} м", "ТЗ, п. 4.4",
+        self.step("Насосные установки", f"{f.code}: напор насосов", "H_нас = H_тр" + (" + Δh_рд" if rd else "") + " − H_гар + H_зап", f"{fmt(f.h_req)}{f' + {fmt(rd)}' if rd else ''} − {fmt(up + (z0 - tu['z_ref']) + gar)} + {fmt(fr['reserve'] or 0, 1)}", f"{fmt(h)} м", "ТЗ, п. 4.4",
                   {"joint": "Объединённая система: подача равна сумме хозяйственно-питьевого и пожарного расходов.", "aupt": "Совмещённая система: подача равна сумме расходов ВПВ и АУПТ."}.get(fr["system"], ""))
         self.reserve_check(f.key, f.code, fr["reserve"], h, "fire")
-        dyn = f.h_net + x["dh_in_f"] + x["dh_m_f"] + x["dh_node"] + (d["ps"]["h_int"] or 0)
+        dyn = f.h_net + x["up_f"] - x["cut_f"] + rd + (d["ps"]["h_int"] or 0)
         g = PumpGroup(f.key, f.code, f"Насосная установка {'АПТ и ВПВ' if fr['system'] == 'aupt' else 'ВПВ'} {f.code}", q, max(h, 0.1), 1, d["ps"]["n_res_fire"], P.System(max(h, 0.1) - dyn, dyn / q ** 2), False, t=d["gvs"]["t_cold"] or 5)
         f.group = g
         x.setdefault("fire_group", g)
         self.pump_group(g, h_gar=tu["h_gar_fire"], q_other=x["q_in"])
-        if fr["jockey"]:
-            f.jockey = self.jockey(f, g)
+        return g
 
     def jockey(self, f: FireZone, main: PumpGroup) -> PumpGroup:
         """Жокей-насос держит давление, пока основные стоят (СП 10.13130.2020, п. 6.1.11)."""
@@ -653,8 +776,6 @@ class Calc:
         za, zref = x["z_axis"], d["tu"]["z_ref"]
         for zr, z in zip(r.zones, d["zones"], strict=True):
             if z["z_low"] is None:
-                self.check(INFO, f"zone{zr.idx}:zlow", f"Зона {zr.n}: отметка нижнего прибора не задана — давление не проверено", "", "", "ТЗ, п. 4.10", "Заполните отметку нижнего прибора.", "zones")
-                zr.prv = False
                 continue
             if zr.pumped and zr.group:
                 g = zr.group
@@ -668,12 +789,7 @@ class Calc:
                 low = x["h_net_max"] + zref - z["z_low"]
                 self.step("Наибольшее давление", f"Зона {zr.n}: напор у нижнего прибора", "H = H_max + z_ТУ − z_ниж", f"{fmt(x['h_net_max'])} + ({elev(zref)}) − ({elev(z['z_low'])})", f"{fmt(low)} м (предел {fmt(lim, 0)} м)", self.n.ref("h_max_device"))
             zr.h_low = low
-            # напор у нижнего прибора, если на выходе держать ровно столько, сколько нужно верхнему
-            need = (zr.h_out - zr.reserve + za if zr.pumped else zr.h_req + zref) - z["z_low"]
-            zr.prv = self.rules.on("zone_prv", {**x["names"], "h_low": low, "h_low_need": need, "h_max_device": lim}, f"зона {zr.n}")
-            if low > lim:
-                self.check(WARN, f"zone{zr.idx}:low", f"Зона {zr.n}: давление у нижнего прибора выше предела", fmt(low, 1) + " м", fmt(lim, 0) + " м", self.n.ref("h_max_device"),
-                           "На выходе зоны поставлен регулятор давления." if zr.prv else f"Общий регулятор не поможет: верхнему прибору нужен напор, при котором у нижнего {fmt(need, 1)} м. Поставьте регуляторы по этажам или измените границу зон.", "zones")
+            self.zone_regs(zr, z, low, lim)
         x["ps_bypass"] = bool(d["ps"]["bypass"]) and any(z.pumped for z in r.zones)
         if x["ps_bypass"] and x["reservoir"]:
             x["ps_bypass"] = False
@@ -687,6 +803,55 @@ class Calc:
             self.check(ERROR, "pn:inlet", "Давление во вводе выше PN трубы", fmt(h_net / M_PER_MPA, 2) + " МПа", fmt(pipe.pn / 10, 2) + " МПа", "ТЗ, п. 4.10", "Выберите другую трубу.", "inlet")
         self.hydrants()
 
+    def zone_regs(self, zr: ZoneRes, z: dict, low: float, lim: float) -> None:
+        """Чем снизить давление у нижних приборов: общим регулятором зоны или регуляторами по этажам."""
+        d, x = self.d, self.r.x
+        za, sec, g = x["z_axis"], "Регуляторы давления", zr.group if zr.pumped else None
+        out = low + z["z_low"] - za                             # напор на выходе без расхода, на оси насосов
+        need = (zr.h_out - zr.reserve if g else zr.h_req + d["tu"]["z_ref"] - x["up"] - zr.dh_own - (d["ps"]["h_int"] or 0) - za) + za - z["z_low"]
+        code = "В1" if len(d["zones"]) == 1 else f"В1.{zr.n}"
+        # с частотным приводом насосы сами держат заданный напор — общий регулятор за ними ничего не даст
+        zr.prv = not (g and g.vfd) and self.rules.on("zone_prv", {**x["names"], "h_low": low, "h_low_need": need, "h_max_device": lim}, f"зона {zr.n}")
+        if zr.prv:
+            zr.prv_set = need - za + z["z_low"]
+            dn = g.pressure.dn if g and g.pressure else (HY.choose(self.pipes(d["pref"]["mat"]), zr.q, 1.5) or x["main_pipe"]).dn
+            rec = self.prv_rec(f"zone{zr.idx}.prv", dn)
+            zr.prv_dh = self.prv_loss(rec, zr.q)
+            title = f"Регулятор на зоне {zr.n}"
+            self.step(sec, f"{title}: настройка", "H = H_тр на выходе", f"у нижнего прибора было {fmt(low, 1)} м, станет {fmt(need, 1)} м", f"{fmt(zr.prv_set, 1)} м ({fmt(zr.prv_set / M_PER_MPA)} МПа)", "СП 30.13330.2020, п. 8.22, 11.10")
+            if zr.prv_dh is None:
+                self.no_kv(f"zone{zr.idx}:prvloss", title, dn)
+            else:
+                have = ((g.point[1] if g.point else g.h) - g.h + zr.reserve) if g else d["tu"]["h_gar"] - zr.h_req
+                self.step(sec, f"{title}: потери", "Δh = (Q/Kv)²", f"({fmt(zr.q / M3H, 1)}/{fmt(rec['kv'] if rec else 0, 1, True)})² бар", f"{fmt(zr.prv_dh)} м, запас {fmt(have, 1)} м")
+                if zr.prv_dh > have + 1e-6:
+                    self.check(WARN, f"zone{zr.idx}:prvloss", f"{title}: на потери в нём не хватает напора", fmt(zr.prv_dh, 1) + " м", fmt(have, 1) + " м", "", "Добавьте недостающее в «Запас по напору» зоны или выберите регулятор с большим Kv.", "zones")
+            self.check(INFO, f"zone{zr.idx}:prv", f"Зона {zr.n}: на выходе поставлен регулятор давления", f"{fmt(low, 1)} → {fmt(need, 1)} м", fmt(lim, 0) + " м", self.n.ref("h_max_device"), "", "zones")
+            out = zr.prv_set
+        # этажи, где и после этого давление выше предела
+        zr.h_after = max(out + za - z["z_low"], 0.0)
+        if zr.h_after <= lim + 1e-6:
+            return
+        fh, z_, first = d["bld"]["floor_h"], z["z_low"], floor_of(z["z_low"], d["bld"]["floor_h"])
+        rows = []
+        while z_ <= z["z"] + 1e-6 and out + za - z_ > lim + 1e-6 and len(rows) < 120:
+            rows.append({"floor": first + len(rows), "z": z_, "h": out + za - z_, "code": code})
+            z_ += fh
+        kind, top = d["ps"]["prv_floor"], d["ps"]["prv_floor_set"] or self.n.v("prv_floor_set")
+        fl = ranges([a["floor"] for a in rows])
+        if kind == "no":
+            self.check(WARN, f"zone{zr.idx}:low", f"Зона {zr.n}: давление у приборов выше предела, эт. {fl}", fmt(zr.h_after, 1) + " м", fmt(lim, 0) + " м", self.n.ref("h_max_device"), "Поставьте регуляторы на этажах (страница «Насосная») или измените границу зон.", "ps")
+            return
+        zr.regs = rows
+        x["prv_floor_set"] = top
+        both = " и Т3" if d["gvs"]["scheme"] != "none" else ""
+        n = d["ps"]["prv_n"]
+        zr.reg_text = f"{code}{both}: эт. {fl}" + (f", {len(rows) * n * (2 if both else 1)} шт." if n else "")
+        self.step(sec, f"Зона {zr.n}: регуляторы {FLOOR_PRV[kind]}", "H_эт = H_вых + z_нас − z_эт > H_пред", "; ".join(f"эт. {a['floor']}: {fmt(a['h'], 1)} м" for a in rows), f"эт. {fl}, настройка {fmt(top, 0)} м ({fmt(top / M_PER_MPA)} МПа)", "СП 30.13330.2020, п. 8.22, 10.6, 11.15")
+        self.check(INFO, f"zone{zr.idx}:low", f"Зона {zr.n}: давление выше предела, эт. {fl} — предусмотрены регуляторы {FLOOR_PRV[kind]}", f"до {fmt(zr.h_after, 1)} м", fmt(lim, 0) + " м", self.n.ref("h_max_device"), f"Настройка {fmt(top, 0)} м. Число ответвлений на этаже — на странице «Насосная».", "ps")
+        if not (z["h_free"] or 0) <= top <= lim:
+            self.check(WARN, "ps:prv_set", "Настройка регуляторов на этажах вне допустимого", fmt(top, 1) + " м", f"{fmt(z['h_free'], 0)}…{fmt(lim, 0)} м", self.n.ref("h_max_device"), "Ниже свободного напора — прибору не хватит, выше предела — регулятор не поможет.", "ps")
+
     def hydrants(self) -> None:
         """Избыточный напор у ПК по этажам и гидростатика ВПВ."""
         d, x, fr = self.d, self.r.x, self.d["fire"]
@@ -697,10 +862,12 @@ class Calc:
                 continue
             base = f.z_low if base is None else base
             g = f.group
-            src = d["tu"]["h_gar_fire"] + d["tu"]["z_ref"] - x["dh_in_f"] - x["dh_m_f"] - x["dh_node"] - (d["ps"]["h_int"] or 0)
+            src = d["tu"]["h_gar_fire"] + d["tu"]["z_ref"] - x["up_f"] - (f.prv_dh or 0) - (d["ps"]["h_int"] or 0)
             if x["reservoir"] and g:
                 src = x["z_axis"] + (d["ps"]["tank_level"] or 0)
             line = src + (g.point[1] if g and g.point else g.h if g else 0.0)     # напорная линия после насосов, отметка
+            if f.prv_set is not None:
+                line = min(line, x["z_axis"] + f.prv_set)
             rows, z, fh = [], f.z_low, d["bld"]["floor_h"]
             while z <= f.z_pk + 1e-6 and len(rows) < 120:
                 h = line - z - f.h_net * max(0.0, (z - f.z_low) / max(f.z_pk - f.z_low, 1e-9))
@@ -710,12 +877,16 @@ class Calc:
             over = [a for a in rows if a["over"]]
             self.step("Внутренний противопожарный водопровод", f"Напор у нижнего ПК при работе насосов{'' if f.key == 'fire' else ', ' + f.code}", "H = H_линии − z_ПК", f"{fmt(line)} − ({elev(f.z_low)})", f"{fmt(rows[0]['h'] if rows else 0)} м (предел {fmt(lim, 1)} м)", self.n.ref("pk_h_max"))
             if over:
-                self.check(WARN, f.key + ":diaphragm", f"{'Давление' if f.key == 'fire' else f.code + ': давление'} у ПК выше предела на {len(over)} этажах — нужны диафрагмы", f"до {fmt(over[0]['h'] / M_PER_MPA, 2)} МПа", fmt(self.n.v("pk_h_max"), 2) + " МПа", self.n.ref("pk_h_max"), "Гасимый напор по этажам — в отчёте. Методику подбора отверстий передаёт заказчик (ТЗ, п. 4.7).", "fire")
+                what, who = f"до {fmt(over[0]['h'] / M_PER_MPA, 2)} МПа", "Давление" if f.key == "fire" else f.code + ": давление"
+                if fr["cut"] == "prv":
+                    self.check(INFO, f.key + ":diaphragm", f"{who} у ПК выше предела — предусмотрены регуляторы, эт. {ranges([a['floor'] for a in over])}", what, fmt(self.n.v("pk_h_max"), 2) + " МПа", self.n.ref("pk_h_max"), "Ставятся между клапаном и головкой.", "fire")
+                else:
+                    self.check(WARN, f.key + ":diaphragm", f"{who} у ПК выше предела на {len(over)} этажах — нужны диафрагмы", what, fmt(self.n.v("pk_h_max"), 2) + " МПа", self.n.ref("pk_h_max"), "Гасимый напор по этажам — в отчёте. Методику подбора отверстий передаёт заказчик (ТЗ, п. 4.7). Вместо диафрагм можно выбрать регуляторы давления.", "fire")
             if g:
                 key = "fire_static_joint" if fr["system"] == "joint" else "fire_static_sep"
-                stat = (x["h_in_max"] if not x["reservoir"] else (d["ps"]["tank_level"] or 0)) + max(g.dead, f.jockey.dead if f.jockey else 0.0) + x["z_axis"] - f.z_low
-                if stat > self.n.v(key) * M_PER_MPA:
-                    self.check(WARN, f.key + ":static", f"Наибольшее давление в сети {f.code} выше предела", fmt(stat / M_PER_MPA, 2) + " МПа", fmt(self.n.v(key), 2) + " МПа", self.n.ref(key), "Подберите насос с меньшим напором или разделите сеть на зоны.", "fire")
+                stat = self.fire_static(f) + x["z_axis"] - f.z_low
+                if stat - 1e-6 > self.n.v(key) * M_PER_MPA:
+                    self.check(WARN, f.key + ":static", f"Наибольшее давление в сети {f.code} выше предела", fmt(stat / M_PER_MPA, 2) + " МПа", fmt(self.n.v(key), 2) + " МПа", self.n.ref(key), "Поставьте регулятор после насосов, подберите насос с меньшим напором или разделите сеть на зоны.", "fire")
 
     def circulation(self) -> None:
         x, r, gv = self.r.x, self.r, self.d["gvs"]
@@ -764,7 +935,7 @@ class Calc:
         d, x = self.d, self.r.x
         if d["aupt"]["on"] and not (d["fire"]["on"] and d["fire"]["system"] == "aupt"):
             self.rules.on("aupt", x["names"], "АУПТ")
-            have = d["tu"]["h_gar_fire"] - (d["bld"]["z_meter"] - d["tu"]["z_ref"]) - x["dh_in_f"] - x["dh_m_f"] - x["dh_node"]
+            have = d["tu"]["h_gar_fire"] - (d["bld"]["z_meter"] - d["tu"]["z_ref"]) - x["up_f"]
             x["h_aupt"] = have
             if have < d["aupt"]["h"]:
                 self.check(WARN, "aupt:h", "Напора на вводе в узел АУПТ не хватает", fmt(have, 1) + " м", fmt(d["aupt"]["h"], 1) + " м", "ТЗ, раздел 3", "Нужны насосы АУПТ по отдельному разделу. Место подключения подтверждает инженер.", "fire")
@@ -776,8 +947,6 @@ class Calc:
             self.check(INFO, "gvs:open", "Открытая схема: напор Т3 обеспечивает тепловая сеть, здесь не рассчитан", "", "", "ТЗ, п. 6.2")
         if d["wt"]["on"] and not d["wt"]["q_wash"]:
             self.check(INFO, "wt:wash", "Расход промывки водоподготовки не задан", "пусто", "", "", "Нужен для задания НК.", "wt")
-        if x["prv_main"] or any(z.prv for z in self.r.zones):
-            self.check(WARN, "prv:loss", "Потери в регуляторе давления в напоры не включены", "не учтены", "по Kv регулятора", "ТЗ, раздел 5", "Подберите регулятор по расходу и перепаду и добавьте его потери в «Потери в обвязке насосной».", "ps")
         if x["reservoir"]:
             self.check(WARN, "res:volume", "Объём резервуара программа не считает", "не рассчитан", "", "СП 30.13330.2020, раздел 14", "Определите регулирующий и пожарный объём отдельным расчётом.", "tu")
         if x.get("no_pn"):
@@ -810,6 +979,11 @@ class Calc:
         if f.kind == "text" or f.kind == "date":
             return str(v or "")
         return self.disp(f.unit, v, 0 if f.kind == "int" else f.nd)
+
+
+def floor_of(z: float, fh: float) -> int:
+    """Этаж по отметке прибора: прибор стоит не выше этажа над полом."""
+    return max(int((z + 1e-6) // fh) + 1, 1)
 
 
 class Stop(Exception):

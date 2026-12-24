@@ -34,7 +34,7 @@ python main.py --selftest отчёт.txt                          # провер
 ```bat
 pip install -e .[dev]
 pyinstaller installer/vk.spec --noconfirm --distpath build/dist --workpath build/work
-makensis /DVERSION=0.4.0 /DROOT=%CD% /DDIST=%CD%\build\dist\VK-Konstruktor /DOUT=%CD%\setup.exe installer\setup.nsi
+makensis /DVERSION=0.5.0 /DROOT=%CD% /DDIST=%CD%\build\dist\VK-Konstruktor /DOUT=%CD%\setup.exe installer\setup.nsi
 ```
 
 Каждый push в `main` собирает установщик в GitHub Actions на Windows и публикует его в [Releases](https://github.com/svvolkov92-create/VK_Nasos/releases/latest). На Linux — `installer/build.sh` (Wine + Windows-Python + NSIS).

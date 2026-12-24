@@ -137,6 +137,9 @@ def candidates(items: list[dict], e: Any, all_dn: bool = False) -> list[Option]:
             why.append(f"PN{r['pn']:g} ниже PN{e.pn:g}")
         if e.block in VTYPE and r.get("vtype") and r["vtype"] != VTYPE[e.block]:
             why.append(f"это {r['vtype']}, на схеме {VTYPE[e.block]}")
+        bar = (e.params.get("set") or 0) / 10.197
+        if bar and r.get("pmax") and not (r.get("pmin") or 0) <= bar <= r["pmax"]:
+            why.append(f"настройка до {fmt(r['pmax'], 1, True)} бар, нужно {fmt(bar, 1)}")
         if need_v and (r.get("v") or 0) < need_v:
             why.append(f"объём меньше {fmt(need_v, 0)} л")
         dh = (q / r["kv"]) ** 2 * 1e5 / (P.RHO * P.G) if r.get("kv") and q else r["s"] * (q / 3.6) ** 2 if r.get("s") and q else None

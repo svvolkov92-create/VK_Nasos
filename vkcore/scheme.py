@@ -15,7 +15,7 @@ from .project import Project
 from .result import FireZone, PumpGroup, Result, ZoneRes
 from .rules import Rules
 from .ugo import SYMS
-from .units import LS, M3H, M_PER_MPA, elev, fmt
+from .units import LS, M3H, M_PER_MPA, elev, fmt, ranges
 
 Pt = tuple[float, float]
 GAP, TAP = 2.6, 5.5                # поле вокруг элемента на трубе и вокруг прибора
@@ -248,6 +248,10 @@ class Builder:
     def simple(self, key: str, block: str, node: str, name: str, sysm: str, dn: float, **k: Any) -> El:
         return El(key, block, node, f"{name} DN{dn:g} PN{self.pn:g}", sysm, dn, self.pn, **k)
 
+    def prv(self, key: str, node: str, sysm: str, dn: float, top: float, q: float, h: float, dh: float | None) -> El:
+        """Регулятор «после себя». h — напор перед ним, dh — потери при расчётном расходе."""
+        return self.simple(key, "REG_DAVL", node, f"Регулятор давления «после себя», настройка {fmt(top / M_PER_MPA)} МПа", sysm, dn, kind="prv", params={"set": top, "q": q, "before": h, "dh": dh})
+
     def gauge(self, key: str, node: str, sysm: str, h: float | None) -> El:
         top = (h or 0) / M_PER_MPA * 1.5                      # рабочее давление — до 2/3 шкалы
         rng = next((a for a in (0.6, 1.0, 1.6, 2.5) if a >= top), 2.5)
@@ -291,8 +295,10 @@ class Builder:
         node = "Насосная"
         if x["prv_main"]:
             run.node = "Водомерный узел"
-            run.el(self.simple("prv_main", "REG_DAVL", "Водомерный узел", "Регулятор давления «после себя»", MAIN, mp.dn, kind="prv", params={"p_out": 45.0}))
-            run.tap(self.gauge("prv_main.pg", "Водомерный узел", MAIN, x["h_in_max"]))
+            h = x["h_in_min"] + x["dh_wt"]                    # после регулятора при расчётном расходе
+            run.el(self.prv("prv_main", "Водомерный узел", MAIN, mp.dn, x["prv_set"], q, h + x["dh_prv"] + x["cut"], x["dh_prv"] if x["prv_rec"] else None))
+            run.tap(self.gauge("prv_main.pg", "Водомерный узел", MAIN, h))
+            # запорную арматуру после регулятора (СП 30.13330.2020, п. 11.10) дают первые краны отводов: другой воды здесь нет
         if x["wt"]:
             self.module("wt", "Водоподготовка", self.wt, run, move=False)
         if x["reservoir"]:
@@ -643,8 +649,14 @@ class Builder:
     def dest(self, zr: ZoneRes, code: str) -> str:
         return f"{code} в нежилые помещения" if zr.com else f"{code} к потребителям" + (f", эт. {zr.floors}" if zr.floors else "")
 
-    def tail(self, run: Run, code: str, dn: float, q: float, dest: str) -> float:
-        run.label(dest, f"{code} DN{dn:g}, q={fmt(q / LS)} л/с", 24, arrow=True, h=HT)
+    def regs(self, zr: ZoneRes) -> str:
+        """Подпись у стрелки: на каких этажах стоят регуляторы."""
+        return "рег. давления эт. " + ranges([a["floor"] for a in zr.regs]) if zr.regs else ""
+
+    def tail(self, run: Run, code: str, dn: float, q: float, dest: str, more: str = "") -> float:
+        if more:
+            self.text(more, run.x + 4, run.y - 4.6, al="TL")
+        run.label(dest, f"{code} DN{dn:g}, q={fmt(q / LS)} л/с", max(24, font.width(more, H) + 7 if more else 0), arrow=True, h=HT)
         return run.x
 
     def zone_net(self, zr: ZoneRes, xc: float, y: float) -> float:
@@ -658,9 +670,12 @@ class Builder:
         run.go(6)
         self.own_meter(zr, run)
         run.el(self.valve(f"zone{zr.idx}.v1", node, code, pp.dn))
-        h = d["tu"]["h_gar"] - (d["bld"]["z_meter"] - d["tu"]["z_ref"]) - x["dh_in"] - x["dh_m"] - x["dh_node"] - x["dh_wt"] - zr.dh_own
+        h = d["tu"]["h_gar"] - (d["bld"]["z_meter"] - d["tu"]["z_ref"]) - x["up"] - zr.dh_own
         if zr.prv:
-            run.el(self.simple(f"zone{zr.idx}.prv", "REG_DAVL", node, "Регулятор давления «после себя»", code, pp.dn, kind="prv"))
+            run.tap(self.gauge(f"zone{zr.idx}.pg0", node, code, h))
+            run.el(self.prv(f"zone{zr.idx}.prv", node, code, pp.dn, zr.prv_set, zr.q, h, zr.prv_dh))
+            run.el(self.valve(f"zone{zr.idx}.v2", node, code, pp.dn, "после регулятора"))
+            h = min(h - (zr.prv_dh or 0), zr.prv_set)
         run.tap(self.gauge(f"zone{zr.idx}.pg", node, code, h))
         run.go(6)
         rg = 0.0
@@ -668,7 +683,7 @@ class Builder:
             xt = run.tee()
             rg = self.gvs_branch(zr, xt, y, code, node, h)
         self.text(f"Зона {zr.n}: насосы не нужны, Hтр={fmt(zr.h_req, 1)} м, Hгар={fmt(d['tu']['h_gar'], 1)} м", xc + 6, y + 21, HT)
-        return max(rg, self.tail(run, code, pp.dn, zr.q, self.dest(zr, code)))
+        return max(rg, self.tail(run, code, pp.dn, zr.q, self.dest(zr, code), self.regs(zr)))
 
     def group(self, g: PumpGroup, xc: float, y: float, key: str, h_in: float | None, dry: bool = True, src: bool = False, zr: ZoneRes | None = None, jockey: PumpGroup | None = None) -> Run:
         """Насосная группа с коллекторами. Возвращает трубу после напорного коллектора."""
@@ -794,14 +809,18 @@ class Builder:
             self.text("Обводная линия, работает при отключённых насосах", by.x + 4, yb + 1.4)
             by.to(tee_out)
             self.pipe([(tee_out, yb), (tee_out, y)], code, dn, g.q)
+        h_out = zr.h_out
         if zr.prv:
-            out.el(self.simple(key + ".prv", "REG_DAVL", node, "Регулятор давления «после себя»", code, g.pressure.dn, kind="prv"))
-        out.tap(self.gauge(key + ".pgo", node, code, zr.h_out))
+            out.tap(self.gauge(key + ".pg0", node, code, zr.h_out))
+            out.el(self.prv(key + ".prv", node, code, g.pressure.dn, zr.prv_set, g.q, zr.h_out, zr.prv_dh))
+            out.el(self.valve(key + ".ov2", node, code, g.pressure.dn, "после регулятора"))
+            h_out = min(zr.h_out - (zr.prv_dh or 0), zr.prv_set)
+        out.tap(self.gauge(key + ".pgo", node, code, h_out))
         rg = 0.0
         if self.gvs_closed and self.rules.on("gvs_branch", x["names"], f"зона {zr.n}"):
             xt = out.tee()
-            rg = self.gvs_branch(zr, xt, y, code, node, zr.h_out)
-        return max(rg, self.tail(out, code, g.pressure.dn, g.q, self.dest(zr, code)))
+            rg = self.gvs_branch(zr, xt, y, code, node, h_out)
+        return max(rg, self.tail(out, code, g.pressure.dn, g.q, self.dest(zr, code), self.regs(zr)))
 
     def fire_height(self, f: FireZone) -> float:
         """Сколько места нужно ряду пожарной насосной ниже его оси."""
@@ -830,7 +849,7 @@ class Builder:
         run.go(6)
         run.el(self.valve(k + ".v1", node, code, pp.dn))
         run.el(self.simple(k + ".chk", "KLAPAN_OBR", node, "Клапан обратный", code, pp.dn, kind="check"))
-        run.tap(self.gauge(k + ".pg", node, code, d["tu"]["h_gar_fire"] - (d["bld"]["z_meter"] - d["tu"]["z_ref"]) - x["dh_in_f"] - x["dh_m_f"] - x["dh_node"]))
+        run.tap(self.gauge(k + ".pg", node, code, d["tu"]["h_gar_fire"] - (d["bld"]["z_meter"] - d["tu"]["z_ref"]) - x["up_f"]))
         if x["fire_heads"]:
             run.to(max(run.x, xc + 80))
             xt = run.tee()
@@ -843,7 +862,7 @@ class Builder:
         """Пожарная насосная: насосы, жокей, два трубопровода к насосам и от них, расходомер, патрубки ГМ-80."""
         d, x, g, k, code = self.d, self.r.x, f.group, f.key, f.code
         assert g is not None and g.pressure is not None and g.suction is not None
-        h_in = (d["ps"]["tank_level"] or 0) if x["reservoir"] else d["tu"]["h_gar_fire"] - (x["z_axis"] - d["tu"]["z_ref"]) - x["dh_in_f"] - x["dh_m_f"] - x["dh_node"]
+        h_in = (d["ps"]["tank_level"] or 0) if x["reservoir"] else x["h_in_fire"]
         out = self.group(g, xc, y, k, h_in, dry=False, jockey=f.jockey)
         xs, yl = self.unit
         xd, node, dn = out.x, g.title, g.pressure.dn
@@ -871,6 +890,16 @@ class Builder:
         uu = d["fire"]["system"] == "aupt" and d["aupt"]["uu"]
 
         def control(r: Run, key: str) -> None:
+            if f.prv_set is not None:
+                r.el(self.prv(k + ".prv" + ("2" if r.y < y else ""), node, code, dn, f.prv_set, g.q, h_in + g.h, f.prv_dh))
+                gauge = self.gauge(k + ".pgr" + ("2" if r.y < y else ""), node, code, min(h_in + g.h - (f.prv_dh or 0), f.prv_set))
+                if r.y == y:
+                    r.tap(gauge)
+                if not uu:
+                    r.el(self.ctrl(k + ".rv" + ("2" if r.y < y else ""), node, code, dn, "после регулятора"))
+                if r.y < y:                                  # на нижней линии прибор правее: над регулятором — линия проверки расхода
+                    r.go(6)
+                    r.tap(gauge)
             if uu:
                 r.el(self.simple(key, "UZEL_UPR", node, "Узел управления спринклерный водозаполненный", code, dn))
                 r.el(self.ctrl(key + "v", node, code, dn))

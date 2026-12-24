@@ -46,7 +46,7 @@ def test_random_empty_projects(env):
     """Новый проект с любыми галочками, числом зон и дырами в данных."""
     rnd = random.Random(7)
     sw = {"fire.on": [True, False], "fire.system": ["sep", "joint", "aupt"], "fire.zoning": ["one", "zones"], "fire.heads": [True, False], "fire.jockey": [True, False], "fire.lines": ["auto", "1", "2"], "aupt.on": [True, False], "wt.on": [True, False],
-          "gvs.scheme": ["closed", "open", "none"], "gvs.meter": ["tm", "pick"], "inlet.count": [1, 2], "inlet.node": ["common", "each"], "cons.mode": ["list", "ready"], "tu.direct_ban": [True, False], "ps.bypass": [True, False], "ps.control": ["vfd", "cascade"], "bld.fclass": ["Ф1.3", "Ф4.3", "Ф5.1", "другое"]}
+          "gvs.scheme": ["closed", "open", "none"], "gvs.meter": ["tm", "pick"], "inlet.count": [1, 2], "inlet.node": ["common", "each"], "cons.mode": ["list", "ready"], "tu.direct_ban": [True, False], "ps.bypass": [True, False], "inlet.prv": ["auto", "yes", "no"], "inlet.prv_set": [None, 20.0], "fire.prv": ["auto", "no"], "fire.cut": ["disk", "prv"], "ps.prv_floor": ["flat", "floor", "no"], "ps.control": ["vfd", "cascade"], "bld.fclass": ["Ф1.3", "Ф4.3", "Ф5.1", "другое"]}
     for _ in range(60):
         p = Project()
         for k, vs in sw.items():

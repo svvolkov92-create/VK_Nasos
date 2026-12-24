@@ -87,3 +87,14 @@ def parse(text: str, fam: dict[str, float] | None = None, unit: str | None = Non
     if v != v or v in (float("inf"), float("-inf")):
         raise ValueError(f"«{text}» — не число")
     return v
+
+
+def ranges(ns: list[int]) -> str:
+    """1, 2, 3, 5 → «1–3, 5»."""
+    out: list[list[int]] = []
+    for n in sorted(set(ns)):
+        if out and n == out[-1][1] + 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    return ", ".join(str(a) if a == b else f"{a}–{b}" for a, b in out)

@@ -23,6 +23,8 @@ CASES = {
     "com reservoir": ("two", {"tu.direct_ban": True, "inlet.count": 2, "zone1": {"use": "com", "meter": True}}),
     "electro": ("two", {"inlet.count": 2, "aupt.on": True, "aupt.q": 0.03, "aupt.h": 30.0}),
     "net heads": ("two", {"tu.h_gar_fire": 90.0, "fire.heads": True}),
+    "zone prv": ("one", {"ps.control": "cascade", "fire.on": False, "zone0": {"z": 13.1, "z_low": 7.1, "h_c": 2.0, "h_h": 2.0, "floors": "3–5"}}),
+    "net prv": ("none", {"tu.h_gar": 55.0, "tu.h_max": 60.0}),
     "no fire pumps": ("one", {"fire.on": True, "fire.jets": 1, "fire.z_pk": 4.35, "fire.h_net": 1.0, "fire.jet_h": 6.0}),
 }
 

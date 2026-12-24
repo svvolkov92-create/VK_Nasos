@@ -11,9 +11,10 @@ from . import font
 from .gaps import BLANK
 from .project import Project, today
 from .result import Result
+from .schema import FLOOR_PRV
 from .scheme import Line, Mov, Scheme, SpecRow, Txt
 from .ugo import SYMS
-from .units import LS, M3H, M_PER_MPA, fmt
+from .units import LS, M3H, M_PER_MPA, fmt, ranges
 
 FORMATS = [("А3", 420, 297), ("А2", 594, 420), ("А1", 841, 594), ("А2×3", 1261, 594), ("А0", 1189, 841), ("А1×3", 1783, 841), ("А0×2", 1682, 1189)]
 STAMP = (185.0, 55.0)
@@ -133,6 +134,11 @@ def notes(p: Project, r: Result) -> list[str]:
         out.append(f"{'Электрозатворы' if x['common_meter'] else 'Электрозатвор'} {way[0]} {'открываются' if x['common_meter'] else 'открывается'} одновременно с пуском пожарных насосов.")
     elif x["bypass"]:
         out.append("Задвижки на линиях вводов мимо счётчика опломбированы в закрытом положении." if x["common_meter"] else "Задвижка на обводной линии счётчика опломбирована в закрытом положении.")
+    regs = [z for z in r.zones if z.regs]
+    if regs:
+        out.append(f"Регуляторы давления {FLOOR_PRV[d['ps']['prv_floor']]}, настройка {fmt(x['prv_floor_set'] / M_PER_MPA)} МПа: {'; '.join(z.reg_text for z in regs).rstrip('.')}.")
+    if d["fire"]["on"] and any(a["over"] for a in x.get("pk_rows", [])):
+        out.append(f"У пожарных кранов {'регуляторы давления' if d['fire']['cut'] == 'prv' else 'диафрагмы'}: " + "; ".join(f"{c} — эт. {ranges([a['floor'] for a in x['pk_rows'] if a['over'] and a['code'] == c])}" for c in dict.fromkeys(a["code"] for a in x["pk_rows"] if a["over"])) + ".")
     if x.get("fire_heads"):
         out.append("Патрубки ГМ-80 вывести наружу на высоту 1,20±0,15 м от земли, не дальше 200 м от пожарного гидранта, со светоотражающим указателем.")
     if any(g.fire for g in r.groups):

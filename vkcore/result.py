@@ -90,7 +90,12 @@ class ZoneRes:
     pumped: bool = False
     h_pump: float = 0.0
     reserve: float = 0.0
-    prv: bool = False
+    prv: bool = False              # общий регулятор на зоне
+    prv_set: float = 0.0           # его настройка, напор на выходе
+    prv_dh: float | None = None    # потери в нём; None — в базе нет Kv
+    h_after: float = 0.0           # напор у нижнего прибора после общего регулятора
+    reg_text: str = ""             # «В1.1 и Т3: эт. 1–5, 40 шт.»
+    regs: list[dict[str, Any]] = field(default_factory=list)      # этажи с регуляторами: floor, z, h (напор до регулятора)
     h_low: float | None = None
     h_dead: float = 0.0            # наибольший напор на выходе группы (нулевая подача), от оси насоса
     h_out: float = 0.0             # поддерживаемый напор на выходе группы
@@ -145,6 +150,8 @@ class FireZone:
     pumped: bool = False
     group: PumpGroup | None = None
     jockey: PumpGroup | None = None
+    prv_set: float | None = None   # настройка регулятора после насосов; None — регулятора нет
+    prv_dh: float | None = None
 
 
 @dataclass

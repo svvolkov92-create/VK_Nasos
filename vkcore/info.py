@@ -22,6 +22,8 @@ def quick(e: El) -> list[str]:
     if named:
         return named
     tail = e.key.split(".")[-1]
+    if e.block == "REG_DAVL":
+        return ["inlet.prv", "inlet.prv_set"] if e.key == "prv_main" else ["fire.prv"] if e.key.startswith("fire") else ["ps.prv_floor", "ps.prv_floor_set", "ps.prv_n"]
     if tail in ("v0", "va", "vb"):
         return QUICK["inlet"]
     if tail in ("sv2", "ov2"):
@@ -56,6 +58,9 @@ def element(r: Result, e: El) -> list[Row]:
         out.append(("Расход", f"{fmt(e.params['q'] / LS)} л/с"))
     if e.params.get("h") is not None:
         out.append(("Давление", f"{fmt(max(e.params['h'], 0) / M_PER_MPA)} МПа ({fmt(e.params['h'], 1)} м)"))
+    if e.params.get("set"):
+        a, dh = e.params, e.params["dh"]
+        out += [("Настройка", f"{fmt(a['set'] / M_PER_MPA)} МПа ({fmt(a['set'], 1)} м)"), ("До регулятора", f"{fmt(a['before'] / M_PER_MPA)} МПа ({fmt(a['before'], 1)} м)"), ("Потери в открытом", f"{fmt(dh, 1)} м" if dh is not None else "нет Kv в базе")]
     if e.params.get("v"):
         out.append(("Нужный объём", f"{fmt(e.params['v'] * 1000, 0)} л"))
     return out

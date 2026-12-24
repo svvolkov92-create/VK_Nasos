@@ -14,7 +14,7 @@ from .gaps import BLANK
 from .norms import Norms
 from .project import ASSUMED, Project, today
 from .result import ERROR, Option, Position, PumpGroup, Result
-from .schema import CONS_NORM, GROUPS, get, visible
+from .schema import CONS_NORM, FLOOR_PRV, GROUPS, get, visible
 from .select import STATUS, verdict
 from .units import LS, M3H, M_PER_MPA, elev, fmt
 
@@ -86,6 +86,14 @@ def report(p: Project, r: Result, norms: Norms, tpl: Path, out: Path) -> None:
             q = r.positions[g.key]
             if q.chosen:
                 k.picture(pump_chart(g, q.chosen.rec), 165)
+        regs = regulators(p, r)
+        if regs:
+            k.h("Регуляторы давления", 2)
+            k.table(["Место", "DN", "До регулятора, м", "Настройка, МПа", "Расход, м³/ч", "Потери, м"], regs, [70, 14, 26, 24, 24, 22])
+        for z in r.zones:
+            if z.regs:
+                k.p(f"Регуляторы на этажах. {z.reg_text}, настройка {fmt(r.x['prv_floor_set'] / M_PER_MPA)} МПа", bold=True)
+                k.table(["Этаж", "Отметка прибора", "Напор без регулятора, м", "МПа"], [[a["floor"], elev(a["z"]), fmt(a["h"], 1), fmt(a["h"] / M_PER_MPA)] for a in z.regs], [25, 45, 55, 30])
         if r.x["fire_zones"] and len(r.x["fire_zones"]) > 1:
             k.h("Зоны В2", 2)
             k.table(["Система", "Отметка ПК", "Потери в сети, м", "Hтр, м", "Насосы, м"], [[f.code, elev(f.z_pk), fmt(f.h_net, 1), fmt(f.h_req, 1), fmt(f.group.h, 1) if f.group else "не нужны"] for f in r.x["fire_zones"]], [30, 35, 35, 35, 40])
@@ -196,7 +204,7 @@ def around(r: Result) -> str:
 
 def pump_rows(p: Project, r: Result, g: PumpGroup, fire: bool) -> list[Row]:
     x, d = r.x, p.data
-    hmin = x["h_in_min"] if not fire else d["tu"]["h_gar_fire"] - (x["z_axis"] - d["tu"]["z_ref"]) - x["dh_in_f"] - x["dh_m_f"] - x["dh_node"]
+    hmin = x["h_in_min"] if not fire else x["h_in_fire"]
     if x["reservoir"]:
         hmin = d["ps"]["tank_level"] or 0
     hmax = x["h_in_max"] if not x["reservoir"] else d["ps"]["tank_level"] or 0
@@ -215,6 +223,11 @@ def pump_rows(p: Project, r: Result, g: PumpGroup, fire: bool) -> list[Row]:
     else:
         rows += [("noise", "Ограничения по шуму", d["ps"]["noise"] or None)]
     return rows
+
+
+def regulators(p: Project, r: Result) -> list[list[Any]]:
+    """Регуляторы на схеме: место, DN, напор до, настройка, расход, потери."""
+    return [[e.node, f"{e.dn:g}", fmt(e.params["before"], 1), fmt(e.params["set"] / M_PER_MPA), fmt(e.params["q"] / M3H, 1), fmt(e.params["dh"], 1) if e.params["dh"] is not None else "нет Kv"] for e in r.scheme.els if e.params.get("set")]
 
 
 def questionnaires(p: Project, r: Result) -> list[tuple[str, list[Row]]]:
@@ -245,6 +258,16 @@ def questionnaires(p: Project, r: Result) -> list[tuple[str, list[Row]]]:
     if x["bypass_electro"]:
         ip = x["inlet_pipe"]
         out.append((f"Затвор с электроприводом {around(r)}", [("dn", "DN / PN", f"{ip.dn:g} / {d['pref']['pn']}"), ("n", "Количество", d["inlet"]["count"]), ("u", "Напряжение", None), ("t", "Время открытия, с", None), ("fail", "Положение при отключении питания", None), ("sig", "Управление", "от сигнала «Пожар», сигналы «открыт» и «закрыт»")]))
+    prv: list[Row] = []
+    for i, (e, row) in enumerate(zip([e for e in r.scheme.els if e.params.get("set")], regulators(p, r), strict=True)):
+        prv += [(f"p{i}", row[0], f"DN {row[1]}, до регулятора {row[2]} м, настройка {row[3]} МПа, расход {row[4]} м³/ч"), (f"k{i}", "Марка и Kv", e.model or None)]
+    for z in r.zones:
+        if z.regs:
+            prv.append((f"z{z.idx}", f"На этажах, {FLOOR_PRV[d['ps']['prv_floor']]}", f"{z.reg_text}; до регулятора до {fmt(z.h_after, 1)} м, настройка {fmt(x['prv_floor_set'] / M_PER_MPA)} МПа"))
+            if not d["ps"]["prv_n"]:
+                prv.append((f"n{z.idx}", "Количество на этаж, шт.", None))
+    if prv:
+        out.append(("Регуляторы давления", prv))
     if d["room"]["pit"]:
         out.append(("Дренажный насос", [("q", "Подача, м³/ч", None), ("h", "Напор, м", None), ("pit", "Размеры приямка, мм", d["room"]["pit_size"] or None), ("ctl", "Управление", "автоматическое, от поплавкового выключателя; сигнал о затоплении")]))
     return out
@@ -332,7 +355,7 @@ def tasks(p: Project, r: Result) -> dict[str, list[Row]]:
     if d["fire"]["on"]:
         fr = d["fire"]
         t["ПБ"] = [("j", "Число струй и расход", f"{fr['jets']} × {fmt(fr['q_jet'] / LS, 1)} л/с"), ("pk", "Пожарный кран", f"DN {fr['dn']}, ствол {fr['nozzle']} мм, рукав {fr['hose']} м, струя {fmt(fr['jet_h'], 0)} м"), ("h", "Напор у диктующего ПК, м", fmt(x["h_pk"], 1)), ("ht", "Требуемый напор В2, м", fmt(x["h_fire"], 1)),
-                   ("s", "Схема питания", {"sep": "раздельная система В2", "aupt": "совмещённая с АУПТ"}.get(fr["system"], "объединённая с В1") + (", пожарные насосы" if x.get("fire_group") else ", от сети без насосов")), ("d", "Этажей с диафрагмами у ПК", str(sum(a["over"] for a in x.get("pk_rows", [])))), ("tm", "Время работы ПК, ч", None),
+                   ("s", "Схема питания", {"sep": "раздельная система В2", "aupt": "совмещённая с АУПТ"}.get(fr["system"], "объединённая с В1") + (", пожарные насосы" if x.get("fire_group") else ", от сети без насосов")), ("d", "Этажей с регуляторами у ПК" if fr["cut"] == "prv" else "Этажей с диафрагмами у ПК", str(sum(a["over"] for a in x.get("pk_rows", [])))), ("tm", "Время работы ПК, ч", None),
                    ("ln", "Трубопроводов к насосам и от них", f"{x['fire_lines']} и {x['fire_lines']}" if x.get("fire_group") else "насосов нет"), ("gm", "Патрубки ГМ-80 для пожарных машин", HEADS.format(n=heads(r)) if x["fire_heads"] else "нет")]
         if len(x["fire_zones"]) > 1:
             t["ПБ"] += [(f.key + ".z", f"{f.code}: требуемый напор, м", fmt(f.h_req, 1) + (f"; насосы {fmt(f.group.h, 1)} м" if f.group else "; насосы не нужны")) for f in x["fire_zones"]]
@@ -393,11 +416,13 @@ def note(p: Project, r: Result, norms: Norms, tpl: Path, text: str, out: Path) -
     fire = bool(d["fire"]["on"])
     cond = {"assumed": bool(x.get("assumptions")), "list": d["cons"]["mode"] == "list", "ready": d["cons"]["mode"] == "ready", "one": int(d["inlet"]["count"]) == 1, "two": int(d["inlet"]["count"]) == 2, "fire": fire, "nofire": not fire,
             "bypass_plain": x["bypass"] and not x["bypass_electro"], "electro": x["bypass_electro"], "prv": x["prv_main"], "wt": x["wt"], "pumps": bool(pumped), "nopumps": not pumped, "vfd": any(z.group and z.group.vfd for z in pumped), "reservoir": x["reservoir"],
-            "diaphragm": any(a["over"] for a in x.get("pk_rows", [])), "closed": d["gvs"]["scheme"] == "closed", "open": d["gvs"]["scheme"] == "open", "nogvs": d["gvs"]["scheme"] == "none", "circ": bool(x.get("circ")), "common": x["common_meter"], "heads": bool(x["fire_heads"]), "jockey": any(g.key.startswith("jockey") for g in r.groups), "lines2": x["fire_lines"] == 2 and bool(x.get("fire_group")), "test": bool(x["fire_test"]),
+            "diaphragm": d["fire"]["cut"] == "disk" and any(a["over"] for a in x.get("pk_rows", [])), "pkprv": d["fire"]["cut"] == "prv" and any(a["over"] for a in x.get("pk_rows", [])), "fireprv": any(f.prv_set is not None for f in x["fire_zones"]),
+            "floorprv": any(z.regs for z in r.zones), "zoneprv": any(z.prv for z in r.zones), "closed": d["gvs"]["scheme"] == "closed", "open": d["gvs"]["scheme"] == "open", "nogvs": d["gvs"]["scheme"] == "none", "circ": bool(x.get("circ")), "common": x["common_meter"], "heads": bool(x["fire_heads"]), "jockey": any(g.key.startswith("jockey") for g in r.groups), "lines2": x["fire_lines"] == 2 and bool(x.get("fire_group")), "test": bool(x["fire_test"]),
             "around": x["ps_bypass"], "own": any(q.kind == "meter" and q.key != "meter" for q in r.positions.values()), "fzones": len(x["fire_zones"]) > 1}
     v = {**fields(p), "purpose": d["obj"]["purpose"], "floors": d["bld"]["floors"], "tu_number": d["tu"]["number"], "tu_date": d["tu"]["date"], "h_gar": fmt(d["tu"]["h_gar"], 1), "h_gar_fire": fmt(d["tu"]["h_gar_fire"], 1), "z_ref": elev(d["tu"]["z_ref"]),
          "inlet_dn": f"{x['inlet_pipe'].dn:g}", "inlet_pipe": x["inlet_pipe"].title, "meter": f"{x['meter']['maker']} {x['meter']['model']}", "meter_dn": f"{x['meter']['dn']:g}", "dh_m": fmt(x["dh_m"]), "dh_m_fire": fmt(m.metrics["dh_fire"]), "dh_m_lim": fmt(m.metrics["lim_fire"], 1),
          "wt_q": fmt((d["wt"]["q"] or 0) / M3H, 1), "jets": d["fire"]["jets"], "q_jet": fmt((d["fire"]["q_jet"] or 0) / LS, 1), "h_pk": fmt(x.get("h_pk"), 1), "h_fire": fmt(x.get("h_fire"), 1), "gvs_place": d["gvs"]["place"] or "ИТП", "q_heat": fmt(x["q_heat"] / 1000, 1) if x.get("q_heat") else "—",
+         "regs": "; ".join(z.reg_text for z in r.zones if z.regs).rstrip("."), "regs_set": fmt(x.get("prv_floor_set", 0) / M_PER_MPA), "prv_set": fmt(x.get("prv_set", 0) / M_PER_MPA), "prv_dh": fmt(x["dh_prv"], 1),
          "n_heads": heads(r), "q_circ": fmt(x["circ"]["q"] / LS, 3) if x.get("circ") else "—"}
 
     v = {key: BLANK if a in (None, "") else a for key, a in v.items()}
