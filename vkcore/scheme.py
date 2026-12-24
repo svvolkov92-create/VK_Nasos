@@ -422,7 +422,7 @@ class Builder:
         run = Run(self, 0, y, MAIN, pipe.dn, q, "Водомерный узел", pre)
         run.go(18)
         if head:
-            self.text(f"Водомерный узел, пол {elev(d['bld']['z_meter'])}. Счётчик {m['maker']} {m['model']}", 0, y + (18 if x["common_meter"] else UP + (12 if x["bypass_electro"] else 7)), HT)
+            self.text(f"Водомерный узел, пол {elev(d['bld']['z_meter'])}. Счётчик {m['maker']} {m['model']}", 0, y + (18 if x["common_meter"] else UP + (11 if x["bypass_electro"] else 6)), HT)
         lab = f"Ввод{f' {k + 1}' if n_in > 1 else ''} {MAIN} DN{pipe.dn:g}"
         self.text(lab, run.x, y + 6.4, HT)
         run.label(f"{pipe.d_out * 1e3:g}x{pipe.wall * 1e3:g}".replace(".", ","), f"q={fmt(q / LS)} л/с" + (f" (пожар {fmt((q + qf) / LS)})" if qf else ""), max(44, font.width(lab, HT) + 6))
@@ -567,10 +567,10 @@ class Builder:
             g = zr.group
             assert g is not None
             k = max(g.n_work + g.n_res, 2)
-            out.append(((k - 1) * STEP + (32 if x["ps_bypass"] else 12), 27, lambda a, b, z=zr: self.zone_pumps(z, a, b), f"zone{zr.idx}", f"Зона {zr.n}, насосы {g.sysm}"))
+            out.append(((k - 1) * STEP + (32 if x["ps_bypass"] else 11.5), 29, lambda a, b, z=zr: self.zone_pumps(z, a, b), f"zone{zr.idx}", f"Зона {zr.n}, насосы {g.sysm}"))
         for f in x["fire_zones"]:
             if f.group:
-                out.append((self.fire_height(f), 27, lambda a, b, f=f: self.fire(f, a, b), f.key, f"Пожарная группа {f.code}"))
+                out.append((self.fire_height(f), 29, lambda a, b, f=f: self.fire(f, a, b), f.key, f"Пожарная группа {f.code}"))
             else:
                 out.append((12 + 13 * x["fire_heads"], 26, lambda a, b, f=f: self.fire_net(f, a, b), f.key, f"Отвод {f.code}"))
         if d["aupt"]["on"] and not (d["fire"]["on"] and d["fire"]["system"] == "aupt"):
@@ -724,7 +724,7 @@ class Builder:
                 self.dot(xs, y - i * STEP)
                 self.dot(xd, y - i * STEP)
         m = f"{rec.get('maker', '')} {rec.get('model', '')}".strip() or "марка не подобрана"
-        self.text(f"{g.title}: {g.n_work} раб. + {g.n_res} рез., {m}", xc + 6, y + 26, HT)
+        self.text(f"{g.title}: {g.n_work} раб. + {g.n_res} рез., {m}", xc + 6, y + 25, HT)
         self.text(f"Q={fmt(g.q / M3H, 1)} м³/ч, H={fmt(g.h, 1)} м, N={fmt(g.p_motor, 2, True)} кВт x {g.n_work + g.n_res}; пол {elev(self.d['bld']['z_pump'])}, ось насосов {elev(x['z_axis'])}", xc + 6, y + 21, H)
         self.unit = (xs, yl)
         return Run(self, xd, y, g.sysm, g.pressure.dn, g.q, node, key + ".out")
@@ -779,7 +779,7 @@ class Builder:
         else:
             out.tap(self.sensor(key + ".ps2", node, code, "PS", "Реле давления, включение насосов"))
         if self.d["ps"]["unit"]:
-            self.frame(xs - 2.4, yl - 11, out.x + 1, y + 19.6)
+            self.frame(xs - 2.4, yl - 10.9, out.x + 1, y + 19.6)
         out.el(self.valve(key + ".ov", node, code, g.pressure.dn))
         if tee_in is not None:
             tee_out, yb, dn = out.tee(), yl - 18, g.pressure.dn
@@ -809,7 +809,7 @@ class Builder:
         assert g is not None
         h = (max(g.n_work + g.n_res, 2) - 1 + (1 if f.jockey else 0)) * STEP
         if x["fire_lines"] == 2 or x["fire_heads"]:
-            h += 16
+            h += 14
         if x["fire_heads"]:
             h += 13 * x["fire_heads"]
         return h + 12
@@ -850,7 +850,7 @@ class Builder:
         out.go(2)
         out.tap(self.sensor(k + ".ps", node, code, "PS", "Реле давления, контроль выхода насоса на режим"))
         if d["ps"]["unit"]:
-            self.frame(xs - 2.4, yl - 11, out.x + 1, y + 19.6)
+            self.frame(xs - 2.4, yl - 10.9, out.x + 1, y + 19.6)
         right = 0.0
         if x["fire_test"]:
             xt = out.tee()
@@ -881,7 +881,7 @@ class Builder:
         if not two and not heads:
             return right
         # нижний ряд: второй трубопровод к насосам и второй напорный
-        y2 = yl - 16
+        y2 = yl - 14
         if two:
             self.second.append((y2, xc + 1.4, g.suction.dn, g.q))
             r = Run(self, xc + 1.4, y2, MAIN, g.suction.dn, g.q, node, k + ".in2")

@@ -3,17 +3,23 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
+from math import ceil
+from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
+from vkcore import docs, gaps, water
 from vkcore.schema import CONS, CONS_NORM, FIRE_ZONE, GROUPS, READY_ZONE, SEG, ZONE, F, fire_by_zones, new_zone
-from vkcore.units import fmt
+from vkcore.units import LS, M3H, fmt
 
 from .state import State
-from .widgets import Edit, Form, Page, button, label, set_st
+from .style import C
+from .widgets import Edit, Form, IconButton, Page, Table, button, label, set_st
 
+CONS_F = {f.key: f for f in CONS}
 G = {g.key: g for g in GROUPS}
 
 
@@ -29,74 +35,247 @@ def clear(lay: Any) -> None:
             clear(it.layout())
 
 
+def fit(t: Table) -> None:
+    """Таблица без своей прокрутки: высота по строкам."""
+    t.resizeRowsToContents()
+    t.setFixedHeight(t.horizontalHeader().height() + sum(t.rowHeight(i) for i in range(t.rowCount())) + 14)
+
+
+class TypeBox:
+    """Список потребителей: разделы — заголовками, начните печатать — останутся подходящие."""
+
+    def __init__(self, e: Edit, rows: list[dict]):
+        w = self.w = e.w
+        cat, n = None, 0
+        for a in rows:
+            if a.get("cat") != cat:
+                cat = a.get("cat")
+                w.insertItem(n, cat or "Свои", "#")
+                w.model().item(n).setEnabled(False)
+                n += 1
+            n += 1
+        w.setEditable(True)
+        w.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        c = w.completer()
+        c.setFilterMode(Qt.MatchFlag.MatchContains)
+        c.setCompletionMode(c.CompletionMode.PopupCompletion)
+        w.lineEdit().editingFinished.connect(self.settle)
+        w.currentIndexChanged.connect(lambda _: w.lineEdit().setCursorPosition(0))         # видно начало названия, а не конец
+        w.setMinimumContentsLength(10)
+        w.view().setMinimumWidth(430)
+        w.setMaxVisibleItems(24)
+
+    def settle(self) -> None:
+        """Набрана часть названия — взять первое подходящее; ничего не подошло — вернуть прежнее."""
+        t = self.w.lineEdit().text().strip()
+        if t and t != self.w.itemText(self.w.currentIndex()):
+            hit = next((i for i in range(self.w.count()) if self.w.itemData(i) != "#" and t.lower() in self.w.itemText(i).lower()), -1)
+            if hit >= 0:
+                self.w.setCurrentIndex(hit)
+        self.w.setEditText(self.w.itemText(self.w.currentIndex()))
+        self.w.lineEdit().setCursorPosition(0)
+
+
 class ConsumersPage(Page):
+    """Расчёт потребителей: строки, расходы здания и зон, баланс."""
+
     def __init__(self, st: State):
-        super().__init__("Потребители и расходы", "Программа считает расходы по СП 30.13330 или берёт готовые. Нормы подставляются из справочника.")
+        super().__init__("Расчёт потребителей", "Нормы — СП 30.13330.2020, приложение А. Выберите потребителя и впишите количество: расходы и схема пересчитаются сразу.")
         self.st = st
         self.box.addWidget(Form(st, G["cons"], False))
         self.card = QFrame()
         self.card.setObjectName("card")
         self.grid = QGridLayout(self.card)
         self.grid.setContentsMargins(16, 12, 16, 14)
+        self.grid.setHorizontalSpacing(8)
         self.box.addWidget(self.card)
+        self.res = QFrame()
+        self.res.setObjectName("card")
+        v = QVBoxLayout(self.res)
+        v.setContentsMargins(16, 12, 16, 14)
+        top = QHBoxLayout()
+        top.addWidget(label("Расчётные расходы воды", "h2"), 1)
+        top.addWidget(button("Выгрузить в Word…", lambda: self.save("docx")))
+        top.addWidget(button("Выгрузить в Excel…", lambda: self.save("xlsx")))
+        v.addLayout(top)
+        self.warn = label("", "", True)
+        v.addWidget(self.warn)
+        self.t_flow = Table(water.FLOW_HEAD, [150, 76, 88, 88, 88, 84, 64, 64, 60, 64, 64, 60])
+        self.t_bal = Table(water.BAL_HEAD, [250, 100, 56, 70, 76, 76, 86, 78, 122, 112])
+        for t in (self.t_flow, self.t_bal):
+            t.setSelectionMode(t.SelectionMode.NoSelection)
+            h = t.horizontalHeader()
+            h.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap)
+            h.setFixedHeight(46)
+            h.setSectionResizeMode(0, h.ResizeMode.Stretch)
+            t.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        v.addWidget(self.t_flow)
+        v.addWidget(label("Баланс водопотребления и водоотведения", "h2"))
+        v.addWidget(self.t_bal)
+        self.notes = label("", "sub", True)
+        v.addWidget(self.notes)
+        self.box.addWidget(self.res)
         self.box.addStretch(1)
+        self.eds: dict[tuple[int, str], Edit] = {}
+        self.outs: list[list[QLabel]] = []
         st.replaced.connect(self.rebuild)
         st.changed.connect(self.sync)
         self.shape: Any = None
         self.rebuild()
 
+    # ---------------------------------------------------------------- показать
+    def _shape(self) -> Any:
+        d = self.st.project.data
+        return d["cons"]["mode"], len(d["consumers"]), [z["n"] for z in d["zones"]], [(c.get("type"), bool(c.get("norm"))) for c in d["consumers"]], len(self.ref())
+
+    def ref(self) -> dict[str, dict]:
+        return {a["name"]: a for a in self.st.norms.data["consumers"]["value"]}
+
+    def edit_of(self, key: str) -> Edit | None:
+        """Поле строки по ключу cons0.u; new0.u — строки ещё нет, она добавляется для этой зоны."""
+        if key.startswith("new"):
+            self.add(int(key[3:].split(".")[0]))
+            return self.eds[(len(self.st.project.data["consumers"]) - 1, "u")]
+        m = re.fullmatch(r"cons(\d+)\.(\w+)", key)
+        return self.eds.get((int(m[1]), m[2])) if m else None
+
     def sync(self) -> None:
         if self.shape != self._shape():
             self.rebuild()
+            return
+        for (i, k), e in self.eds.items():                     # значение могли вписать в журнале или над схемой
+            v = self.st.project.data["consumers"][i].get(k)
+            if e.value != v and not e.w.hasFocus():
+                e.put(v)
+        self.results()
 
-    def _shape(self) -> Any:
-        d = self.st.project.data
-        return d["cons"]["mode"], len(d["consumers"]), [z["n"] for z in d["zones"]]
+    def results(self) -> None:
+        r = self.st.result
+        t = r.x.get("water")
+        self.res.setVisible(t is not None)
+        if t is None:
+            return
+        used = {g.key: g for g in r.gaps}
+        for (i, k), e in self.eds.items():
+            g = used.get(f"cons{i}.{k}")
+            if k != "type" and k != "zone":
+                e.w.setPlaceholderText(g.used.split(" — ")[0] if g else "все" if k == "u_hr" else "")
+            set_st(e.w, "miss" if g and g.hard else "")
+        for a, row in zip(t.lines, self.outs, strict=False):
+            f = a.flow["tot"]
+            for w, s in zip(row, (fmt(f.q_s / LS, 3) if f.q_s else "—", fmt(f.q_hr / M3H) if f.q_hr else "—", fmt(f.q_day * 86400)), strict=True):
+                w.setText(s)
+        self.t_flow.fill(water.flow_rows(t))
+        self.t_bal.fill(water.balance_rows(t))
+        fit(self.t_flow)
+        fit(self.t_bal)
+        hard = [g for g in r.missing if gaps.page_of(g.key) == "cons"]
+        self.warn.setVisible(bool(hard))
+        self.warn.setText("Числа условные, не хватает: " + "; ".join(f"{g.title} ({g.used})" for g in hard[:4]))
+        self.warn.setStyleSheet(f"color: {C.ERR}")
+        self.notes.setText("\n".join("• " + s for s in water.notes(t)))
 
     def rebuild(self) -> None:
         self.shape = self._shape()
         d = self.st.project.data
         self.card.setVisible(d["cons"]["mode"] == "list")
         clear(self.grid)
+        self.eds, self.outs = {}, []
         g = self.grid
-        for j, t in enumerate(("Потребитель", "Зона", "Количество U", "Приборов N", "", "")):
-            g.addWidget(label(t, "sub"), 0, j)
+        heads = [("Потребитель", ""), ("Зона", ""), ("Количество", ""), ("В час макс.", CONS_F["u_hr"].help), ("Приборов", CONS_F["n"].help), ("л/с", "Секундный расход строки"), ("м³/ч", "Наибольший часовой расход строки"), ("м³/сут", "Суточный расход строки")]
+        for j, (t, tip) in enumerate(heads):
+            q = label(t, "sub")
+            q.setToolTip(tip)
+            g.addWidget(q, 0, j)
         g.setColumnStretch(0, 1)
-        names = [c["name"] for c in self.st.norms.data["consumers"]["value"]]
+        ref = self.ref()
         for i, c in enumerate(d["consumers"]):
-            for j, f in enumerate(CONS):
-                f2 = F(f.key, f.title, f.kind, f.unit, options=[(a, a) for a in names]) if f.key == "type" else F("zone", "", "choice", options=[(z["n"], str(z["n"])) for z in d["zones"]]) if f.key == "zone" else f
-                e = Edit(f2)
-                e.put(c.get(f.key))
-                e.setMinimumWidth(230 if f.key == "type" else 70)
-                set_st(e.w, "miss" if c.get(f.key) in (None, "") else "")
-                e.changed.connect(lambda v, c=c, k=f.key, e=e: self.put(c, k, v, e))
-                g.addWidget(e, i + 1, j)
-            g.addWidget(button("Нормы" + (" ✎" if c.get("norm") else "…"), lambda c=c: self.norm(c)), i + 1, 4)
-            g.addWidget(button("Убрать", lambda i=i: self.drop(i)), i + 1, 5)
+            a = ref.get(c.get("type"), {})
+            day = bool(a.get("mode"))
+            for j, (k, f) in enumerate((("type", F("type", "", "choice", options=[(n, n) for n in ref])), ("zone", F("zone", "", "choice", options=[(z["n"], str(z["n"])) for z in d["zones"]])), ("u", CONS_F["u"]), ("u_hr", CONS_F["u_hr"]), ("n", CONS_F["n"]))):
+                e = Edit(f)
+                if k == "type":
+                    e.box = TypeBox(e, list(ref.values()))             # ссылка нужна: сигнал сам объект не удержит
+                e.put(c.get(k))
+                if k == "type":
+                    e.setMinimumWidth(250)
+                    e.w.lineEdit().setCursorPosition(0)
+                else:
+                    e.setFixedWidth(62 if k == "zone" else 78)
+                if k in ("u_hr", "n") and day:                       # полив и бассейн — только сутки
+                    e.w.setEnabled(False)
+                e.changed.connect(lambda v, c=c, k=k: self.put(c, k, v))
+                self.eds[(i, k)] = e
+                if k == "u":
+                    cell = QWidget()
+                    h = QVBoxLayout(cell)
+                    h.setContentsMargins(0, 0, 0, 0)
+                    h.setSpacing(0)
+                    h.addWidget(e)
+                    h.addWidget(label(a.get("per", ""), "tiny"))
+                    g.addWidget(cell, i + 1, j)
+                else:
+                    g.addWidget(e, i + 1, j, Qt.AlignmentFlag.AlignTop)
+            row = [label("—"), label("—"), label("—")]
+            for j, w in enumerate(row):
+                w.setMinimumWidth(52)
+                w.setFixedHeight(30)
+                g.addWidget(w, i + 1, 5 + j, Qt.AlignmentFlag.AlignTop)
+            self.outs.append(row)
+            house = a.get("cat") == "Жильё"
+            if house or "блюдо" in a.get("per", ""):
+                g.addWidget(button("Посчитать…", lambda i=i, house=house: self.helper(i, not house)), i + 1, 8, Qt.AlignmentFlag.AlignTop)
+            g.addWidget(button("Нормы" + (" ✎" if c.get("norm") else "…"), lambda c=c: self.norm(c)), i + 1, 9, Qt.AlignmentFlag.AlignTop)
+            b = IconButton("x", "Убрать строку", lambda i=i: self.drop(i))
+            g.addWidget(b, i + 1, 10, Qt.AlignmentFlag.AlignTop)
         g.addWidget(button("Добавить потребителей", self.add), len(d["consumers"]) + 1, 0, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.results()
 
-    def put(self, c: dict, k: str, v: Any, e: Edit) -> None:
+    # ---------------------------------------------------------------- правки
+    def put(self, c: dict, k: str, v: Any) -> None:
         c[k] = v
-        set_st(e.w, "miss" if v in (None, "") else "")
         self.st.touch()
 
-    def add(self) -> None:
+    def add(self, zone: int = 0) -> None:
         d = self.st.project.data
         last = d["consumers"][-1] if d["consumers"] else {"type": self.st.norms.data["consumers"]["value"][0]["name"]}
-        d["consumers"].append({"type": last["type"], "zone": d["zones"][0]["n"], "u": None, "n": None})
+        d["consumers"].append({"type": last["type"], "zone": d["zones"][zone]["n"] if d["zones"] else 1, "u": None, "n": None})
         self.st.touch()
         self.rebuild()
+        self.eds[(len(d["consumers"]) - 1, "type")].w.setFocus()
 
     def drop(self, i: int) -> None:
         del self.st.project.data["consumers"][i]
         self.st.touch()
         self.rebuild()
 
+    def helper(self, i: int, food: bool) -> None:
+        dlg = (FoodDialog if food else HouseDialog)(self)
+        if dlg.exec():
+            self.st.project.data["consumers"][i].update(dlg.result_)
+            self.st.touch()
+            self.rebuild()
+
+    def save(self, kind: str) -> None:
+        self.st.flush()
+        r, p = self.st.result, self.st.project.on(self.st.result.data)
+        s, _ = QFileDialog.getSaveFileName(self, "Расчёт потребителей", f"{docs.safe(self.st.project.data['obj']['code'] or 'Расчёт потребителей')} расходы воды.{kind}", "Word (*.docx)" if kind == "docx" else "Excel (*.xlsx)")
+        if not s:
+            return
+        try:
+            if kind == "docx":
+                docs.water_docx(p, r, self.st.base / "templates", Path(s))
+            else:
+                water.xlsx(r.x["water"], docs.water_title(p), Path(s))
+        except OSError as e:
+            QMessageBox.critical(self, "Файл не записан", f"{s}: {e.strerror or e}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(s))
+
     def norm(self, c: dict) -> None:
         base = next((a for a in self.st.norms.data["consumers"]["value"] if a["name"] == c["type"]), {})
         dlg = QDialog(self)
-        dlg.setWindowTitle("Нормы расхода для этой строки")
+        dlg.setWindowTitle("Нормы и название этой строки")
         v = QVBoxLayout(dlg)
         v.addWidget(label("Пусто — значение из справочника. Своё значение действует только в этом проекте.", "sub", True))
         g = QGridLayout()
@@ -109,6 +288,10 @@ class ConsumersPage(Page):
             g.addWidget(e, i, 1)
             g.addWidget(label(f"справочник: {fmt(base.get(k), 3, True)}", "sub"), i, 2)
             eds[k] = e
+        own_name = Edit(CONS_F["name"])
+        own_name.put(c.get("name"))
+        g.addWidget(label("Название в документах"), len(CONS_NORM), 0)
+        g.addWidget(own_name, len(CONS_NORM), 1, 1, 2)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(dlg.accept)
         bb.rejected.connect(dlg.reject)
@@ -116,8 +299,79 @@ class ConsumersPage(Page):
         if dlg.exec():
             own = {k: e.value for k, e in eds.items() if e.value is not None}
             c["norm"] = own
+            c["name"] = own_name.value
             self.st.touch()
             self.rebuild()
+
+
+class Ask(QDialog):
+    """Маленький помощник: поля слева, итог внизу обновляется сразу."""
+
+    def __init__(self, title: str, text: str, fields: list[tuple[F, Any]], parent: QWidget):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.result_: dict[str, Any] = {}
+        v = QVBoxLayout(self)
+        v.addWidget(label(text, "sub", True))
+        g = QGridLayout()
+        v.addLayout(g)
+        self.eds: dict[str, Edit] = {}
+        for i, (f, val) in enumerate(fields):
+            e = Edit(f)
+            e.put(val)
+            e.changed.connect(lambda _: self.count())
+            g.addWidget(label(f.title), i, 0)
+            g.addWidget(e, i, 1)
+            self.eds[f.key] = e
+        self.out = label("", "h2", True)
+        v.addWidget(self.out)
+        self.bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.bb.button(QDialogButtonBox.StandardButton.Ok).setText("Подставить")
+        self.bb.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
+        self.bb.accepted.connect(self.accept)
+        self.bb.rejected.connect(self.reject)
+        v.addWidget(self.bb)
+        self.setMinimumWidth(430)
+        self.count()
+
+    def v(self, k: str) -> float:
+        return self.eds[k].value or 0
+
+    def count(self) -> None:
+        self.result_, text = self.work()
+        self.out.setText(text)
+        self.bb.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(self.result_))
+
+    def work(self) -> tuple[dict[str, Any], str]:
+        raise NotImplementedError
+
+
+class HouseDialog(Ask):
+    def __init__(self, parent: QWidget):
+        super().__init__("Жители и приборы", "По квартирам: в квартире на одного жителя больше, чем комнат. Если известна площадь и норма на человека, впишите их — счёт пойдёт по площади.",
+                         [*((F(f"k{i}", f"{i}-комнатных квартир" + (" и больше" if i == 4 else ""), "int"), None) for i in range(1, 5)), (F("area", "Общая площадь квартир, м²", nd=0), None), (F("per", "Площадь на человека, м²", nd=1), None),
+                          (F("dev", "Приборов в квартире", "int"), 4)], parent)
+
+    def work(self) -> tuple[dict[str, Any], str]:
+        flats = [int(self.v(f"k{i}")) for i in range(1, 5)]
+        u = ceil(self.v("area") / self.v("per")) if self.v("area") and self.v("per") else water.residents(flats)
+        if not u:
+            return {}, "Впишите число квартир или площадь"
+        n = int(sum(flats) * self.v("dev"))
+        return {"u": u, "n": n or None, "u_hr": None}, f"Жителей {u}" + (f", приборов {n}" if n else "")
+
+
+class FoodDialog(Ask):
+    def __init__(self, parent: QWidget):
+        super().__init__("Условные блюда", "Блюд в час U = 2,2·n·m, в сутки U·T·ψ. Коэффициенты посадок m и неравномерности ψ — примечание к табл. А.2 СП 30.13330.2020.",
+                         [(F("seats", "Посадочных мест", "int"), None), (F("kind", "Предприятие", "choice", options=[(k, k) for k in water.SEATS]), next(iter(water.SEATS))), (F("T", "Часов работы"), 12), (F("n", "Приборов", "int"), None)], parent)
+
+    def work(self) -> tuple[dict[str, Any], str]:
+        if not self.v("seats") or not self.v("T"):
+            return {}, "Впишите число мест и часы работы"
+        m, psi = water.SEATS[self.eds["kind"].value]
+        day, hour = water.dishes(self.v("seats"), m, self.v("T"), psi)
+        return {"u": day, "u_hr": hour, **({"n": int(self.v("n"))} if self.v("n") else {})}, f"Блюд в сутки {day}, в час {hour}"
 
 
 class ZonesPage(Page):
@@ -148,10 +402,31 @@ class ZonesPage(Page):
     def sync(self) -> None:
         if self.mode != self._mode():
             self.rebuild()
+            return
+        for (j, k), e in self.eds.items():
+            v = self.st.project.data["zones"][j].get(k)
+            if e.value != v and not e.w.hasFocus():
+                e.put(v)
+        self.marks()
+
+    def marks(self) -> None:
+        """Что программа взяла вместо пустого, и чего не хватает."""
+        used = {g.key: g for g in self.st.result.gaps}
+        for (j, k), e in self.eds.items():
+            g = used.get(f"zone{j}.{k}")
+            if isinstance(e.w, QLineEdit) and e.w.isEnabled():
+                e.w.setPlaceholderText(g.used.split(" — ")[0] if g else "")
+                if e.w.property("st") != "bad":
+                    set_st(e.w, "miss" if g and g.hard else "")
+
+    def edit_of(self, key: str) -> Edit | None:
+        m = re.fullmatch(r"zone(\d+)\.(\w+)", key)
+        return self.eds.get((int(m[1]), m[2])) if m else None
 
     def rebuild(self) -> None:
         d = self.st.project.data
         self.mode = self._mode()
+        self.eds: dict[tuple[int, str], Edit] = {}
         ready, closed, fire = d["cons"]["mode"] == "ready", d["gvs"]["scheme"] == "closed", fire_by_zones(d)
         clear(self.grid)
         g = self.grid
@@ -159,7 +434,7 @@ class ZonesPage(Page):
         for f in ZONE:
             if f.key in READY_ZONE and not ready or f.key == "h_h" and not closed or f.key in FIRE_ZONE and not fire:
                 continue
-            must = f.required or f.key in ("z_pk", "h_pk_net")
+            must = f.required or f.key == "q_s" and len(d["zones"]) > 1
             t = label(f.title + (" *" if must else ""))
             t.setToolTip(f.help)
             g.addWidget(t, r, 0)
@@ -167,7 +442,8 @@ class ZonesPage(Page):
                 e = Edit(replace(f, unit="len") if f.unit == "head" else f)        # в таблице зон — только метры: столбцы узкие
                 e.put(z.get(f.key))
                 e.setMinimumWidth(110)
-                need = must or f.key == "h_h" or (f.key == "q_s" and ready)
+                need = must
+                self.eds[(j, f.key)] = e
                 if f.key in ("h_c", "h_h") and any(s["sys"] == ("c" if f.key == "h_c" else "h") for s in z["segments"]):
                     e.w.setEnabled(False)
                     e.w.setText("")
@@ -189,6 +465,7 @@ class ZonesPage(Page):
         for c in range(6):                                     # лишнее место — правее последней зоны, где бы она ни была раньше
             g.setColumnStretch(c, int(c == len(d["zones"]) + 1))
         self.b_add.setEnabled(len(d["zones"]) < 4)
+        self.marks()
 
     def put(self, z: dict, k: str, v: Any, e: Edit, need: bool) -> None:
         if k == "n":

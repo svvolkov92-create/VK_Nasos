@@ -58,7 +58,8 @@ def two(env, w):
 
 
 def test_empty_project_shows_reason(win):
-    assert not win.preview.pages and "Осталось ошибок" in win.preview.msg
+    """Пустой проект: схема условная, над ней красная полоса с четырьмя полями."""
+    assert win.preview.pages and win.preview.need.isVisibleTo(win.preview) and "Не хватает данных: 4" in win.preview.need.head.text()
     assert not win.docs.b.isEnabled()
 
 
@@ -316,7 +317,7 @@ def test_modes_steps_and_progress(env, win):
     win.st.touch()
     win.st.flush()
     assert win.nav.states["tu"] == ("err", 1) and win.nav.stages[0].text(1) == "3/4"
-    assert any(p == "tu" for _, _, p in __import__("vkapp.nav", fromlist=["left"]).left(win.st.project, win.st.result))
+    assert any(p == "tu#tu.h_gar" for _, _, p in __import__("vkapp.nav", fromlist=["left"]).left(win.st.project, win.st.result))
 
 
 def test_search(env, win):
@@ -433,10 +434,10 @@ def test_zones_add_drop(env, win):
     z = win.stack.currentWidget()
     z.add()
     win.st.flush()
-    assert not win.st.result.ok and len(win.st.project.data["zones"]) == 3
+    assert win.st.result.scheme and {g.key for g in win.st.result.missing} == {"zone2.h_c", "new2.u"} and len(win.st.project.data["zones"]) == 3
     z.drop(2)
     win.st.flush()
-    assert win.st.result.ok
+    assert not win.st.result.missing
 
 
 def test_norm_tick_removes_warning(env, win):
@@ -513,9 +514,111 @@ def test_zone_fire_rows(env, win):
 
     def titles():
         return {a.text() for a in page.findChildren(QLabel) if a.isVisibleTo(page)}
-    assert "Отметка диктующего ПК *" not in titles() and "Назначение" in titles()
+    assert "Отметка диктующего ПК" not in titles() and "Назначение" in titles()
     win.st.project.set("fire.zoning", "zones")
     win.st.touch()
     win.st.recompute()
     win.app.processEvents()
-    assert "Отметка диктующего ПК *" in titles()
+    assert "Отметка диктующего ПК" in titles()
+
+
+def enter(e, text):
+    """Вписать значение в быстрый редактор и нажать Enter."""
+    e.e.w.setFocus()
+    type_in(e.e, text)
+    QTest.keyClick(e.e.w, Qt.Key.Key_Return)
+
+
+def quick(root, key):
+    from vkapp.fix import QuickEdit
+    return next(q for q in root.findChildren(QuickEdit) if q.key == key and q.isVisibleTo(root))
+
+
+def test_need_bar_fills_project(win):
+    """Четыре числа в красной полосе над схемой — и схема настоящая, полоса уходит."""
+    w = win
+    need = w.preview.need
+    for n, (key, text) in enumerate((("bld.floors", "9"), ("tu.h_gar", "3 бар"), ("zone0.h_c", "4"), ("new0.u", "160"))):
+        assert len(w.st.result.missing) == 4 - n
+        q = quick(need, key)
+        assert "условно" in q.e.w.placeholderText()
+        enter(q, text)
+        w.st.flush()
+        w.app.processEvents()
+    d = w.st.project.data
+    assert not w.st.result.missing and not need.isVisibleTo(w.preview) and w.preview.pages
+    assert d["bld"]["floors"] == 9 and d["tu"]["h_gar"] == pytest.approx(30.59, abs=.01) and d["zones"][0]["h_c"] == 4 and d["consumers"][0]["u"] == 160
+
+
+def test_need_bar_keeps_typing(win):
+    """Пока значение не записано, пересчёт из другого места не стирает набранное."""
+    q = quick(win.preview.need, "tu.h_gar")
+    q.e.w.setFocus()
+    type_in(q.e, "4")
+    win.st.project.set("bld.floors", 9)
+    win.st.recompute()
+    win.app.processEvents()
+    assert quick(win.preview.need, "tu.h_gar") is q and q.e.w.text() == "4" and win.st.project.data["tu"]["h_gar"] is None
+    QTest.keyClick(q.e.w, Qt.Key.Key_Return)
+    win.st.flush()
+    assert [g.key for g in win.st.result.missing] == ["zone0.h_c", "new0.u"]
+
+
+def test_journal_inline_and_jump(env, win):
+    """В журнале значение вписывают прямо в строку, двойной щелчок открывает поле."""
+    two(env, win)
+    p = win.st.project
+    p.set("tu.h_gar", None)
+    p.set("obj.code", None)
+    win.st.recompute()
+    win.go("journal")
+    t = win.jour.t
+    win.app.processEvents()
+    rows = {t.item(i, 0).data(Qt.ItemDataRole.UserRole).code: i for i in range(t.rowCount())}
+    assert t.item(rows["in:tu.h_gar"], 0).text() == "не хватает" and t.item(rows["in:obj.code"], 0).text() == "не заполнено"
+    t.selectRow(rows["in:obj.code"])
+    assert not win.jour.edit.isEnabled()                                    # комментарий к пустому полю не нужен
+    enter(quick(t, "tu.h_gar"), "42")
+    win.st.flush()
+    assert p.data["tu"]["h_gar"] == 42 and not win.st.result.missing
+    b = quick(t, "fire.confirmed")
+    b.e.w.setChecked(True)
+    win.st.flush()
+    assert p.data["fire"]["confirmed"] and not any(c.code == "fire:confirm" for c in win.st.result.journal)
+    i = next(i for i in range(t.rowCount()) if t.item(i, 0).data(Qt.ItemDataRole.UserRole).code == "in:obj.code")
+    t.selectRow(i)
+    win.jour.jump()
+    win.app.processEvents()
+    assert win.key == "obj" and win.focusWidget() is win.stack.currentWidget().findChild(Form).rows["obj.code"][1].w
+
+
+def test_go_to_zone_and_new_consumer(win):
+    win.go("zones#zone0.h_c")
+    assert win.focusWidget() is win.stack.currentWidget().eds[(0, "h_c")].w
+    win.go("cons#new0.u")
+    page = win.stack.currentWidget()
+    assert len(win.st.project.data["consumers"]) == 1 and win.focusWidget() is page.eds[(0, "u")].w
+
+
+def test_consumers_page(env, win, monkeypatch):
+    """Расходы строки и здания видны сразу; поиск потребителя по части слова; помощник общепита."""
+    from vkapp import pages_in
+    two(env, win)
+    win.go("cons")
+    page = win.stack.currentWidget()
+    assert page.outs[0][0].text() == "2,702" and page.t_flow.item(0, 0).text() == "Общий" and page.t_flow.item(0, 5).text() == "4,237"
+    page.add()
+    e = page.eds[(2, "type")]
+    e.w.lineEdit().setText("блюда в зале")
+    e.w.lineEdit().editingFinished.emit()
+    win.st.flush()
+    c = win.st.project.data["consumers"][2]
+    assert c["type"] == "Предприятие питания, блюда в зале"
+    dlg = pages_in.FoodDialog(page)
+    dlg.eds["seats"].w.setText("50")
+    dlg.eds["seats"].w.textEdited.emit("50")
+    assert dlg.result_ == {"u": 1188, "u_hr": 220}
+    monkeypatch.setattr(pages_in.FoodDialog, "exec", lambda self: (self.result_.update(u=1188, u_hr=220), 1)[1])
+    page.helper(2, True)
+    win.st.flush()
+    assert c["u_hr"] == 220 and page.outs[2][2].text() == "14,26" and page.t_bal.item(page.t_bal.rowCount() - 1, 0).text() == "Итого"

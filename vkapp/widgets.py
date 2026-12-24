@@ -57,7 +57,8 @@ class Edit(QWidget):
     """Редактор одного значения. changed(значение в СИ) — только при верном вводе."""
     changed = Signal(object)
 
-    def __init__(self, f: F, unit: str | None = None):
+    def __init__(self, f: F, unit: str | None = None, plain: bool = False):
+        """plain — одна единица без выбора: для узких мест. Другую можно вписать словами: «4,5 бар»."""
         super().__init__()
         self.f, self.value, self.quiet = f, None, False
         lay = QHBoxLayout(self)
@@ -82,7 +83,7 @@ class Edit(QWidget):
         lay.addWidget(self.w, 1)
         fam = UNITS[f.unit] if f.kind == "num" else {}
         self.u = unit or next(iter(fam), "")
-        if len(fam) > 1:
+        if len(fam) > 1 and not plain:
             self.unit = Combo()
             self.unit.setMinimumContentsLength(4)
             self.unit.addItems(list(fam))
@@ -207,12 +208,15 @@ class Form(QFrame):
 
     def marks(self) -> None:
         d = self.st.project.data
+        used = {g.key: g.used for g in self.st.result.gaps if g.used != "пусто"}          # что программа взяла вместо пустого
         for key, (t, e, chip, f) in self.rows.items():
             g, k = key.split(".")
             show, v, s = visible(f, d), d[g][k], self.st.project.status(key)
             for w in (t, e):
                 w.setVisible(show)
             empty = v in (None, "")
+            if f.kind not in ("bool", "choice", "date"):
+                e.w.setPlaceholderText(used.get(key, ""))
             set_st(e.w, "miss" if empty and f.required else ASSUMED if s == ASSUMED and not empty and f.kind not in ("bool",) else "")
             chip.setVisible(show and not self.compact and not empty and f.kind != "bool" and bool(s))
             chip.setText(s)

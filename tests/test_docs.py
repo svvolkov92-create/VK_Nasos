@@ -209,4 +209,4 @@ def test_rule_error_in_journal(env):
     p = env.load("two")
     env.rules.rows[0]["when"] = "нет_такой > 1"
     r = env.run(p)
-    assert not r.ok and any(c.code == "rules" for c in r.journal)
+    assert r.scheme and any(c.code.startswith("rules:") and c.level == "ошибка" for c in r.journal)          # испорченное правило не убирает схему

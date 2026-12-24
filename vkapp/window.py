@@ -33,7 +33,7 @@ EXT = "Проект ВК-Конструктора (*.vkproj)"
 SUBS = {"tu": "Напор из ТУ обязательно привяжите к отметке.", "inlet": "DN можно задать или поручить программе.", "fire": "Число струй программа сверяет с табл. 7.1 СП 10.13130, решение подтверждаете вы.", "gvs": "Теплообменник и тепловую схему считает раздел ТМ.",
         "ps": "Группа насосов ставится на каждую зону, которой не хватает напора сети.", "wt": "Технологию очистки программа не подбирает."}
 REF = {"db", "norms", "rules"}                                  # справочники: схема им не нужна
-MODES = {"select": "data", "journal": "data", "calc": "split"}  # как открывать страницу в первый раз; остальные — «вместе»
+MODES = {"select": "data", "journal": "data", "calc": "split", "cons": "data"}  # как открывать страницу в первый раз; остальные — «вместе»
 
 
 class Stack(QStackedWidget):
@@ -90,6 +90,7 @@ class Window(QMainWindow):
         self.preview.view.opened.connect(lambda e: self.to_select(e.key) if e.name else None)
         self.preview.ask_select.connect(self.to_select)
         self.preview.ask_window.connect(self.scheme_window)
+        self.preview.go.connect(self.go)
         self.sel.shown_el.connect(lambda k: self.preview.view.select(k, True))
         st.changed.connect(self.status)
         st.dirty_changed.connect(self.title)
@@ -182,8 +183,17 @@ class Window(QMainWindow):
 
     # ---------------------------------------------------------------- страницы и режимы
     def go(self, key: str) -> None:
-        if key in self.pages:
-            self.nav.go(key)
+        """key — страница или «страница#поле»."""
+        page, _, name = key.partition("#")
+        if page not in self.pages:
+            return
+        self.nav.go(page)
+        if name:
+            w = self.stack.widget(self.pages[page])
+            form = next((f for f in w.findChildren(Form) if name in f.rows), None)
+            e = form.rows[name][1] if form else w.edit_of(name) if hasattr(w, "edit_of") else None
+            if e is not None:
+                self.focus(e)
 
     def turn(self, key: str) -> None:
         self.st.flush()
@@ -204,7 +214,7 @@ class Window(QMainWindow):
 
     def hint(self) -> None:
         s, n = self.nav.states.get(self.key, ("", 0))
-        self.miss.setText(f"Мешает расчёту: {n}" if s == "err" else f"Требует внимания: {n}" if s == "warn" and n else "")
+        self.miss.setText(f"Нужно исправить: {n}" if s == "err" else f"Требует внимания: {n}" if s == "warn" and n else "")
 
     @property
     def mode(self) -> str:
@@ -233,6 +243,7 @@ class Window(QMainWindow):
         if self.other is None:
             self.other = SchemeWindow(self.st, self)
             self.other.preview.ask_select.connect(self.to_select)
+            self.other.preview.go.connect(self.go)
             self.other.preview.view.opened.connect(lambda e: self.to_select(e.key) if e.name else None)
         self.other.show()
         self.other.raise_()
@@ -255,9 +266,10 @@ class Window(QMainWindow):
 
     def status(self) -> None:
         r = self.st.result
-        e, w = r.count(ERROR), len(r.open_warnings(self.st.project.comments))
-        color = C.ERR if e else C.WRN if w else C.OK
-        self.stat.setText(f"<span style='color:{color}'>●</span> " + (f"Ошибок: {e}. " if e else "Ошибок нет. ") + (f"Предупреждений без комментария: {w}." if w else "Предупреждений без комментария нет.")
+        m = len(r.missing)
+        e, w = r.count(ERROR) - m, len(r.open_warnings(self.st.project.comments))
+        color = C.ERR if e or m else C.WRN if w else C.OK
+        self.stat.setText(f"<span style='color:{color}'>●</span> " + (f"Не хватает данных: {m}. " if m else "") + (f"Ошибок: {e}. " if e else "" if m else "Ошибок нет. ") + (f"Предупреждений без комментария: {w}." if w else "Предупреждений без комментария нет.")
                           + (f" <span style='color:{C.MUT}'>Счётчик {r.x['meter']['model']}; насосных групп: {len(r.groups)}.</span>" if r.ok else "")
                           + ("" if self.preview.view.gost else f" <span style='color:{C.WRN}'>Нет шрифта GOST type B: Настройки → База и шрифт.</span>"))
         self.nav.refresh(self.st.project, r)
@@ -297,9 +309,13 @@ class Window(QMainWindow):
 
     def focus_field(self, page: str, form: Form, key: str) -> None:
         self.go(page)
+        self.focus(form.rows[key][1])
+
+    def focus(self, e: Any) -> None:
+        """Поставить курсор в поле и прокрутить к нему страницу."""
         if self.mode == "scheme":
             self.set_mode("split")
-        w = form.rows[key][1].w
+        w = e.w
         w.setFocus()
         if hasattr(w, "selectAll"):
             w.selectAll()

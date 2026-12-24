@@ -59,6 +59,7 @@ def test_no_overlaps(case):
     bad += [(a[0], b[0]) for a, b in combinations(tx, 2) if hit(a[1], b[1])]
     bad += [(a[0], b[0]) for a in els for b in tx if hit(a[1], b[1])]
     bad += [("труба", b[0]) for g in s.segs for p, q in zip(g.pts, g.pts[1:], strict=False) for b in tx if seg_rect(p, q, b[1])]
+    bad += [("рамка", b[0]) for g in s.lines if g.layer == "GRANITSA" for p, q in zip(g.pts, g.pts[1:], strict=False) for b in tx if seg_rect(p, q, b[1])]
     # труба не проходит сквозь чужой элемент (своя кончается на его границе или у бака и прибора касается точки подключения)
     bad += [("труба", k) for g in s.segs for p, q in zip(g.pts, g.pts[1:], strict=False) for k, b in els if seg_rect(p, q, b, 0.2) and SYMS[s.el(k).block].length]
     assert not bad

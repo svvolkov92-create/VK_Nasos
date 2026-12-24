@@ -9,12 +9,14 @@ from typing import Any
 from . import flows as FL
 from . import hydraulics as HY
 from . import pumps as P
+from . import water
 from .equipdb import EquipDB
-from .norms import Norms, interp
+from .gaps import Gap, complete, fix_for, page_of, shown
+from .norms import Norms, interp, jets_by_norm
 from .project import ASSUMED, Project
 from .result import ERROR, INFO, WARN, Check, FireZone, Option, Position, PumpGroup, Result, Step, Val, ZoneRes
-from .rules import RuleError, Rules
-from .schema import CONS, FIELDS, FIRE_ZONE, READY_ZONE, SEG, ZONE, fire_by_zones, visible
+from .rules import Rules
+from .schema import FIELDS, fire_by_zones, visible
 from .select import ZONE as REC_ZONE
 from .select import meter_option, pump_curve, pump_option, statuses
 from .units import LS, M3H, M_PER_MPA, elev, fmt, sig
@@ -26,9 +28,10 @@ SYS = {"c": "В1", "h": "Т3"}
 class Calc:
     def __init__(self, p: Project, norms: Norms, db: EquipDB, rules: Rules):
         self.p, self.d, self.n, self.db, self.rules = p, p.data, norms, db, rules
-        self.r = Result()
+        self.r = Result(data=p.data)
         norms.used.clear()
         rules.applied.clear()
+        rules.broken.clear()
 
     # ---------------------------------------------------------------- служебное
     def step(self, *a: Any, **k: Any) -> None:
@@ -37,7 +40,7 @@ class Calc:
     def check(self, level: str, code: str, title: str, actual: str = "", limit: str = "", ref: str = "", hint: str = "",
               page: str = "") -> None:
         page = "fire" if page == "aupt" else page            # АУПТ — на странице «Пожаротушение»
-        self.r.journal.append(Check(level, code, title, actual, limit, ref, hint, page))
+        self.r.journal.append(Check(level, code, title, actual, limit, ref, hint, page, fix_for(code)))
 
     def val(self, key: str, section: str, title: str, fam: str, value: float | None, nd: int = 2) -> float:
         """Рассчитанная величина, которую инженер может заменить вручную."""
@@ -47,111 +50,57 @@ class Calc:
         return v if v is not None else 0.0
 
     # ---------------------------------------------------------------- проверка ввода
-    def validate(self) -> bool:
-        d, bad = self.d, 0
-
-        def miss(code: str, title: str, page: str, hint: str = "Заполните поле.") -> None:
-            nonlocal bad
-            bad += 1
-            self.check(ERROR, code, title, "пусто", "обязательное поле", "ТЗ, раздел 3", hint, page)
+    def validate(self, gaps: list[Gap]) -> None:
+        """Пустые и неверные поля. Расчёт не останавливается: вместо них уже стоят значения из gaps.complete()."""
+        d, r = self.d, self.r
+        r.gaps = gaps
+        for g in gaps:
+            r.journal.append(Check(ERROR if g.hard else WARN, "in:" + g.key, ("Не хватает: " if g.hard else "Не заполнено: ") + g.title, g.used, "", "", g.hint, page_of(g.key), g.key, soft=not g.hard))
         for f in FIELDS.values():
-            if not visible(f, d):
-                continue
-            g, k = f.key.split(".")
-            v = d[g][k]
-            if v in (None, ""):
-                if f.required:
-                    miss("in:" + f.key, f"Не заполнено: {f.title}", g)
-                continue
-            if isinstance(v, (int, float)) and not isinstance(v, bool):
-                if (f.lo is not None and v < f.lo) or (f.hi is not None and v > f.hi):
-                    bad += 1
-                    self.check(ERROR, "in:" + f.key, f"Неверное значение: {f.title}", fmt(v), f"{f.lo} … {f.hi if f.hi is not None else ''}",
-                               "", "Проверьте число и единицу.", g)
-        ready = d["cons"]["mode"] == "ready"
-        if not ready and not d["consumers"]:
-            miss("in:consumers", "Не заданы потребители", "cons", "Добавьте строку или переключите на готовые расходы.")
-        if not 1 <= len(d["zones"]) <= 4:
-            miss("in:zones", "Зон должно быть от 1 до 4", "zones")
-        numbers = [z.get("n") for z in d["zones"]]
+            g_, k = f.key.split(".")
+            v = d[g_][k]
+            if visible(f, d) and isinstance(v, (int, float)) and not isinstance(v, bool) and ((f.lo is not None and v < f.lo) or (f.hi is not None and v > f.hi)):
+                d[g_][k] = type(v)(min(max(v, f.lo if f.lo is not None else v), f.hi if f.hi is not None else v))
+                self.check(ERROR, "in:" + f.key, f"Неверное значение: {f.title}", shown(f, v), f"{shown(f, f.lo) if f.lo is not None else ''} … {shown(f, f.hi) if f.hi is not None else ''}", "", "Расчёт идёт по ближайшему допустимому. Проверьте число и единицу.", g_)
+        numbers = [z["n"] for z in d["zones"]]
         if len(set(numbers)) != len(numbers):
-            miss("in:zones:dup", "Номера зон повторяются", "zones", "Дайте зонам разные номера.")
-        by_zones = fire_by_zones(d)
-        if d["fire"]["on"] and d["fire"]["system"] == "aupt" and not d["aupt"]["on"]:
-            miss("in:fire.system", "Система совмещена с АУПТ, а АУПТ не задано", "fire", "Включите АУПТ и задайте его расход и напор или выберите другую систему.")
-        for i, z in enumerate(d["zones"]):
-            has_h = d["gvs"]["scheme"] == "closed"
-            for f in ZONE:
-                req = f.required or (f.key == "h_h" and has_h and not z.get("segments")) or (f.key == "q_s" and ready)
-                if f.key == "h_c" and any(s["sys"] == "c" for s in z.get("segments", [])):
-                    req = False
-                if f.key in READY_ZONE and not ready or f.key in FIRE_ZONE and not by_zones:
-                    continue
-                req = req or (f.key in ("z_pk", "h_pk_net") and by_zones)
-                if req and z.get(f.key) in (None, ""):
-                    miss(f"in:zone{i}:{f.key}", f"Зона {z.get('n') or i + 1}: не заполнено «{f.title}»", "zones")
-            for j, s in enumerate(z.get("segments", [])):
-                if any(s.get(f.key) in (None, "") for f in SEG if f.required):
-                    miss(f"in:zone{i}:seg{j}", f"Зона {z.get('n')}: участок {j + 1} заполнен не полностью", "zones")
-        if not ready:
-            for i, c in enumerate(d["consumers"]):
-                if any(c.get(f.key) in (None, "") for f in CONS if f.required):
-                    miss(f"in:cons{i}", f"Потребители, строка {i + 1}: заполнено не всё", "cons")
-                elif c["zone"] not in numbers:
-                    miss(f"in:cons{i}:zone", f"Потребители, строка {i + 1}: зоны {c['zone']} нет", "cons", "Исправьте номер зоны.")
+            i = next(i for i, n in enumerate(numbers) if n in numbers[:i])
+            self.check(ERROR, f"in:zone{i}.n", "Номера зон повторяются", str(numbers[i]), "", "", "Дайте зонам разные номера.", "zones")
         for key, m in self.p.meta.items():
             f = FIELDS.get(key)
             if f and m.get("status") == ASSUMED and visible(f, d) and f.kind != "text":
-                self.r.x.setdefault("assumptions", []).append(key)
-        return bad == 0
+                r.x.setdefault("assumptions", []).append(key)
 
     # ---------------------------------------------------------------- 4.1 расходы
-    def groups(self, zone: int | None, water: str) -> list[FL.Group]:
-        norms = {c["name"]: c for c in self.n.v("consumers")}
-        out = []
-        for c in self.d["consumers"]:
-            if zone is not None and c["zone"] != zone:
-                continue
-            t = {**norms.get(c["type"], {}), **{k: v for k, v in (c.get("norm") or {}).items() if v is not None}}
-            if "qu" not in t:
-                self.check(ERROR, f"cons:{c['type']}", f"Нет норм для «{c['type']}»", "", "", "", "Выберите тип из справочника или задайте нормы.", "cons")
-                continue
-            if water == "tot":
-                a = (t["qu"], t["qhr"], t["q0"], t["q0hr"])
-            elif water == "hot":
-                a = (t["qu_h"], t["qhr_h"], t["q0p"], t["q0hrp"])
-            else:
-                a = (t["qu"] - t["qu_h"], t["qhr"] - t["qhr_h"], t["q0p"], t["q0hrp"])
-            out.append(FL.Group(c["type"], c["u"], c["n"], *a, t["T"]))
-        return out
+    def groups(self, zone: int | None, kind: str) -> list[FL.Group]:
+        ref = {c["name"]: c for c in self.n.v("consumers")}
+        return [water.group(c, water.norm_of(c, ref), kind) for c in self.d["consumers"] if zone is None or c["zone"] == zone]
 
     def flow_set(self, zone: int | None, name: str, detail: bool) -> tuple[FL.Flow, FL.Flow, FL.Flow]:
-        tbl = self.n.v("alpha")
+        tbl, b1 = self.n.v("alpha"), self.n.v("alpha1")
         no_hot = self.d["gvs"]["scheme"] == "none"
         res = []
-        for water, title in (("tot", "общий"), ("cold", "В1"), ("hot", "Т3")):
-            if no_hot and water != "tot":
-                res.append(res[0] if water == "cold" else FL.Flow())
+        for kind, title in (("tot", "общий"), ("cold", "В1"), ("hot", "Т3")):
+            if no_hot and kind != "tot":
+                res.append(res[0] if kind == "cold" else FL.Flow())
                 continue
-            f = FL.calc(self.groups(zone, water), tbl)
+            f = FL.calc(self.groups(zone, kind), tbl, b1)
             res.append(f)
             if f.q_s <= 0:
                 continue
-            ref = self.n.ref("alpha")
+            ref, ref_hr = (self.n.ref("alpha1" if on else "alpha") for on in f.b1)
             self.step("Расчётные расходы воды", f"{name}: секундный расход, {title}", "q = 5·q₀·α(NP), P = q_hr,u·U / (3600·q₀·N)",
                       f"NP = {sig(f.np_, 4)}; P = {sig(f.p, 3)}; α = {fmt(f.alpha, 3)}; q = 5·{sig(f.q0)}·{fmt(f.alpha, 3)}",
                       f"{fmt(f.q_s / LS, 3)} л/с", ref)
-            if detail or water == "tot":
+            if detail or kind == "tot":
                 self.step("Расчётные расходы воды", f"{name}: часовой расход, {title}", "q_hr = 0,005·q₀,hr·α_hr(NP_hr), P_hr = 3600·P·q₀ / q₀,hr",
                           f"NP_hr = {sig(f.np_hr, 4)}; P_hr = {sig(f.p_hr, 3)}; α_hr = {fmt(f.alpha_hr, 3)}; q_hr = 0,005·{sig(f.q0hr, 4)}·{fmt(f.alpha_hr, 3)}",
-                          f"{fmt(f.q_hr / M3H)} м³/ч", ref)
-            if f.table_b1:
-                self.check(WARN, f"b1:{name}:{water}", f"{name}, {title}: P > 0,1 при N ≤ 200", f"P = {sig(max(f.p, f.p_hr))}, N = {fmt(f.n, 0)}", "табл. Б.1",
-                           "СП 30.13330.2020, прил. Б", "Табл. Б.1 в справочнике нет. Взято α по табл. Б.2 — расход с запасом. При необходимости замените расход вручную.", "calc")
+                          f"{fmt(f.q_hr / M3H)} м³/ч", ref_hr)
         return res[0], res[1], res[2]
 
     def flows(self) -> None:
         d, r = self.d, self.r
+        r.x["water"] = None if d["cons"]["mode"] == "ready" else water.table(d, self.n)
         if d["cons"]["mode"] == "ready":
             c = d["cons"]
 
@@ -164,6 +113,7 @@ class Calc:
         else:
             tot, cold, hot = self.flow_set(None, "Здание", True)
             if tot.q_s <= 0:
+                self.check(ERROR, "in:cons0.u", "Расход воды нулевой", "0 л/с", "> 0", "", "Проверьте нормы и число потребителей.", "cons")
                 raise Stop
         for f, w, t in ((tot, "tot", "общий"), (cold, "c", "В1"), (hot, "h", "Т3")):
             if w == "h" and d["gvs"]["scheme"] == "none":
@@ -202,6 +152,7 @@ class Calc:
                     self.check(ERROR, f"zone{i}:noflow", f"{nm}: нет потребителей", "0 л/с", "> 0", "", "Укажите потребителей этой зоны.", "cons")
             zr = ZoneRes(i, z["n"], z["floors"], t, c_, h_, com=z.get("use") == "com")
             zr.q = self.val(f"zone{i}:q", nm, "Расчётный расход питания", "flow_s", t.q_s if closed else c_.q_s, 3)
+            zr.q = max(zr.q, 0.01 * LS)                          # нулевой расход уже в журнале, а подбор на нём не считается
             zr.q_hr = t.q_hr if closed else c_.q_hr
             r.zones.append(zr)
 
@@ -249,8 +200,12 @@ class Calc:
     def pick(self, mat: str, q: float, v: float, where: str, dn_min: float = 0) -> HY.Pipe:
         ps = self.pipes(mat)
         if not ps:
-            self.check(ERROR, "pipe:none:" + mat, f"В базе нет сортамента «{mat}»", "", "", "", "Добавьте трубы в базу.", "db")
-            raise Stop
+            ps = [HY.pipe_from(r) for r in self.db.items("pipe")]
+            if not ps:
+                self.check(ERROR, "pipe:none", "В базе нет труб", "", "", "", "Добавьте трубы в базу.", "db")
+                raise Stop
+            if not any(c.code == "pipe:none:" + mat for c in self.r.journal):
+                self.check(ERROR, "pipe:none:" + mat, f"В базе нет сортамента «{mat}»", "взят другой материал", "", "", "Выберите другой материал или добавьте трубы в базу.", "db")
         got = HY.choose(ps, q, v, dn_min)
         if got is None:
             got = max(ps, key=lambda a: a.d)
@@ -263,11 +218,10 @@ class Calc:
         q, qf = x["q_in"], x["q_fire"]
         n_in = int(i["count"])
         v1, vf = self.n.v("v_inlet"), self.n.v("v_fire")
-        if i["dn"]:
-            pp = [a for a in self.pipes(i["mat"]) if a.dn == i["dn"]]
-            if not pp:
-                self.check(ERROR, "inlet:dn", f"Нет DN {i['dn']} в сортаменте «{i['mat']}»", "", "", "", "Выберите другой DN или материал.", "inlet")
-                raise Stop
+        pp = [a for a in self.pipes(i["mat"]) if a.dn == i["dn"]]
+        if i["dn"] and not pp:
+            self.check(ERROR, "inlet:dn", f"Нет DN {i['dn']} в сортаменте «{i['mat']}»", "диаметр подобран программой", "", "", "Выберите другой DN или материал.", "inlet")
+        if pp:
             pipe = pp[-1]
         else:
             a = self.pick(i["mat"], q, v1, "Ввод", 50)
@@ -296,7 +250,9 @@ class Calc:
         chosen = self.finish(pos, opts, lambda rec: meter_option(rec, x["q_in_t"], q, qf, x["q_min"], lim), pref)
         if chosen is None:
             self.check(ERROR, "meter:none", "В базе нет подходящего счётчика", f"q = {fmt(q / LS, 2)} л/с", "", "ТЗ, п. 4.3", "Добавьте счётчики в базу или посмотрите причины отклонения.", "select")
-            raise Stop
+            if not opts:
+                raise Stop
+            chosen = pos.chosen = max(opts, key=lambda o: o.rec["qmax"])          # схема строится с самым большим
         m = chosen.metrics
         ref = self.n.ref("meter_loss_vane" if chosen.rec["mtype"] == "vane" else "meter_loss_turbine")
         reff = self.n.ref("meter_fire_vane" if chosen.rec["mtype"] == "vane" else "meter_fire_turbine")
@@ -860,39 +816,27 @@ class Stop(Exception):
     """Дальше считать нечего: причина уже в журнале."""
 
 
-def jets_by_norm(table: list[dict], cls: str, floors: int, area: float | None, corridor: bool) -> int:
-    """Число струй по табл. 7.1; 0 — не требуется или строки нет."""
-    for t in table:
-        if cls in t["cls"]:
-            v = floors if t["by"] == "floors" else area
-            if v is None:
-                return 0
-            for lo, hi, cond, a, b in t["rows"]:
-                if lo <= v <= hi:
-                    return b if cond == "corr" and corridor else a
-    return 0
-
-
-def compute(p: Project, norms: Norms, db: EquipDB, rules: Rules) -> Result:
+def compute(src: Project, norms: Norms, db: EquipDB, rules: Rules) -> Result:
+    """Расчёт и схема строятся при любых данных: пустое заменяется условным, испорченное правило пропускается."""
+    data, gaps = complete(src.data, norms)
+    p = src.on(data)
     c = Calc(p, norms, db, rules)
     try:
-        if c.validate():
-            c.flows()
-            c.fire_flow()
-            c.node()
-            c.heads()
-            c.pressures()
-            c.circulation()
-            c.misc()
-            c.r.ok = True
+        c.validate(gaps)
+        c.flows()
+        c.fire_flow()
+        c.node()
+        c.heads()
+        c.pressures()
+        c.circulation()
+        c.misc()
+        c.r.ok = True
     except Stop:
         pass
-    except RuleError as e:
-        c.check(ERROR, "rules", "Ошибка в таблице правил", str(e), "", "ТЗ, п. 6.2", "Исправьте условие в справочнике правил.", "rules")
     if c.r.ok:
         from .scheme import build, overlaps
         c.r.x["db_pipes_all"] = db.items("pipe")
-        c.r.x["db_pipes"] = [a for a in c.r.x["db_pipes_all"] if a["mat"] == p.data["pref"]["mat"]]
+        c.r.x["db_pipes"] = [a for a in c.r.x["db_pipes_all"] if a["mat"] == p.data["pref"]["mat"]] or c.r.x["db_pipes_all"]
         # арматура и баки базы: по ним видно, проверена ли запись, и находится та же серия другого диаметра
         rows = db.con.execute("SELECT maker, model, mass, article, verified FROM equipment WHERE kind NOT IN ('pump', 'meter', 'pipe')")
         base = c.r.x["base"] = {(a or "", b): {"model": b, "mass": m, "code": s or "", "verified": bool(v)} for a, b, m, s, v in rows}
@@ -905,10 +849,12 @@ def compute(p: Project, norms: Norms, db: EquipDB, rules: Rules) -> Result:
         old = [q for q, t in c.r.x["status"].items() if t == "old"]
         if old:
             c.check(WARN, "spec:old", f"Подбор арматуры устарел: изменился диаметр, позиций {len(old)}", "поз. " + ", ".join(old), "", "", "Выберите марку заново на странице «Подбор оборудования».", "select")
+    for title, why in rules.broken.items():
+        c.check(ERROR, "rules:" + title, f"Правило «{title}» не прочитано", why, "правило пропущено", "ТЗ, п. 6.2", "Исправьте условие в справочнике правил.", "rules")
     c.r.rules = list({(a["title"], a["result"], a["where"]): a for a in rules.applied}.values())
     order = {ERROR: 0, WARN: 1, INFO: 2}
-    c.r.journal.sort(key=lambda a: order[a.level])
-    p.norms = norms.snapshot()
+    c.r.journal.sort(key=lambda a: (order[a.level], a.level == ERROR and not a.code.startswith("in:"), a.soft))
+    src.norms = norms.snapshot()
     return c.r
 
 

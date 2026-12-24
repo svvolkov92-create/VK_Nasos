@@ -44,6 +44,12 @@ class Project:
         if source is not None:
             m["source"] = source
 
+    def on(self, data: dict) -> Project:
+        """Тот же проект с данными без пустот: правки, выпуски и сдвиги — общие."""
+        p = copy.copy(self)
+        p.data = data or self.data
+        return p
+
     def status(self, key: str) -> str:
         return self.meta.get(key, {}).get("status", "")
 

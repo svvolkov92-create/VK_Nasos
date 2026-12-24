@@ -15,7 +15,8 @@ class F:
     kind: str = "num"                 # num | int | text | choice | bool | date
     unit: str = "num"                 # семейство единиц из units.UNITS
     default: Any = None
-    required: bool = False
+    required: bool = False            # без него подбор условный, выпуск закрыт
+    doc: bool = False                 # нужно только документам: пустое — предупреждение
     options: list[tuple[str, str]] = field(default_factory=list)
     help: str = ""
     show: Callable[[Data], bool] | None = None
@@ -63,44 +64,44 @@ def _one_fire(d: Data) -> bool:
 
 GROUPS: list[Group] = [
     Group("obj", "Объект", [
-        F("obj.code", "Шифр", "text", required=True), F("obj.name", "Наименование", "text", required=True),
-        F("obj.address", "Адрес", "text", required=True),
-        F("obj.stage", "Стадия", "choice", default="Р", options=[("П", "П"), ("Р", "Р")], required=True),
-        F("obj.gip", "ГИП", "text", required=True), F("obj.author", "Исполнитель", "text", required=True),
+        F("obj.code", "Шифр", "text", doc=True), F("obj.name", "Наименование", "text", doc=True),
+        F("obj.address", "Адрес", "text", doc=True),
+        F("obj.stage", "Стадия", "choice", default="Р", options=[("П", "П"), ("Р", "Р")]),
+        F("obj.gip", "ГИП", "text", doc=True), F("obj.author", "Исполнитель", "text", doc=True),
         F("obj.checker", "Проверил", "text"), F("obj.contact", "Контакты исполнителя", "text"),
         F("obj.org", "Организация", "text", default="ООО ПМ «Тандем»"),
-        F("obj.purpose", "Назначение здания", "text", required=True, default="Многоквартирный жилой дом"),
+        F("obj.purpose", "Назначение здания", "text", default="Многоквартирный жилой дом"),
     ]),
     Group("bld", "Здание", [
-        F("bld.floors", "Число этажей", "int", required=True, lo=1, hi=100), F("bld.floor_h", "Высота этажа", unit="len", default=3.0, required=True, lo=2, hi=12),
+        F("bld.floors", "Число этажей", "int", required=True, lo=1, hi=100), F("bld.floor_h", "Высота этажа", unit="len", default=3.0, lo=2, hi=12),
         F("bld.zero", "Абсолютная отметка 0,000", unit="len", help="Для справки в заданиях НВ; в расчёте все отметки — от 0,000."),
-        F("bld.z_pump", "Пол насосной, отметка", unit="len", required=True, nd=3), F("bld.z_meter", "Пол водомерного узла, отметка", unit="len", required=True, nd=3),
-        F("bld.volume", "Строительный объём", unit="volume", required=True, nd=0), F("bld.area", "Площадь (для Ф2.2, Ф3, Ф5)", unit="area", nd=0),
+        F("bld.z_pump", "Пол насосной, отметка", unit="len", nd=3), F("bld.z_meter", "Пол водомерного узла, отметка", unit="len", nd=3),
+        F("bld.volume", "Строительный объём", unit="volume", nd=0), F("bld.area", "Площадь (для Ф2.2, Ф3, Ф5)", unit="area", nd=0),
         F("bld.height", "Пожарно-техническая высота", unit="len", help="Если не задана — по числу этажей."),
-        F("bld.fclass", "Класс функциональной пожарной опасности", "choice", default="Ф1.3", options=[(c, c) for c in CLASSES], required=True),
+        F("bld.fclass", "Класс функциональной пожарной опасности", "choice", default="Ф1.3", options=[(c, c) for c in CLASSES]),
         F("bld.corridor", "Коридор длиннее 10 м", "bool", default=True),
         F("bld.near_living", "Насосная рядом с жилыми помещениями", "bool", default=False),
     ]),
     Group("tu", "Технические условия", [
-        F("tu.number", "Номер ТУ", "text", required=True), F("tu.date", "Дата ТУ", "date", required=True),
+        F("tu.number", "Номер ТУ", "text", doc=True), F("tu.date", "Дата ТУ", "date", doc=True),
         F("tu.h_gar", "Гарантированный напор, хоз.-питьевой", unit="head", required=True, lo=0, hi=160),
-        F("tu.h_gar_fire", "Гарантированный напор при пожаре", unit="head", required=True, lo=0, hi=160),
-        F("tu.h_ref", "Напор отнесён к", "choice", required=True, default="ground",
+        F("tu.h_gar_fire", "Гарантированный напор при пожаре", unit="head", lo=0, hi=160),
+        F("tu.h_ref", "Напор отнесён к", "choice", default="ground",
           options=[("ground", "поверхности земли"), ("axis", "оси трубы"), ("point", "точке подключения")]),
-        F("tu.z_ref", "Отметка привязки напора", unit="len", required=True, nd=3, help="Относительно 0,000 здания."),
-        F("tu.q_day", "Разрешённый расход", unit="flow_d", required=True, lo=0), F("tu.q_hr", "Разрешённый часовой расход", unit="flow_h"),
+        F("tu.z_ref", "Отметка привязки напора", unit="len", nd=3, help="Относительно 0,000 здания."),
+        F("tu.q_day", "Разрешённый расход", unit="flow_d", lo=0), F("tu.q_hr", "Разрешённый часовой расход", unit="flow_h"),
         F("tu.h_max", "Максимальный напор в сети", unit="head"),
         F("tu.direct_ban", "РСО запрещает прямой отбор насосами", "bool", default=False),
         F("tu.rso_meter", "Требования РСО к счётчику", "text"), F("tu.rso_bypass", "Требования РСО к обводной линии", "text"),
         F("tu.rso_data", "Требования РСО к передаче данных", "text"),
     ]),
     Group("inlet", "Вводы", [
-        F("inlet.count", "Число вводов", "choice", default=1, options=[(1, "один"), (2, "два")], required=True),
+        F("inlet.count", "Число вводов", "choice", default=1, options=[(1, "один"), (2, "два")]),
         F("inlet.node", "Узел учёта при двух вводах", "choice", default="common", show=_two, options=[("common", "один счётчик между вводами"), ("each", "счётчик на каждом вводе")],
           help="Один счётчик на перемычке, вводы идут мимо него через закрытые затворы. Счётчик на каждом вводе допускает п. 12.12 СП 30.13330.2020."),
         F("inlet.dn", "Диаметр ввода DN", "choice", default=0, options=[(0, "подобрать"), *((d, str(d)) for d in (50, 65, 80, 100, 125, 150, 200))]),
-        F("inlet.mat", "Материал", "choice", default="Полиэтилен ПЭ100 SDR17", options=[(m, m) for m in MATS], required=True),
-        F("inlet.length", "Длина от точки подключения", unit="len", required=True, lo=0), F("inlet.z", "Отметка оси ввода", unit="len", required=True, nd=3),
+        F("inlet.mat", "Материал", "choice", default="Полиэтилен ПЭ100 SDR17", options=[(m, m) for m in MATS]),
+        F("inlet.length", "Длина от точки подключения", unit="len", lo=0), F("inlet.z", "Отметка оси ввода", unit="len", nd=3),
         F("inlet.local", "Местные потери, доля от линейных", unit="percent", default=0.3, nd=0),
         F("inlet.h_node", "Потери в фильтре и арматуре водомерного узла", unit="head", default=1.0),
         F("inlet.l_before", "Прямой участок до счётчика, диаметров", default=3.0, nd=0, lo=0, hi=30, help="По паспорту счётчика (СП 30.13330.2020, п. 12.9). У ВСХНд — 3 DN до и 1 DN после."),
@@ -108,14 +109,14 @@ GROUPS: list[Group] = [
         F("inlet.insert", "Лист «Водомерная вставка»", "bool", default=True),
     ]),
     Group("cons", "Потребители и расходы", [
-        F("cons.mode", "Откуда расходы", "choice", default="list", options=[("list", "посчитать по потребителям"), ("ready", "заданы готовые")], required=True),
+        F("cons.mode", "Откуда расходы", "choice", default="list", options=[("list", "посчитать по потребителям"), ("ready", "заданы готовые")]),
         F("cons.q_day", "Сутки, общий", unit="flow_d", show=_ready, required=True), F("cons.q_day_h", "Сутки, горячая", unit="flow_d", show=_ready),
         F("cons.q_hr", "Час, общий", unit="flow_h", show=_ready, required=True), F("cons.q_hr_c", "Час, В1", unit="flow_h", show=_ready), F("cons.q_hr_h", "Час, Т3", unit="flow_h", show=_ready),
         F("cons.q_s", "Секунда, общий", unit="flow_s", show=_ready, required=True, nd=3), F("cons.q_s_c", "Секунда, В1", unit="flow_s", show=_ready, nd=3), F("cons.q_s_h", "Секунда, Т3", unit="flow_s", show=_ready, nd=3),
         F("cons.q_hr_min", "Минимальный часовой расход", unit="flow_h", help="Если пусто — по п. 5.11 СП 30.", nd=3),
     ]),
     Group("gvs", "ГВС и циркуляция", [
-        F("gvs.scheme", "Схема", "choice", default="closed", options=[("closed", "закрытая"), ("open", "открытая"), ("none", "нет")], required=True),
+        F("gvs.scheme", "Схема", "choice", default="closed", options=[("closed", "закрытая"), ("open", "открытая"), ("none", "нет")]),
         F("gvs.place", "Место приготовления", "text", default="ИТП", show=_closed), F("gvs.dh_hx", "Потери в теплообменнике", unit="head", default=5.0, show=_closed),
         F("gvs.meter", "Счётчик на подпитке ГВС", "choice", default="tm", show=_closed, options=[("tm", "марку даёт раздел ТМ"), ("pick", "подобрать здесь")], help="При подборе здесь потери в счётчике входят в требуемый напор Т3."),
         F("gvs.t_hot", "Температура горячей воды", unit="temp", default=65.0, show=_gvs, nd=0), F("gvs.t_cold", "Температура холодной воды", unit="temp", default=5.0, nd=0),
@@ -125,15 +126,15 @@ GROUPS: list[Group] = [
     ]),
     Group("fire", "Пожаротушение", [
         F("fire.on", "Есть внутренний противопожарный водопровод (В2)", "bool", default=True),
-        F("fire.jets", "Число струй", "int", show=_fire, required=True, lo=1, hi=8), F("fire.q_jet", "Расход струи", unit="flow_s", default=0.0026, show=_fire, required=True),
-        F("fire.dn", "Диаметр ПК", "choice", default=50, options=[(50, "DN 50"), (65, "DN 65")], show=_fire, required=True),
-        F("fire.nozzle", "Наконечник ствола", "choice", default=16, options=[(13, "13 мм"), (16, "16 мм"), (19, "19 мм")], show=_fire, required=True),
-        F("fire.hose", "Длина рукава", "choice", default=20, options=[(10, "10 м"), (15, "15 м"), (20, "20 м")], show=_fire, required=True),
-        F("fire.jet_h", "Высота компактной струи", unit="len", default=6.0, show=_fire, required=True, nd=0),
-        F("fire.system", "Система", "choice", default="sep", options=[("sep", "раздельная"), ("joint", "объединённая с В1"), ("aupt", "совмещённая с АУПТ")], show=_fire, required=True),
+        F("fire.jets", "Число струй", "int", show=_fire, lo=1, hi=8), F("fire.q_jet", "Расход струи", unit="flow_s", default=0.0026, show=_fire),
+        F("fire.dn", "Диаметр ПК", "choice", default=50, options=[(50, "DN 50"), (65, "DN 65")], show=_fire),
+        F("fire.nozzle", "Наконечник ствола", "choice", default=16, options=[(13, "13 мм"), (16, "16 мм"), (19, "19 мм")], show=_fire),
+        F("fire.hose", "Длина рукава", "choice", default=20, options=[(10, "10 м"), (15, "15 м"), (20, "20 м")], show=_fire),
+        F("fire.jet_h", "Высота компактной струи", unit="len", default=6.0, show=_fire, nd=0),
+        F("fire.system", "Система", "choice", default="sep", options=[("sep", "раздельная"), ("joint", "объединённая с В1"), ("aupt", "совмещённая с АУПТ")], show=_fire),
         F("fire.zoning", "Пожарные насосы", "choice", default="one", options=[("one", "одна группа на здание"), ("zones", "своя группа на каждую зону")], show=_fire_zones, help="При группах по зонам отметки и потери ПК задаются на странице «Зоны»."),
-        F("fire.z_pk", "Отметка диктующего ПК", unit="len", show=_one_fire, required=True, nd=3), F("fire.z_low", "Отметка нижнего ПК", unit="len", default=1.35, show=_one_fire, nd=3),
-        F("fire.h_net", "Потери в сети до диктующего ПК", unit="head", show=_one_fire, required=True),
+        F("fire.z_pk", "Отметка диктующего ПК", unit="len", show=_one_fire, nd=3), F("fire.z_low", "Отметка нижнего ПК", unit="len", default=1.35, show=_one_fire, nd=3),
+        F("fire.h_net", "Потери в сети до диктующего ПК", unit="head", show=_one_fire),
         F("fire.n_pk", "Пожарных кранов в здании", "int", show=_fire, lo=1, hi=5000, help="Меньше 12 — допускается один трубопровод к насосам и один ввод (СП 10.13130.2020, п. 12.27 и 6.1.7). Пусто — как для 12 и более."),
         F("fire.lines", "Трубопроводов к насосам и от них", "choice", default="auto", options=[("auto", "по норме"), ("1", "по одному"), ("2", "по два")], show=_fire),
         F("fire.heads", "Патрубки ГМ-80 для пожарных машин", "bool", default=False, show=_fire, help="Норма требует их при расходе ВПВ больше 10 л/с: не менее двух, DN 80 (СП 10.13130.2020, п. 12.17). Если нужны, а галочки нет, программа предупредит."),
@@ -149,9 +150,9 @@ GROUPS: list[Group] = [
         F("wt.bypass", "Обводная линия", "bool", default=True, show=_wt),
     ]),
     Group("ps", "Насосная", [
-        F("ps.n_work", "Рабочих насосов в группе зоны", "int", default=2, required=True, lo=1, hi=5), F("ps.n_res", "Резервных насосов в группе зоны", "int", default=1, required=True, lo=0, hi=2),
-        F("ps.n_res_fire", "Резервных насосов В2", "int", default=1, required=True, lo=0, hi=2),
-        F("ps.control", "Регулирование", "choice", default="vfd", options=[("vfd", "частотное"), ("cascade", "каскадное, без частотного")], required=True),
+        F("ps.n_work", "Рабочих насосов в группе зоны", "int", default=2, lo=1, hi=5), F("ps.n_res", "Резервных насосов в группе зоны", "int", default=1, lo=0, hi=2),
+        F("ps.n_res_fire", "Резервных насосов В2", "int", default=1, lo=0, hi=2),
+        F("ps.control", "Регулирование", "choice", default="vfd", options=[("vfd", "частотное"), ("cascade", "каскадное, без частотного")]),
         F("ps.unit", "Комплектная установка (рамка на схеме)", "bool", default=True),
         F("ps.bypass", "Обводная линия вокруг хоз.-питьевых насосов", "bool", default=False, help="СП 30.13330.2020 (раздел 13) её не требует. Нужна, если при отключённых насосах вода должна идти в сеть под напором ввода."),
         F("ps.h_int", "Потери в обвязке насосной", unit="head", default=2.0), F("ps.axis", "Ось насоса над полом", unit="len", default=0.3),
@@ -174,17 +175,18 @@ GROUPS: list[Group] = [
     ]),
 ]
 ZONE = [
-    F("n", "№", "int", required=True), F("use", "Назначение", "choice", default="res", options=[("res", "жильё"), ("com", "нежилые")]), F("floors", "Этажи", "text", required=True), F("z", "Отметка диктующего прибора", unit="len", required=True, nd=3),
-    F("h_free", "Свободный напор", unit="head", required=True), F("z_low", "Отметка нижнего прибора", unit="len", nd=3),
+    F("n", "№", "int"), F("use", "Назначение", "choice", default="res", options=[("res", "жильё"), ("com", "нежилые")]), F("floors", "Этажи", "text"), F("z", "Отметка диктующего прибора", unit="len", nd=3),
+    F("h_free", "Свободный напор", unit="head"), F("z_low", "Отметка нижнего прибора", unit="len", nd=3),
     F("h_c", "Потери в сети В1", unit="head", required=True), F("h_h", "Потери в сети Т3", unit="head"),
-    F("reserve", "Запас по напору", unit="head", required=True), F("supply", "Питание", "choice", default="auto", options=[("auto", "по расчёту"), ("net", "от сети"), ("pumps", "насосы")]),
+    F("reserve", "Запас по напору", unit="head"), F("supply", "Питание", "choice", default="auto", options=[("auto", "по расчёту"), ("net", "от сети"), ("pumps", "насосы")]),
     F("meter", "Свой узел учёта", "bool", default=False, help="Счётчики на ответвлениях к отдельным помещениям назначает задание на проектирование (СП 30.13330.2020, п. 12.3)."),
     F("z_pk", "Отметка диктующего ПК", unit="len", nd=3), F("z_pk_low", "Отметка нижнего ПК", unit="len", nd=3), F("h_pk_net", "Потери в сети В2 до ПК", unit="head"),
     F("q_s", "Секунда, общий", unit="flow_s", nd=3), F("q_s_c", "Секунда, В1", unit="flow_s", nd=3), F("q_s_h", "Секунда, Т3", unit="flow_s", nd=3), F("q_hr", "Час, общий", unit="flow_h"),
 ]
 READY_ZONE = {"q_s", "q_s_c", "q_s_h", "q_hr"}
 FIRE_ZONE = {"z_pk", "z_pk_low", "h_pk_net"}
-CONS = [F("type", "Потребитель", "choice", required=True), F("zone", "Зона", "int", required=True, default=1), F("u", "Количество U", required=True, nd=0), F("n", "Приборов N", "int", required=True)]
+CONS = [F("type", "Потребитель", "choice"), F("zone", "Зона", "int", default=1), F("u", "Количество U", required=True, nd=0), F("n", "Приборов N", "int", help="Пусто — по числу потребителей (СП 30.13330.2020, п. 5.4)."),
+        F("u_hr", "В час максимума", nd=0, help="Если в час наибольшего потребления людей меньше, чем за сутки: смены, посетители, блюда. Пусто — все."), F("name", "Своё название", "text")]
 CONS_NORM = [("qu", "л/сут общая"), ("qu_h", "л/сут горячая"), ("qhr", "л/ч общая"), ("qhr_h", "л/ч горячая"), ("q0", "прибор, л/с"), ("q0hr", "прибор, л/ч"), ("q0p", "прибор х/г, л/с"), ("q0hrp", "прибор х/г, л/ч"), ("T", "часов")]
 SEG = [F("l", "Длина", unit="len", required=True), F("dn", "DN", "int", required=True), F("mat", "Материал", "choice", default=MATS[0], options=[(m, m) for m in MATS]), F("zeta", "Σζ", default=0.0), F("q", "Расход", unit="flow_s", required=True, nd=3), F("sys", "Сеть", "choice", default="c", options=[("c", "В1"), ("h", "Т3")])]
 FIELDS: dict[str, F] = {f.key: f for g in GROUPS for f in g.fields}

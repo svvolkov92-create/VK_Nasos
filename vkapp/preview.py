@@ -15,6 +15,7 @@ from vkcore.scheme import El, Seg
 from vkcore.ugo import SYMS
 from vkcore.units import fmt, parse
 
+from .fix import NeedBar
 from .state import State
 from .view import LAYERS, SchemeView
 from .widgets import Combo, Form, IconButton, button, label, set_st, tool
@@ -309,6 +310,7 @@ class Preview(QWidget):
     """Живой лист и вкладки листов спецификации. Таких панелей может быть две: в главном окне и в отдельном."""
     ask_select = Signal(str)
     ask_window = Signal()
+    go = Signal(str)                           # страница или «страница#поле»
 
     def __init__(self, st: State, own: bool = False):
         """own — панель в отдельном окне."""
@@ -351,6 +353,9 @@ class Preview(QWidget):
         if not own:
             top.addWidget(IconButton("window", "Схема в отдельном окне, например на втором мониторе (Ctrl+Shift+W)", self.ask_window.emit))
         v.addWidget(strip)
+        self.need = NeedBar(st)
+        self.need.go.connect(self.go)
+        v.addWidget(self.need)
         v.addWidget(self.view, 1)
         self.card = Card(st, self.view)
         self.card.closed.connect(lambda: self.view.select(None))
@@ -375,7 +380,8 @@ class Preview(QWidget):
     def refresh(self) -> None:
         from vkcore import sheet
         r = self.st.result
-        self.pages, self.msg = [], "Схема появится, когда будут заполнены обязательные поля.\nОсталось ошибок: " + str(r.count(ERROR))
+        self.pages, self.msg = [], "Схему построить нельзя:\n" + "\n".join(c.title for c in r.journal if c.level == ERROR)
+        self.need.refresh()
         if r.scheme:
             try:
                 self.pages = sheet.compose(self.st.project, r, self.fmt)

@@ -20,7 +20,7 @@ KEY = Qt.ItemDataRole.UserRole
 
 
 def state(key: str, p: Project, r: Result) -> tuple[str, int]:
-    """(состояние страницы, сколько замечаний): err — без этого расчёта нет, warn — нужен ответ, ok — готово, "" — нечего показывать."""
+    """(состояние страницы, сколько замечаний): err — не хватает данных или ошибка, warn — нужен ответ, ok — готово, "" — нечего показывать."""
     if key in ("db", "norms", "rules", "home"):
         return "", 0
     e = sum(1 for c in r.journal if c.level == ERROR and c.page == key)
@@ -137,11 +137,14 @@ class Nav(QTreeWidget):
 
 def left(p: Project, r: Result) -> list[tuple[str, str, str]]:
     """Что осталось: (состояние, текст, страница). Сначала то, без чего нет расчёта."""
-    out = [("err", c.title, c.page) for c in r.journal if c.level == ERROR]
+    out = [("err", c.title, f"{c.page}#{c.fix}" if c.fix else c.page) for c in r.journal if c.level == ERROR]
     if r.ok:
         n = sum(1 for t in r.x.get("status", {}).values() if t == "none")
         warn = r.open_warnings(p.comments)
         out += [("warn", c.title, "journal") for c in warn if c.level == WARN]
+        soft = sum(1 for c in r.journal if c.soft)
+        if soft:
+            out.append(("todo", f"Пустых полей, без которых можно обойтись: {soft}", "journal"))
         if n:
             out.append(("todo", f"Позиций без марки: {n}", "select"))
         if not any(not docs.outdated(p, a) for a in p.issues):

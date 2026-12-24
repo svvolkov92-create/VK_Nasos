@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from . import font
+from .gaps import BLANK
 from .project import Project, today
 from .result import Result
 from .scheme import Line, Mov, Scheme, SpecRow, Txt
@@ -124,7 +125,7 @@ def heads(pg: Page, X: float, y: float) -> None:
 def notes(p: Project, r: Result) -> list[str]:
     d, x = p.data, r.x
     out = ["За отметку 0,000 принят уровень чистого пола первого этажа.",
-           f"Гарантированный напор по ТУ № {d['tu']['number']} от {d['tu']['date']}: {fmt(d['tu']['h_gar'], 1)} м, при пожаре {fmt(d['tu']['h_gar_fire'], 1)} м.",
+           ("Гарантированный напор: " if d["tu"]["number"] == BLANK else f"Гарантированный напор по ТУ № {d['tu']['number']} от {d['tu']['date']}: ") + f"{fmt(d['tu']['h_gar'], 1)} м, при пожаре {fmt(d['tu']['h_gar_fire'], 1)} м.",
            "Число над манометром — расчётное давление в точке, МПа, при наибольшем расчётном расходе.",
            *([] if d["pref"]["legend"] else ["Обозначения: PG — манометр, PS — реле давления, PT — датчик давления, TE — датчик температуры."])]
     way = ("на линиях вводов мимо счётчика", "Затворы") if x["common_meter"] else ("на обводной линии счётчика", "Задвижка")
@@ -294,6 +295,7 @@ def moved(pg: Page, p: Project, key: str, title: str, box: tuple[float, float, f
 
 def compose(p: Project, r: Result, wanted: str = "") -> list[Page]:
     """Листы комплекта: схема и спецификация. Не помещается — берётся больший формат."""
+    p = p.on(r.data)
     s: Scheme = r.scheme
     wanted = wanted or p.data["pref"].get("format") or "auto"
     sx0, sy0, sx1, sy1 = s.bounds()

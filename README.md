@@ -8,7 +8,7 @@
 
 | Папка | Что внутри |
 | --- | --- |
-| `vkcore/` | Расчётное ядро, без интерфейса: `flows` расходы, `hydraulics` трубы, `pumps` насосы, `engine` расчёт объекта, `select` подбор, `rules` правила схемы, `scheme` единая модель схемы и раскладка, `sheet` лист, `dxf`, `docs`, `excelio`, `equipdb`, `info` карточка элемента, `diff` журнал правок |
+| `vkcore/` | Расчётное ядро, без интерфейса: `flows` расходы, `hydraulics` трубы, `pumps` насосы, `engine` расчёт объекта, `select` подбор, `rules` правила схемы, `gaps` чего не хватает и чем заменено, `water` расчёт потребителей, `insert` водомерная вставка, `scheme` единая модель схемы и раскладка, `sheet` лист, `dxf`, `docs`, `excelio`, `equipdb`, `info` карточка элемента, `diff` журнал правок |
 | `vkapp/` | Окно на PySide6 (Qt 6): `window`, `nav` этапы, `preview` и `view` живая схема, `pages_*` страницы, `dialogs` настройки и поиск |
 | `data/` | Нормы, правила, база, шаблоны DOCX, шрифт, руководство. При первом запуске копируются в папку базы |
 | `tools/` | Скрипты, из которых собраны нормы, база, примеры, шаблоны и значок |
@@ -34,7 +34,7 @@ python main.py --selftest отчёт.txt                          # провер
 ```bat
 pip install -e .[dev]
 pyinstaller installer/vk.spec --noconfirm --distpath build/dist --workpath build/work
-makensis /DVERSION=0.3.0 /DROOT=%CD% /DDIST=%CD%\build\dist\VK-Konstruktor /DOUT=%CD%\setup.exe installer\setup.nsi
+makensis /DVERSION=0.4.0 /DROOT=%CD% /DDIST=%CD%\build\dist\VK-Konstruktor /DOUT=%CD%\setup.exe installer\setup.nsi
 ```
 
 Каждый push в `main` собирает установщик в GitHub Actions на Windows и публикует его в [Releases](https://github.com/svvolkov92-create/VK_Nasos/releases/latest). На Linux — `installer/build.sh` (Wine + Windows-Python + NSIS).

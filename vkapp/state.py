@@ -110,7 +110,7 @@ class State(QObject):
             self.touch()
             self.recompute()
         elif self.result.scheme:
-            self.result.scheme = build(p, self.result, self.rules)
+            self.result.scheme = build(p.on(self.result.data), self.result, self.rules)
             self.layout.emit()
 
     def unshift(self, key: str | None = None) -> None:

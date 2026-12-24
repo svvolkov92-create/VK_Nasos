@@ -9,11 +9,12 @@ from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QScrollArea, QSplitter, QTextBrowser, QVBoxLayout, QWidget
 
-from vkcore import docs
+from vkcore import docs, gaps
 from vkcore.result import ERROR, INFO, WARN
 from vkcore.ugo import SYMS
 from vkcore.units import UNITS, fmt, parse
 
+from .fix import QuickEdit, busy, focused, refocus
 from .state import State
 from .style import C
 from .widgets import Combo, Page, Table, button, label, set_st
@@ -89,7 +90,7 @@ class CalcPage(Page):
             out.append(f"<p style='margin:5px 0'><b>{e(s.title)}</b><br><span style='color:{C.MUT}'>{e(s.formula)}</span><br>{e(s.subst)} = <b style='color:{C.ACC_INK}'>{e(s.result)}</b>"
                        + (f" <span style='color:{C.MUT}'>[{e(s.ref)}]</span>" if s.ref else "") + (f"<br><i style='color:{C.MUT}'>{e(s.note)}</i>" if s.note else "") + "</p>")
         pos = self.text.verticalScrollBar().value()
-        self.text.setHtml("".join(out) or "Расчёт появится, когда будут заполнены обязательные поля. Чего не хватает — на странице «Журнал проверок».")
+        self.text.setHtml("".join(out) or "Расчёт не выполнен. Причина — на странице «Журнал проверок».")
         self.text.verticalScrollBar().setValue(pos)
 
     def put(self, key: str, e: QLineEdit) -> None:
@@ -178,16 +179,17 @@ class JournalPage(Page):
     go = Signal(str)
 
     def __init__(self, st: State):
-        super().__init__("Журнал проверок", "Ошибки запрещают выпуск. К каждому предупреждению нужен комментарий инженера — он попадёт в отчёт.", False)
+        super().__init__("Журнал проверок", "Красное закрывает выпуск. Впишите значение прямо в строку и нажмите Enter, двойной щелчок открывает поле на его странице. Предупреждению нужен комментарий, пустым полям — нет.", False)
         self.st = st
         row = QHBoxLayout()
         self.show_info = QCheckBox("показывать сообщения и допущения")
         self.show_info.toggled.connect(lambda _: self.refresh())
         row.addWidget(self.show_info)
         row.addStretch(1)
-        row.addWidget(button("Перейти к полю", self.jump))
+        row.addWidget(button("Открыть поле", self.jump))
         self.box.addLayout(row)
-        self.t = Table(["Уровень", "Проверка", "Факт", "Допустимо", "Норма", "Комментарий"], [142, 250, 170, 130, 150, 190], 1)
+        self.t = Table(["Уровень", "Проверка", "Факт", "Исправить здесь", "Допустимо", "Норма", "Комментарий"], [142, 250, 170, 200, 120, 130, 150], 1)
+        self.t.verticalHeader().setMinimumSectionSize(38)
         self.t.itemSelectionChanged.connect(self.show_item)
         self.t.itemDoubleClicked.connect(lambda _: self.jump())
         self.box.addWidget(self.t, 1)
@@ -204,10 +206,25 @@ class JournalPage(Page):
         st.changed.connect(self.refresh)
 
     def refresh(self) -> None:
-        cur = self.t.current()
+        if busy(self.t):
+            return
+        cur, at = self.t.current(), focused(self.t)
         items = [c for c in self.st.result.journal if c.level != INFO or self.show_info.isChecked()]
         com = self.st.project.comments
-        self.t.fill([[c.level, c.title, c.actual, c.limit, c.ref, com.get(c.code, "")] for c in items], {i: level_color(c.level) for i, c in enumerate(items)}, items, keep=False)
+        for i in range(self.t.rowCount()):
+            w = self.t.cellWidget(i, 3)
+            if w:
+                w.hide()                                       # удаляется позже, а место занимает сразу
+                self.t.removeCellWidget(i, 3)
+        self.t.fill([["не хватает" if c.level == ERROR and c.code.startswith("in:") else "не заполнено" if c.soft else c.level, c.title.removeprefix("Не хватает: ").removeprefix("Не заполнено: "), c.actual, "", c.limit, c.ref, com.get(c.code, "")] for c in items],
+                    {i: C.MUT if c.soft else level_color(c.level) for i, c in enumerate(items)}, items, keep=False)
+        for i, c in enumerate(items):
+            if c.fix and gaps.resolve(self.st.project.data, c.fix):
+                w = QuickEdit(self.st, c.fix)
+                w.layout().setContentsMargins(4, 2, 4, 2)
+                self.t.setCellWidget(i, 3, w)
+        self.t.resizeRowsToContents()
+        refocus(self.t, at)
         i = next((i for i, c in enumerate(items) if cur is not None and c.code == cur.code), 0)
         if items:
             self.t.selectRow(i)
@@ -216,12 +233,12 @@ class JournalPage(Page):
     def show_item(self) -> None:
         c = self.t.current()
         self.hint.setText(c.hint if c else "Замечаний нет.")
-        self.edit.setEnabled(c is not None and c.level == WARN)
+        self.edit.setEnabled(c is not None and c.level == WARN and not c.soft)
         self.edit.setText(self.st.project.comments.get(c.code, "") if c else "")
 
     def comment(self) -> None:
         c = self.t.current()
-        if c and c.level == WARN and self.edit.text().strip() != self.st.project.comments.get(c.code, ""):
+        if c and c.level == WARN and not c.soft and self.edit.text().strip() != self.st.project.comments.get(c.code, ""):
             self.st.project.comments[c.code] = self.edit.text().strip()
             self.st.touch()
             self.st.flush()
@@ -244,7 +261,7 @@ class JournalPage(Page):
     def jump(self) -> None:
         c = self.t.current()
         if c and c.page:
-            self.go.emit(c.page)
+            self.go.emit(f"{c.page}#{c.fix}" if c.fix else c.page)
 
 
 class DocsPage(Page):
@@ -321,7 +338,7 @@ class DocsPage(Page):
         stop = docs.blockers(p, r)
         self.b.setEnabled(not stop)
         left = r.open_warnings(p.comments)
-        stop = [s for s in stop if s.startswith("Ошибка") or not left] + ([f"Предупреждений без комментария: {len(left)}"] if left else [])
+        stop = [s for s in stop if s.startswith(("Ошибка", "Не хватает")) or not left] + ([f"Предупреждений без комментария: {len(left)}"] if left else [])
         self.b_j.setVisible(bool(stop))
         self.stop.setText(("Выпуск пока запрещён:\n" + "\n".join("• " + s for s in stop[:8]) + (f"\n…и ещё {len(stop) - 8}" if len(stop) > 8 else "")) if stop else "Замечаний нет, можно выпускать.")
         self.stop.setStyleSheet(f"color: {C.ERR if stop else C.OK}")

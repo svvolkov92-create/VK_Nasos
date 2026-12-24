@@ -58,6 +58,7 @@ class Rules:
     def __init__(self, rows: list[dict]):
         self.rows = rows
         self.applied: list[dict] = []
+        self.broken: dict[str, str] = {}        # правила с ошибкой в условии: название → причина
 
     @classmethod
     def load(cls, path: Path) -> Rules:
@@ -71,7 +72,14 @@ class Rules:
         """Срабатывает ли действие; сработавшие правила запоминаются для отчёта."""
         hit = False
         for r in self.rows:
-            if r["action"] == action and r.get("enabled", True) and evaluate(r["when"], names):
+            if r["action"] != action or not r.get("enabled", True):
+                continue
+            try:
+                on = evaluate(r["when"], names)
+            except RuleError as e:                          # одно испорченное условие не должно убирать схему
+                self.broken[r["title"]] = str(e)
+                continue
+            if on:
                 self.applied.append({"title": r["title"], "result": r["result"], "where": where})
                 hit = True
         return hit

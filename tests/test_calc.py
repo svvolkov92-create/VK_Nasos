@@ -42,12 +42,30 @@ def test_alpha_table(env):
     assert FL.alpha(t, 2000) > 400                      # за таблицей — по наклону, а не «полка»
 
 
-def test_flow_table_b1_flag(env):
+def test_flow_table_b1(env):
+    """P > 0,1 при N ≤ 200 — табл. Б.1. 10 приборов, P = 0,2: α = 1,25; между строками и столбцами — линейно."""
+    t, b1 = env.norms.v("alpha"), env.norms.v("alpha1")
+    assert FL.alpha_b1(b1, 0.2, 10) == 1.25 and FL.alpha_b1(b1, 0.2, 100) == 6.50 and FL.alpha_b1(b1, 0.2, 1) == 0.2
+    assert FL.alpha_b1(b1, 0.225, 11) == pytest.approx((1.25 + 1.38 + 1.41 + 1.57) / 4)
+    g = FL.Group("", 24, 10, 500, 60, 0.2, 100)                               # P = 60·24/(3600·0,2·10) = 0,2
+    f = FL.calc([g], t, b1)
+    assert f.p == pytest.approx(0.2) and f.b1[0] and f.q_s / LS == pytest.approx(5 * 0.2 * 1.25)
+    assert f.q_s < FL.calc([g], t).q_s                                        # Б.2 давала запас
+    big = FL.calc([FL.Group("", 2400, 1000, 500, 60, 0.2, 100)], t, b1)       # N > 200 — табл. Б.2
+    assert not any(big.b1) and big.alpha == pytest.approx(FL.alpha(t, 200))
+    for k in range(10):                                                       # по N коэффициент только растёт
+        col = [row[k + 1] for row in b1["rows"]]
+        assert all(a <= b for a, b in zip(col, col[1:], strict=False))
+
+
+def test_hour_people_and_day_only(env):
+    """В час максимума людей меньше, чем за сутки; полив — только в сутках."""
     t = env.norms.v("alpha")
-    small = FL.calc([FL.Group("", 100, 10, 500, 60, 0.2, 100)], t)
-    assert small.p > 0.1 and small.table_b1
-    # Б.2 не занижает: табл. Б.1 даёт α(N=10, P=0,2)=1,25; α(N=100, P=0,2)=6,50
-    assert FL.alpha(t, 2) > 1.25 and FL.alpha(t, 20) > 6.50
+    a = FL.calc([FL.Group("", 1188, 12, 12, 12, 0.3, 300, 12, 220)], t)
+    assert a.np_ == pytest.approx(12 * 220 / (3600 * 0.3)) and a.q_day * 86400 == pytest.approx(14.256) and a.q_t / M3H == pytest.approx(1.188)
+    b = FL.calc([FL.Group("", 270, 324, 180, 11.6, 0.3, 300), FL.Group("полив", 800, 0, 6, 0, 0, 0, float("inf"))], t)
+    c = FL.calc([FL.Group("", 270, 324, 180, 11.6, 0.3, 300)], t)
+    assert b.q_s == c.q_s and b.q_t == c.q_t and (b.q_day - c.q_day) * 86400 == pytest.approx(4.8)
 
 
 def test_empty_flow(env):

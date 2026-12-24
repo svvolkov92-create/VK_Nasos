@@ -33,6 +33,7 @@ QLabel {{ background: transparent; }}
 QLabel#h1 {{ font-size: 20px; font-weight: 600; }}
 QLabel#h2 {{ font-size: 14px; font-weight: 600; }}
 QLabel#sub {{ color: {c.MUT}; }}
+QLabel#tiny {{ color: {c.MUT}; font-size: 11px; }}
 QFrame#card {{ background: {c.SF}; border: 1px solid {c.LINE}; border-radius: 6px; }}
 QFrame#top {{ background: {c.SF}; border-bottom: 1px solid {c.LINE}; }}
 QLabel#logo {{ background: {c.ACC}; color: white; font-weight: 700; border-radius: 5px; }}
@@ -86,6 +87,10 @@ QWidget#strip {{ background: {c.SF}; border-bottom: 1px solid {c.LINE}; }}
 QWidget#foot {{ background: {c.SF}; border-top: 1px solid {c.LINE}; }}
 QFrame#float QScrollArea, QFrame#float QWidget#plain, QFrame#plain {{ background: {c.SF}; border: 0; }}
 QFrame#float {{ background: {c.SF}; border: 1px solid {c.LINE2}; border-radius: 8px; }}
+QFrame#need {{ background: {c.ERR_BG}; border: 0; border-bottom: 2px solid {c.ERR}; }}
+QFrame#need QScrollArea, QWidget#needb {{ background: transparent; }}
+QPushButton#needh {{ border: 0; background: transparent; color: {c.ERR}; font-weight: 600; padding: 2px 0; text-align: left; }}
+QFrame#need QPushButton#link {{ color: {c.INK}; }}
 QLabel#toast {{ background: {c.INK}; color: {c.SF}; border-radius: 6px; padding: 7px 12px; }}
 QToolButton#ic {{ padding: 4px; min-width: 20px; min-height: 22px; }}
 QToolButton#ic:checked, QPushButton#seg:checked {{ background: {c.ACC_BG}; border-color: {c.ACC}; color: {c.ACC_INK}; }}

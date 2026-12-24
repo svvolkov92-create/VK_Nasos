@@ -20,7 +20,7 @@ YELLOW, ORANGE, HEAD = "FFF2B3", "FDDCC2", "F3F3F1"
 
 def fields(p: Project) -> dict[str, str]:
     o = p.data["obj"]
-    return {"code": o["code"] or "", "object": o["name"] or "", "address": o["address"] or "", "stage": o["stage"] or "", "gip": o["gip"] or "", "author": o["author"] or "", "contact": o["contact"] or "",
+    return {"code": o["code"] or "____", "object": o["name"] or "____", "address": o["address"] or "____", "stage": o["stage"] or "", "gip": o["gip"] or "", "author": o["author"] or "", "contact": o["contact"] or "",
             "org": o["org"] or "", "date": today()}
 
 

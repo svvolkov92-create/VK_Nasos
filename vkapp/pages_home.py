@@ -45,7 +45,7 @@ class HomePage(Page):
     def refresh(self) -> None:
         p, r = self.st.project, self.st.result
         todo = left(p, r)
-        nums = self.numbers() if r.ok else []
+        nums = self.numbers() if r.ok and not r.missing else []          # по условным данным числа не показываем
         shape = (todo, nums, p.path, self.st.dirty, p.data["obj"]["name"], len(p.issues), self.st.style)
         if shape == self.shape:
             return
@@ -88,7 +88,7 @@ class HomePage(Page):
         out = [("Расход на вводе", f"{fmt(x['q_in'] / LS)} л/с", f"{fmt(x['q_in_hr'] / M3H)} м³/ч в наибольший час")]
         if m:
             out.append(("Счётчик", m.rec["model"], f"{m.rec['maker']}, потери {fmt(m.metrics['dh'])} м"))
-        out.append(("Требуемый напор", f"{fmt(max(z.h_req for z in r.zones), 1)} м", f"гарантированный {fmt(self.st.project.data['tu']['h_gar'], 1)} м"))
+        out.append(("Требуемый напор", f"{fmt(max(z.h_req for z in r.zones), 1)} м", f"гарантированный {fmt(r.data['tu']['h_gar'], 1)} м"))
         for g in r.groups:
             q = r.positions[g.key].chosen
             out.append((g.title.replace("Насосная установка ", "Насосы "), q.rec["model"] if q else "не подобраны", f"{g.n_work} + {g.n_res} шт., {fmt(g.q / M3H, 1)} м³/ч, {fmt(g.h, 1)} м"))
@@ -96,7 +96,7 @@ class HomePage(Page):
 
     def start(self) -> None:
         v = self.card("Начало работы")
-        v.addWidget(label("Заполните данные по этапам слева. Схема появится, как только хватит обязательных полей, и дальше меняется сразу после каждой правки.", "sub", True))
+        v.addWidget(label("Схема уже справа, пока условная. Впишите недостающее в красную полосу над ней или заполняйте данные по этапам слева: схема меняется сразу после каждой правки.", "sub", True))
         row = QHBoxLayout()
         row.addWidget(button("Начать новый объект", lambda: self.go.emit("obj"), "pri"))
         row.addWidget(button("Открыть проект…", lambda: self.act.emit("open", None)))

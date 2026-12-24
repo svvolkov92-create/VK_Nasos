@@ -32,6 +32,8 @@ class Check:
     ref: str = ""
     hint: str = ""
     page: str = ""             # раздел программы, где это исправить
+    fix: str = ""              # поле, которое снимает замечание
+    soft: bool = False         # пустое поле, без которого можно обойтись: комментарий не нужен
 
 
 @dataclass
@@ -158,9 +160,16 @@ class Result:
     x: dict[str, Any] = field(default_factory=dict)      # прочие величины для схемы и документов
     rules: list[dict] = field(default_factory=list)
     scheme: Any = None
+    data: dict[str, Any] = field(default_factory=dict)   # исходные данные без пустот: по ним шёл расчёт
+    gaps: list[Any] = field(default_factory=list)        # что не заполнено и что взято вместо (gaps.Gap)
+
+    @property
+    def missing(self) -> list[Any]:
+        """Пустые поля, без которых подбор условный."""
+        return [g for g in self.gaps if g.hard]
 
     def count(self, level: str) -> int:
         return sum(1 for c in self.journal if c.level == level)
 
     def open_warnings(self, comments: dict[str, str]) -> list[Check]:
-        return [c for c in self.journal if c.level == WARN and not comments.get(c.code, "").strip()]
+        return [c for c in self.journal if c.level == WARN and not c.soft and not comments.get(c.code, "").strip()]

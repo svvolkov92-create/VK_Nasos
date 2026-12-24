@@ -6,10 +6,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import dxf, sheet
+from . import dxf, sheet, water
 from .charts import pump_chart
 from .docx_kit import MISSING, ORANGE, YELLOW, Kit, fields, render
 from .engine import Calc
+from .gaps import BLANK
 from .norms import Norms
 from .project import ASSUMED, Project, today
 from .result import ERROR, Option, Position, PumpGroup, Result
@@ -29,8 +30,8 @@ class IssueError(RuntimeError):
     pass
 
 
-def safe(name: str) -> str:
-    return re.sub(r"[^\w .\-]", "_", name).strip() or "проект"
+def safe(name: str | None) -> str:
+    return re.sub(r"[^\w .\-]", "_", name or "").strip() or "проект"
 
 
 # ------------------------------------------------------------------------- отчёт
@@ -40,7 +41,8 @@ def report(p: Project, r: Result, norms: Norms, tpl: Path, out: Path) -> None:
     def build(k: Kit) -> None:
         holder = type("H", (), {"d": p.data, "disp": staticmethod(Calc.disp)})()
         k.h("1. Исходные данные")
-        k.p("Статус: «задано» — подтверждено инженером, «допущение» — принято программой или условно (строки выделены).", small=True)
+        k.p("Статус: «задано» — подтверждено инженером, «допущение» — принято программой или условно (строки выделены), «не заполнено» — поле пусто, взято значение по соседним данным.", small=True)
+        blank = {g.key for g in r.gaps}
         for g in GROUPS:
             rows, colors = [], {}
             for f in g.fields:
@@ -49,9 +51,9 @@ def report(p: Project, r: Result, norms: Norms, tpl: Path, out: Path) -> None:
                 m = p.meta.get(f.key, {})
                 if get(p.data, f.key) in (None, "") and not f.required:
                     continue
-                if m.get("status") == ASSUMED:
+                if m.get("status") == ASSUMED or f.key in blank:
                     colors[(len(rows), -1)] = YELLOW
-                rows.append([f.title, c(holder, f.key), m.get("status", ""), m.get("source", "")])
+                rows.append([f.title, c(holder, f.key), "не заполнено" if f.key in blank else m.get("status", ""), m.get("source", "")])
             if rows:
                 k.h(g.title, 2)
                 k.table(["Показатель", "Значение", "Статус", "Источник"], rows, [75, 50, 22, 33], colors)
@@ -97,6 +99,8 @@ def report(p: Project, r: Result, norms: Norms, tpl: Path, out: Path) -> None:
         k.h("6. Журнал проверок")
         k.table(["Уровень", "Проверка", "Факт", "Допустимо", "Норма", "Комментарий инженера"], [[a.level, a.title, a.actual, a.limit, a.ref, p.comments.get(a.code, "")] for a in r.journal if not a.code.startswith("as:")], [22, 50, 30, 28, 25, 25], size=8)
         k.h("7. Допущения")
+        for g_ in r.gaps:
+            k.li(f"{g_.title}: не заполнено, {g_.used}")
         for a in r.journal:
             if a.code.startswith("as:"):
                 k.li(f"{a.title.removeprefix('Допущение: ')}: {a.actual}" + (f" ({p.meta[a.code[3:]].get('source')})" if p.meta.get(a.code[3:], {}).get("source") else ""))
@@ -104,6 +108,32 @@ def report(p: Project, r: Result, norms: Norms, tpl: Path, out: Path) -> None:
         k.table(["Величина", "Значение", "Документ", "Редакция", "Сверено"], [[a["title"], fmt(a["value"], 3, True) + " " + a["unit"].replace("—", "") if a["kind"] == "number" else "таблица", norms.ref(key), a["edition"], "да" if a["verified"] else "нет"]
                 for key, a in ((q, norms.data[q]) for q in sorted(norms.used))], [60, 25, 50, 30, 15], size=8)
     render(tpl / "report.docx", out, {**fields(p), "title": "Расчёт водомерного узла и насосных установок"}, build)
+
+
+# ------------------------------------------------------------------------- расчёт потребителей
+def water_title(p: Project) -> str:
+    return "Расчёт расходов воды и баланс водопотребления. " + ", ".join(t for t in (p.data["obj"]["code"], p.data["obj"]["name"]) if t)
+
+
+def water_docx(p: Project, r: Result, tpl: Path, out: Path) -> None:
+    t: water.Table = r.x["water"]
+
+    def build(k: Kit) -> None:
+        k.h("1. Расчётные расходы")
+        head, rows = water.FLOW_HEAD, water.flow_rows(t)
+        k.table(head[:6], [a[:6] for a in rows], [50, 24, 27, 27, 27, 25], size=9)
+        k.p("Коэффициенты:", small=True)
+        k.table([head[0], *head[6:]], [[a[0], *a[6:]] for a in rows], [50, 22, 22, 21, 22, 22, 21], size=9)
+        k.p("q = 5·q₀·α; q ч = 0,005·q₀ч·α ч; P = q ч,u·U / (3600·q₀·N); P ч = 3600·P·q₀ / q₀ч (СП 30.13330.2020, п. 5.3–5.10).", small=True)
+        k.h("2. Потребители")
+        k.table(water.LINE_HEAD, water.line_rows(t), [38, 10, 20, 13, 13, 12, 13, 12, 12, 13, 12, 12], size=7)
+        k.h("3. Баланс водопотребления и водоотведения")
+        bal = water.balance_rows(t)
+        k.table(water.BAL_HEAD, bal, [38, 20, 13, 14, 15, 16, 16, 16, 17, 15], {(len(bal) - 1, -1): GREEN}, size=7)
+        k.h("Примечания", 2)
+        for s in water.notes(t):
+            k.li(s)
+    render(tpl / "report.docx", out, {**fields(p), "title": "Расчёт расходов воды и баланс водопотребления"}, build)
 
 
 # ------------------------------------------------------------------------- протокол подбора
@@ -337,7 +367,7 @@ def write_tasks(p: Project, r: Result, tpl: Path, folder: Path, only: set[str] |
             diff = [[now.get(k, was.get(k))[0], was.get(k, ["", "—"])[1], now.get(k, ["", "исключено"])[1]] for k in dict.fromkeys([*now, *was]) if was.get(k, ["", None])[1] != now.get(k, ["", None])[1]]
         rev = 0 if not old else old["rev"] + (1 if diff else 0)
         changed = {d[0] for d in diff}
-        num = f"{p.data['obj']['code']}-{sec}"
+        num = f"{p.data['obj']['code'] or '____'}-{sec}"
         f = folder / f"{safe('Задание ' + sec)} изм.{rev}.docx"
 
         def build(k: Kit, now: dict = now, diff: list = diff, changed: set = changed, sec: str = sec, rev: int = rev, num: str = num) -> None:
@@ -369,6 +399,8 @@ def note(p: Project, r: Result, norms: Norms, tpl: Path, text: str, out: Path) -
          "inlet_dn": f"{x['inlet_pipe'].dn:g}", "inlet_pipe": x["inlet_pipe"].title, "meter": f"{x['meter']['maker']} {x['meter']['model']}", "meter_dn": f"{x['meter']['dn']:g}", "dh_m": fmt(x["dh_m"]), "dh_m_fire": fmt(m.metrics["dh_fire"]), "dh_m_lim": fmt(m.metrics["lim_fire"], 1),
          "wt_q": fmt((d["wt"]["q"] or 0) / M3H, 1), "jets": d["fire"]["jets"], "q_jet": fmt((d["fire"]["q_jet"] or 0) / LS, 1), "h_pk": fmt(x.get("h_pk"), 1), "h_fire": fmt(x.get("h_fire"), 1), "gvs_place": d["gvs"]["place"] or "ИТП", "q_heat": fmt(x["q_heat"] / 1000, 1) if x.get("q_heat") else "—",
          "n_heads": heads(r), "q_circ": fmt(x["circ"]["q"] / LS, 3) if x.get("circ") else "—"}
+
+    v = {key: BLANK if a in (None, "") else a for key, a in v.items()}
 
     def build(k: Kit) -> None:
         for ln in text.splitlines():
@@ -416,7 +448,7 @@ def spec_xlsx(p: Project, r: Result, out: Path) -> None:
     wb = Workbook()
     ws = wb.active
     ws.title = "Спецификация"
-    ws.append([f"{p.data['obj']['code']}.СО  Спецификация оборудования, изделий и материалов. {p.data['obj']['name']}"])
+    ws.append([f"{p.data['obj']['code'] or '____'}.СО  Спецификация оборудования, изделий и материалов. {p.data['obj']['name'] or ''}"])
     ws["A1"].font = Font(name="Arial", bold=True, size=11)
     ws.append([c for c, _ in sheet.SPEC_COLS])
     for row in sheet.spec_rows(r.scheme.spec, p.pipes):
@@ -442,12 +474,12 @@ def spec_xlsx(p: Project, r: Result, out: Path) -> None:
 
 
 # ------------------------------------------------------------------------- выпуск
-KINDS = {"report": "Расчётный отчёт", "dxf": "Принципиальная схема и спецификация, DXF", "spec": "Спецификация, XLSX", "protocol": "Протокол подбора оборудования", "quest": "Опросные листы", "tasks": "Задания смежникам", "note": "Текст для ПЗ"}
+KINDS = {"report": "Расчётный отчёт", "dxf": "Принципиальная схема и спецификация, DXF", "spec": "Спецификация, XLSX", "water": "Расчёт потребителей и баланс воды, DOCX и XLSX", "protocol": "Протокол подбора оборудования", "quest": "Опросные листы", "tasks": "Задания смежникам", "note": "Текст для ПЗ"}
 
 
 def blockers(p: Project, r: Result) -> list[str]:
     """Почему нельзя выпускать: ошибки и предупреждения без комментария (ТЗ, раздел 9)."""
-    out = [f"Ошибка: {c.title}" for c in r.journal if c.level == ERROR]
+    out = [c.title if c.title.startswith("Не хватает") else f"Ошибка: {c.title}" for c in r.journal if c.level == ERROR]
     if not r.ok and not out:
         out.append("Расчёт не завершён")
     return out + [f"Нет комментария к предупреждению: {c.title}" for c in r.open_warnings(p.comments)]
@@ -460,6 +492,7 @@ def issue(p: Project, r: Result, norms: Norms, base: Path, folder: Path, kinds: 
         raise IssueError("Выпуск запрещён:\n" + "\n".join(stop))
     kinds = kinds or set(KINDS)
     h = p.input_hash()
+    p = p.on(r.data)                                       # дальше — данные без пустот
     n = len(p.issues) + 1
     code = safe(p.data["obj"]["code"])
     while (dst := folder / f"{code} выпуск {n:02d}").exists():
@@ -481,6 +514,14 @@ def issue(p: Project, r: Result, norms: Norms, base: Path, folder: Path, kinds: 
         say(KINDS["spec"])
         f = dst / f"{code} Спецификация.xlsx"
         spec_xlsx(p, r, f)
+        files.append(f)
+    if "water" in kinds and r.x["water"]:
+        say(KINDS["water"])
+        f = dst / f"{code} Расчёт потребителей.xlsx"
+        water.xlsx(r.x["water"], water_title(p), f)
+        files.append(f)
+        f = dst / f"{code} Расчёт потребителей.docx"
+        water_docx(p, r, tpl, f)
         files.append(f)
     if "note" in kinds:
         say(KINDS["note"])

@@ -17,7 +17,11 @@ class Norms:
     def load(cls, path: Path) -> Norms:
         """Нормы, появившиеся в новой версии, добавляются к своим; значения пользователя не меняются."""
         ship = json.loads((data_dir() / "norms.json").read_text(encoding="utf-8"))
-        return cls({**ship, **json.loads(path.read_text(encoding="utf-8"))})
+        mine = {**ship, **json.loads(path.read_text(encoding="utf-8"))}
+        rows, new = mine["consumers"]["value"], {a["name"]: a for a in ship["consumers"]["value"]}
+        have = {a["name"] for a in rows}
+        mine["consumers"]["value"] = [{**{k: v for k, v in new.get(a["name"], {}).items() if k in ("cat", "mode")}, **a} for a in rows] + [a for k, a in new.items() if k not in have]
+        return cls(mine)
 
     def save(self, path: Path) -> None:
         tmp = path.with_suffix(".tmp")
@@ -56,3 +60,16 @@ def extrapolate(table: list[list[float]], x: float) -> float:
     """То же, но справа от таблицы — по наклону последнего отрезка (α при NP > 1000)."""
     (x0, y0), (x1, y1) = table[-2], table[-1]
     return y1 + (y1 - y0) / (x1 - x0) * (x - x1) if x > x1 else interp(table, x)
+
+
+def jets_by_norm(table: list[dict], cls: str, floors: int, area: float | None, corridor: bool) -> int:
+    """Число струй по табл. 7.1; 0 — не требуется или строки нет."""
+    for t in table:
+        if cls in t["cls"]:
+            v = floors if t["by"] == "floors" else area
+            if v is None:
+                return 0
+            for lo, hi, cond, a, b in t["rows"]:
+                if lo <= v <= hi:
+                    return b if cond == "corr" and corridor else a
+    return 0

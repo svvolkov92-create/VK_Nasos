@@ -92,7 +92,8 @@ def test_fire_zones(env):
     assert b.h_req - a.h_req == pytest.approx((52.35 - 25.35) + (4.0 - 3.0))
     assert [row[0] for row in sheet.indicators(p, r)][-2:] == ["В2.1", "В2.2"]
     p.data["zones"][1]["z_pk"] = None
-    assert not env.run(p).ok                                               # отметка ПК зоны обязательна
+    r = env.run(p)                                                         # пусто — берётся этаж диктующего прибора
+    assert r.scheme and r.x["fire_zones"][1].z_pk == pytest.approx(52.35) and not r.missing
 
 
 def test_jockey(env):
@@ -111,7 +112,8 @@ def test_combined_with_sprinklers(env):
     assert r.x["fire_group"].q == pytest.approx(r.x["q_pk"] + 0.012)
     assert {"fire.uu1", "fire.uu2"} <= keys(r) and not any(k.startswith("aupt") for k in keys(r))
     p.set("aupt.on", False)
-    assert not env.run(p).ok
+    r = env.run(p)
+    assert r.scheme and [g.key for g in r.missing] == ["aupt.on"]
 
 
 # ------------------------------------------------------------------ хоз.-питьевые насосы

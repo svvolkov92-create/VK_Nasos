@@ -46,17 +46,20 @@ def test_deterministic(env):
     assert [(e.key, e.x, e.y, e.pos) for e in a.scheme.els] == [(e.key, e.x, e.y, e.pos) for e in b.scheme.els]
 
 
-def test_missing_field_blocks(env):
+def test_missing_field_is_conditional(env):
+    """Без гарантированного напора схема есть, но условная: в журнале ошибка с полем, которое её снимает."""
     p = env.load("two")
     p.set("tu.h_gar", None)
     r = env.run(p)
-    assert not r.ok and "in:tu.h_gar" in codes(r, ERROR) and r.scheme is None
+    assert r.scheme and [g.key for g in r.missing] == ["tu.h_gar"] and "in:tu.h_gar" in codes(r, ERROR)
+    assert next(c for c in r.journal if c.code == "in:tu.h_gar").fix == "tu.h_gar"
+    assert p.data["tu"]["h_gar"] is None                                      # условное значение в проект не попадает
 
 
 def test_empty_project(env):
     from vkcore.project import Project
     r = env.run(Project())
-    assert not r.ok and r.count(ERROR) > 10
+    assert r.scheme and {g.key for g in r.missing} == {"bld.floors", "tu.h_gar", "zone0.h_c", "new0.u"} and r.count(ERROR) == 4
 
 
 def test_override(env):
