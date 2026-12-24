@@ -1,0 +1,107 @@
+"""Файл проекта: открытый JSON с номером версии. Значения — в СИ; у каждого поля есть источник и статус."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+from . import FILE_FORMAT, FILE_VERSION, VERSION
+from .schema import FIELDS, new_data, new_zone
+
+SET, ASSUMED = "задано", "допущение"
+
+
+class ProjectError(ValueError):
+    pass
+
+
+class Project:
+    def __init__(self) -> None:
+        self.data = new_data()
+        self.meta: dict[str, dict[str, str]] = {k: {"status": ASSUMED, "source": ""} for k, f in FIELDS.items()
+                                                if f.default not in (None, "") and f.kind != "bool" and k.split(".")[0] not in ("obj", "pref") and k != "cons.mode"}
+        self.over: dict[str, float] = {}             # ручная замена рассчитанных значений (СИ)
+        self.selection: dict[str, dict] = {}         # выбранное оборудование: копия записи базы
+        self.elements: dict[str, dict] = {}          # правки состава схемы: {ключ: {removed, model, maker, mass, note}}
+        self.added: list[dict] = []                  # добавленные элементы: {key, chain, after, block, name}
+        self.comments: dict[str, str] = {}           # комментарии инженера к предупреждениям
+        self.pipes: list[dict] = []                  # длины труб обвязки для спецификации
+        self.issues: list[dict] = []                 # выпуски документов
+        self.tasks: dict[str, dict] = {}             # последние редакции заданий смежникам
+        self.norms: dict[str, Any] = {}              # копия использованных норм
+        self.path: Path | None = None
+
+    # --------------------------------------------------------------- поля
+    def set(self, key: str, value: Any, source: str | None = None, status: str = SET) -> None:
+        g, k = key.split(".")
+        self.data[g][k] = value
+        m = self.meta.setdefault(key, {"status": status, "source": ""})
+        m["status"] = status if value not in (None, "") else ""
+        if source is not None:
+            m["source"] = source
+
+    def status(self, key: str) -> str:
+        return self.meta.get(key, {}).get("status", "")
+
+    def input_hash(self) -> str:
+        """Отпечаток всего, что влияет на документы: по нему выпуск помечается устаревшим."""
+        keep = (self.data, self.meta, self.over, {k: v.get("model") for k, v in self.selection.items()}, self.elements,
+                self.added, self.comments, self.pipes)
+        raw = json.dumps(keep, ensure_ascii=False, sort_keys=True, default=str)
+        return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+    def as_new_base(self) -> Project:
+        """Копия как основа нового объекта: без шифра, ТУ, выпусков и комментариев."""
+        p = Project.from_dict(self.to_dict())
+        for k in ("obj.code", "obj.name", "obj.address", "tu.number", "tu.date"):
+            p.set(k, None)
+        p.comments, p.issues, p.tasks, p.path = {}, [], {}, None
+        return p
+
+    # --------------------------------------------------------------- файл
+    def to_dict(self) -> dict:
+        return {"format": FILE_FORMAT, "version": FILE_VERSION, "program": VERSION, "saved": datetime.now().isoformat(timespec="seconds"),
+                "data": copy.deepcopy(self.data), "meta": copy.deepcopy(self.meta), "overrides": dict(self.over),
+                "selection": copy.deepcopy(self.selection), "elements": copy.deepcopy(self.elements), "added": copy.deepcopy(self.added),
+                "comments": dict(self.comments), "pipes": copy.deepcopy(self.pipes), "issues": copy.deepcopy(self.issues),
+                "tasks": copy.deepcopy(self.tasks), "norms": copy.deepcopy(self.norms)}
+
+    @classmethod
+    def from_dict(cls, raw: dict) -> Project:
+        if not isinstance(raw, dict) or raw.get("format") != FILE_FORMAT:
+            raise ProjectError("это не проект ВК-Конструктора")
+        if raw.get("version", 0) > FILE_VERSION:
+            raise ProjectError(f"проект сохранён в более новой программе ({raw.get('program', '?')}). Обновите ВК-Конструктор")
+        p = cls()
+        for g, vals in raw.get("data", {}).items():      # новых полей в старом файле нет — остаются значения по умолчанию
+            if isinstance(vals, dict):
+                p.data.setdefault(g, {}).update(copy.deepcopy(vals))
+        p.data["zones"] = [{**new_zone(), **copy.deepcopy(z)} for z in raw.get("data", {}).get("zones", [])]
+        p.data["consumers"] = copy.deepcopy(raw.get("data", {}).get("consumers", []))
+        p.meta.update(copy.deepcopy(raw.get("meta", {})))
+        p.over = dict(raw.get("overrides", {}))
+        for attr in ("selection", "elements", "added", "comments", "pipes", "issues", "tasks", "norms"):
+            setattr(p, attr, copy.deepcopy(raw.get(attr, getattr(p, attr))))
+        return p
+
+    def save(self, path: Path) -> None:
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(path)
+
+    @classmethod
+    def load(cls, path: Path) -> Project:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            raise ProjectError(f"файл повреждён или это не проект: {e}") from e
+        p = cls.from_dict(raw)
+        p.path = path
+        return p
+
+
+def today() -> str:
+    return date.today().strftime("%d.%m.%Y")

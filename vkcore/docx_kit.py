@@ -1,0 +1,138 @@
+"""Заполнение шаблонов DOCX: поля {{имя}} и место содержимого {{content}}. Шаблон меняют в Word без правки кода."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
+from docx import Document
+from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Mm, Pt
+
+from .project import Project, today
+
+MISSING = "заполнить"
+YELLOW, ORANGE, HEAD = "FFF2B3", "FDDCC2", "F3F3F1"
+
+
+def fields(p: Project) -> dict[str, str]:
+    o = p.data["obj"]
+    return {"code": o["code"] or "", "object": o["name"] or "", "address": o["address"] or "", "stage": o["stage"] or "", "gip": o["gip"] or "", "author": o["author"] or "", "contact": o["contact"] or "",
+            "org": o["org"] or "", "date": today()}
+
+
+def _paras(doc: Any) -> list[Any]:
+    out = list(doc.paragraphs)
+    for t in doc.tables:
+        out += [q for row in t.rows for c in row.cells for q in c.paragraphs]
+    for s in doc.sections:
+        for part in (s.header, s.footer):
+            out += list(part.paragraphs) + [q for t in part.tables for row in t.rows for c in row.cells for q in c.paragraphs]
+    return out
+
+
+def render(template: Path, out: Path, values: dict[str, str], build: Callable[[Kit], None]) -> None:
+    doc = Document(str(template))
+    marker = None
+    for q in _paras(doc):
+        if "{{" not in q.text:
+            continue
+        if "{{content}}" in q.text:
+            marker = q
+            continue
+        text = q.text
+        for k, v in values.items():
+            text = text.replace("{{" + k + "}}", v)
+        q.runs[0].text = text
+        for r in q.runs[1:]:
+            r.text = ""
+    if marker is None:
+        raise ValueError(f"в шаблоне {template.name} нет места {{{{content}}}}")
+    body = doc.element.body
+    before = set(body)
+    build(Kit(doc))
+    for el in [e for e in body if e not in before]:
+        marker._p.addprevious(el)
+    marker._p.getparent().remove(marker._p)
+    doc.core_properties.title = f"{values.get('title', '')} {values.get('code', '')}".strip()
+    doc.core_properties.author = values.get("author", "")
+    doc.save(str(out))
+
+
+def shade(cell: Any, color: str) -> None:
+    pr = cell._tc.get_or_add_tcPr()
+    s = OxmlElement("w:shd")
+    s.set(qn("w:val"), "clear")
+    s.set(qn("w:fill"), color)
+    pr.append(s)
+
+
+class Kit:
+    def __init__(self, doc: Any):
+        self.doc = doc
+
+    def h(self, text: str, level: int = 1) -> None:
+        self.doc.add_heading(text, level)
+
+    def p(self, text: str, bold: bool = False, color: str = "", small: bool = False) -> None:
+        q = self.doc.add_paragraph()
+        r = q.add_run(text)
+        r.bold = bold
+        if bold:
+            q.paragraph_format.keep_with_next = True
+            q.paragraph_format.space_after = Pt(1)
+        if small:
+            r.font.size = Pt(9)
+        if color:
+            pr = r._r.get_or_add_rPr()
+            s = OxmlElement("w:shd")
+            s.set(qn("w:val"), "clear")
+            s.set(qn("w:fill"), color)
+            pr.append(s)
+
+    def li(self, text: str) -> None:
+        self.doc.add_paragraph(text, style="List Bullet")
+
+    def table(self, head: list[str], rows: list[list[Any]], widths: list[float], colors: dict[tuple[int, int], str] | None = None, size: float = 9) -> None:
+        """widths — мм. colors: {(строка, столбец): цвет}, столбец −1 — вся строка."""
+        colors = colors or {}
+        t = self.doc.add_table(rows=1, cols=len(head))
+        t.style = "Table Grid"
+        t.alignment = WD_TABLE_ALIGNMENT.CENTER
+        t.autofit = False
+        for c, s in zip(t.rows[0].cells, head, strict=True):
+            self._cell(c, s, size, True)
+            shade(c, HEAD)
+        tr = t.rows[0]._tr.get_or_add_trPr()
+        th = OxmlElement("w:tblHeader")
+        th.set(qn("w:val"), "true")
+        tr.append(th)
+        for i, row in enumerate(rows):
+            r = t.add_row()
+            ct = OxmlElement("w:cantSplit")
+            r._tr.get_or_add_trPr().append(ct)
+            for j, (c, s) in enumerate(zip(r.cells, row, strict=True)):
+                self._cell(c, "" if s is None else str(s), size)
+                col = colors.get((i, j)) or colors.get((i, -1)) or (YELLOW if s == MISSING else "")
+                if col:
+                    shade(c, col)
+        for g, w in zip(t.columns, widths, strict=True):
+            g.width = Mm(w)
+        for row in t.rows:
+            for c, w in zip(row.cells, widths, strict=True):
+                c.width = Mm(w)
+        self.doc.add_paragraph().paragraph_format.space_after = Pt(4)
+
+    @staticmethod
+    def _cell(c: Any, s: str, size: float, bold: bool = False) -> None:
+        q = c.paragraphs[0]
+        q.paragraph_format.space_after = Pt(1)
+        q.paragraph_format.space_before = Pt(1)
+        r = q.add_run(s)
+        r.font.size, r.bold = Pt(size), bold
+
+    def picture(self, png: bytes, width: float) -> None:
+        self.doc.add_picture(BytesIO(png), width=Mm(width))

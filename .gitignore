@@ -1,0 +1,8 @@
+__pycache__/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Чертёжный шрифт GOST type B (© АСКОН) в репозиторий не кладём
+data/fonts/

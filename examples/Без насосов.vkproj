@@ -1,0 +1,385 @@
+{
+ "format": "vk-constructor-project",
+ "version": 1,
+ "program": "0.1.1",
+ "saved": "2026-12-24T14:29:04",
+ "data": {
+  "obj": {
+   "code": "ПРИМЕР-2-ВК",
+   "name": "Административное здание, 3 этажа (условный пример)",
+   "address": "г. Хабаровск",
+   "stage": "Р",
+   "gip": "ГИП",
+   "author": "Исполнитель",
+   "checker": null,
+   "contact": "",
+   "org": "ООО ПМ «Тандем»",
+   "purpose": "Административное здание"
+  },
+  "bld": {
+   "floors": 3,
+   "floor_h": 3.0,
+   "zero": null,
+   "z_pump": -3.0,
+   "z_meter": -3.0,
+   "volume": 6000.0,
+   "area": null,
+   "height": null,
+   "fclass": "Ф4.3",
+   "corridor": true,
+   "near_living": false
+  },
+  "tu": {
+   "number": "2",
+   "date": "01.12.2026",
+   "h_gar": 45.0,
+   "h_gar_fire": 40.0,
+   "h_ref": "ground",
+   "z_ref": -0.9,
+   "q_day": 0.00011574074074074073,
+   "q_hr": null,
+   "h_max": null,
+   "direct_ban": false,
+   "rso_meter": null,
+   "rso_bypass": null,
+   "rso_data": null
+  },
+  "inlet": {
+   "count": 1,
+   "dn": 0,
+   "mat": "Полиэтилен ПЭ100 SDR17",
+   "length": 18.0,
+   "z": -2.7,
+   "local": 0.3,
+   "h_node": 1.0
+  },
+  "cons": {
+   "mode": "list",
+   "q_day": null,
+   "q_day_h": null,
+   "q_hr": null,
+   "q_hr_c": null,
+   "q_hr_h": null,
+   "q_s": null,
+   "q_s_c": null,
+   "q_s_h": null,
+   "q_hr_min": null
+  },
+  "gvs": {
+   "scheme": "none",
+   "place": "ИТП",
+   "dh_hx": 5.0,
+   "t_hot": 65.0,
+   "t_cold": 5.0,
+   "q_ht": null,
+   "dt": null,
+   "h_sup": null,
+   "h_circ": null,
+   "h_hx_circ": 1.0
+  },
+  "fire": {
+   "on": false,
+   "jets": null,
+   "q_jet": 0.0026,
+   "dn": 50,
+   "nozzle": 16,
+   "hose": 20,
+   "jet_h": 6.0,
+   "z_pk": null,
+   "z_low": 1.35,
+   "h_net": null,
+   "system": "sep",
+   "reserve": 2.0,
+   "confirmed": false
+  },
+  "aupt": {
+   "on": false,
+   "q": null,
+   "h": null,
+   "time": 3600.0
+  },
+  "wt": {
+   "on": false,
+   "q": null,
+   "dh": null,
+   "q_wash": null,
+   "wash": null,
+   "power": null,
+   "bypass": true
+  },
+  "ps": {
+   "n_work": 2,
+   "n_res": 1,
+   "n_res_fire": 1,
+   "control": "vfd",
+   "h_int": 2.0,
+   "axis": 0.3,
+   "p_low": 10.0,
+   "tank_v": null,
+   "tank_level": 0.5,
+   "noise": null,
+   "eta": null
+  },
+  "room": {
+   "l": null,
+   "w": null,
+   "h": null,
+   "door_w": null,
+   "door_h": null,
+   "pit": false,
+   "pit_size": null
+  },
+  "pref": {
+   "pump": "",
+   "meter": "",
+   "mat": "Сталь оцинкованная",
+   "pn": 16,
+   "joint": null
+  },
+  "zones": [
+   {
+    "n": 1,
+    "floors": "1–3",
+    "z": 7.1,
+    "h_free": 20.0,
+    "z_low": 1.1,
+    "h_c": 3.0,
+    "h_h": null,
+    "reserve": 2.0,
+    "supply": "auto",
+    "q_s": null,
+    "q_s_c": null,
+    "q_s_h": null,
+    "q_hr": null,
+    "segments": []
+   }
+  ],
+  "consumers": [
+   {
+    "type": "Административное здание, офис",
+    "zone": 1,
+    "u": 120,
+    "n": 30
+   }
+  ]
+ },
+ "meta": {
+  "bld.floor_h": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "bld.fclass": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "tu.h_ref": {
+   "status": "допущение",
+   "source": ""
+  },
+  "inlet.count": {
+   "status": "допущение",
+   "source": ""
+  },
+  "inlet.dn": {
+   "status": "допущение",
+   "source": ""
+  },
+  "inlet.mat": {
+   "status": "допущение",
+   "source": ""
+  },
+  "inlet.local": {
+   "status": "допущение",
+   "source": ""
+  },
+  "inlet.h_node": {
+   "status": "допущение",
+   "source": ""
+  },
+  "gvs.scheme": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "gvs.place": {
+   "status": "допущение",
+   "source": ""
+  },
+  "gvs.dh_hx": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "gvs.t_hot": {
+   "status": "допущение",
+   "source": ""
+  },
+  "gvs.t_cold": {
+   "status": "допущение",
+   "source": ""
+  },
+  "gvs.h_hx_circ": {
+   "status": "допущение",
+   "source": ""
+  },
+  "fire.q_jet": {
+   "status": "допущение",
+   "source": ""
+  },
+  "fire.dn": {
+   "status": "допущение",
+   "source": ""
+  },
+  "fire.nozzle": {
+   "status": "допущение",
+   "source": ""
+  },
+  "fire.hose": {
+   "status": "допущение",
+   "source": ""
+  },
+  "fire.jet_h": {
+   "status": "допущение",
+   "source": ""
+  },
+  "fire.z_low": {
+   "status": "допущение",
+   "source": ""
+  },
+  "fire.system": {
+   "status": "допущение",
+   "source": ""
+  },
+  "fire.reserve": {
+   "status": "допущение",
+   "source": ""
+  },
+  "aupt.time": {
+   "status": "допущение",
+   "source": ""
+  },
+  "ps.n_work": {
+   "status": "допущение",
+   "source": ""
+  },
+  "ps.n_res": {
+   "status": "допущение",
+   "source": ""
+  },
+  "ps.n_res_fire": {
+   "status": "допущение",
+   "source": ""
+  },
+  "ps.control": {
+   "status": "допущение",
+   "source": ""
+  },
+  "ps.h_int": {
+   "status": "допущение",
+   "source": ""
+  },
+  "ps.axis": {
+   "status": "допущение",
+   "source": ""
+  },
+  "ps.p_low": {
+   "status": "допущение",
+   "source": ""
+  },
+  "ps.tank_level": {
+   "status": "допущение",
+   "source": ""
+  },
+  "bld.z_pump": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "bld.z_meter": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "tu.z_ref": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "inlet.length": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "inlet.z": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "obj.author": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "obj.contact": {
+   "status": "",
+   "source": "условное значение для примера"
+  },
+  "obj.code": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "obj.name": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "obj.address": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "obj.gip": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "obj.purpose": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "tu.number": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "tu.date": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "tu.h_gar": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "tu.h_gar_fire": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "bld.floors": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "bld.volume": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "tu.q_day": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "fire.on": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  },
+  "room.pit": {
+   "status": "допущение",
+   "source": "условное значение для примера"
+  }
+ },
+ "overrides": {},
+ "selection": {},
+ "elements": {},
+ "added": [],
+ "comments": {},
+ "pipes": [],
+ "issues": [],
+ "tasks": {},
+ "norms": {}
+}

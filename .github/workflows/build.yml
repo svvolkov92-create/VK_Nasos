@@ -1,0 +1,93 @@
+name: build
+
+# Тесты и установщик ВК-Конструктора. Установщик собирается на Windows, ставится там же и проверяется самопроверкой.
+# С ветки main версия публикуется в Releases (одна публикация на версию из vkcore/__init__.py).
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+env:
+  PYTHONUTF8: "1"
+  QT_QPA_PLATFORM: offscreen
+
+jobs:
+  windows:
+    name: Тесты и установщик, Windows
+    runs-on: windows-latest
+    timeout-minutes: 40
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Версия
+        id: v
+        shell: bash
+        run: echo "version=$(python -c 'import vkcore; print(vkcore.VERSION)')" >> "$GITHUB_OUTPUT"
+      - name: Библиотеки
+        run: pip install ezdxf openpyxl python-docx pillow fonttools "PySide6-Essentials>=6.8,<6.9" pytest ruff pyinstaller
+      - run: ruff check .
+      - run: python -m pytest -q
+      - name: Программа (PyInstaller)
+        run: pyinstaller installer/vk.spec --noconfirm --distpath build/dist --workpath build/work --log-level WARN
+      - name: NSIS
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+      - name: Установщик (NSIS)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $v = "${{ steps.v.outputs.version }}"
+          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" /V2 /INPUTCHARSET UTF8 "/DVERSION=$v" "/DROOT=$PWD" "/DDIST=$PWD\build\dist\VK-Konstruktor" "/DOUT=$PWD\dist\VK-Konstruktor-$v-setup.exe" installer\setup.nsi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Установить и проверить
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: windows
+        run: |
+          $setup = Get-ChildItem dist\*-setup.exe
+          $p = Start-Process $setup.FullName "/S" -Wait -PassThru
+          if ($p.ExitCode) { throw "установка: код $($p.ExitCode)" }
+          $dir = "$env:LOCALAPPDATA\Programs\VK-Konstruktor"
+          $p = Start-Process "$dir\VK-Konstruktor.exe" "--selftest `"$PWD\selftest.txt`" `"$PWD\dist\window.png`"" -Wait -PassThru
+          Get-Content selftest.txt -Encoding utf8
+          if ($p.ExitCode) { throw "самопроверка: код $($p.ExitCode)" }
+          if (-not (Test-Path "$([Environment]::GetFolderPath('Desktop'))\ВК-Конструктор.lnk")) { throw "нет ярлыка на рабочем столе" }
+          $p = Start-Process "$dir\uninstall.exe" "/S _?=$dir" -Wait -PassThru
+          if (Test-Path "$dir\VK-Konstruktor.exe") { throw "удаление: файлы остались" }
+          "## ВК-Конструктор ${{ steps.v.outputs.version }}`n`nУстановщик собран, установлен и проверен на Windows." | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VK-Konstruktor-setup
+          path: dist/*
+
+  release:
+    name: Публикация в Releases
+    needs: windows
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      V: ${{ needs.windows.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: VK-Konstruktor-setup
+          path: setup
+      - name: Выпуск
+        run: |
+          if gh release view "v$V" >/dev/null 2>&1; then
+            gh release upload "v$V" setup/*.exe --clobber
+          else
+            gh release create "v$V" setup/*.exe --target "${{ github.sha }}" --title "ВК-Конструктор $V" --notes-file installer/RELEASE_NOTES.md
+          fi

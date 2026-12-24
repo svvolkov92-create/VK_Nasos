@@ -1,0 +1,93 @@
+[
+ {
+  "action": "zone_pumps",
+  "title": "Гарантированный напор ниже требуемого",
+  "result": "Группа насосов на зону",
+  "when": "supply == 'pumps' or (supply == 'auto' and h_req > h_gar)",
+  "enabled": true
+ },
+ {
+  "action": "bypass",
+  "title": "Один ввод или требование РСО",
+  "result": "Обводная линия у счётчика",
+  "when": "n_inlets == 1 and bypass_one_inlet == 1",
+  "enabled": true
+ },
+ {
+  "action": "bypass",
+  "title": "Потери в счётчике при пожаре выше предела",
+  "result": "Обводная линия у счётчика",
+  "when": "q_fire > 0 and meter_fire_loss > meter_fire_limit",
+  "enabled": true
+ },
+ {
+  "action": "bypass_electro",
+  "title": "Потери в счётчике при пожаре выше предела",
+  "result": "Электрозатвор на обводной линии, открытие от сигнала пожара",
+  "when": "q_fire > 0 and meter_fire_loss > meter_fire_limit",
+  "enabled": true
+ },
+ {
+  "action": "jumper",
+  "title": "Два ввода",
+  "result": "Счётчик и обратный клапан на каждом вводе, перемычка с задвижкой",
+  "when": "n_inlets == 2",
+  "enabled": true
+ },
+ {
+  "action": "prv_main",
+  "title": "Входное давление выше допустимого",
+  "result": "Регулятор давления до насосов",
+  "when": "h_in_max > h_max_device",
+  "enabled": true
+ },
+ {
+  "action": "zone_prv",
+  "title": "Давление у нижнего прибора выше предела, регулятор на зоне выдерживает верхний прибор",
+  "result": "Регулятор давления на зоне",
+  "when": "h_low > h_max_device and h_low_need <= h_max_device",
+  "enabled": true
+ },
+ {
+  "action": "reservoir",
+  "title": "РСО запрещает прямой отбор или мал напор на входе",
+  "result": "Резервуар с разрывом струи",
+  "when": "pumps and (direct_ban or h_in_min < h_reservoir)",
+  "enabled": true
+ },
+ {
+  "action": "gvs_branch",
+  "title": "ГВС по закрытой схеме",
+  "result": "Отвод на теплообменник после насосов зоны, счётчик на подпитке",
+  "when": "gvs == 'closed'",
+  "enabled": true
+ },
+ {
+  "action": "gvs_open",
+  "title": "ГВС по открытой схеме",
+  "result": "Отдельные вводы Т3 и Т4 со счётчиками",
+  "when": "gvs == 'open'",
+  "enabled": true
+ },
+ {
+  "action": "wt",
+  "title": "Задана водоподготовка",
+  "result": "Блок после счётчика, обводная линия, сброс промывных вод",
+  "when": "wt",
+  "enabled": true
+ },
+ {
+  "action": "aupt",
+  "title": "Задано АУПТ",
+  "result": "Отдельное ответвление, место подтверждает инженер",
+  "when": "aupt",
+  "enabled": true
+ },
+ {
+  "action": "drain",
+  "title": "Есть приямок",
+  "result": "Дренажный насос и опорожнение",
+  "when": "pit",
+  "enabled": true
+ }
+]

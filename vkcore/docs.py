@@ -1,0 +1,431 @@
+"""Выходные документы (ТЗ, разделы 7 и 8): отчёт, опросные листы, задания, текст ПЗ, спецификация, выпуск комплекта."""
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from . import dxf, sheet
+from .charts import pump_chart
+from .docx_kit import MISSING, ORANGE, YELLOW, Kit, fields, render
+from .engine import Calc
+from .norms import Norms
+from .project import ASSUMED, Project, today
+from .result import ERROR, PumpGroup, Result
+from .schema import CONS_NORM, GROUPS, get, visible
+from .units import LS, M3H, M_PER_MPA, elev, fmt
+
+Row = tuple[str, str, Any]              # ключ, показатель, значение (None — заполнить)
+SECTIONS = {"ЭОМ": "Электроснабжение", "АК": "Автоматизация, связь, пожарная сигнализация (АК, СС, АПС)", "АР": "Архитектурные решения", "КР": "Конструктивные решения", "ОВ": "Отопление и вентиляция",
+            "ТМ": "Тепломеханические решения (ИТП)", "ПБ": "Пожарная безопасность", "НВ": "Наружные сети водоснабжения и канализации (НВ, НК)", "РСО": "Ресурсоснабжающая организация"}
+
+
+class IssueError(RuntimeError):
+    pass
+
+
+def safe(name: str) -> str:
+    return re.sub(r"[^\w .\-]", "_", name).strip() or "проект"
+
+
+# ------------------------------------------------------------------------- отчёт
+def report(p: Project, r: Result, norms: Norms, tpl: Path, out: Path) -> None:
+    c = Calc.show
+
+    def build(k: Kit) -> None:
+        holder = type("H", (), {"d": p.data, "disp": staticmethod(Calc.disp)})()
+        k.h("1. Исходные данные")
+        k.p("Статус: «задано» — подтверждено инженером, «допущение» — принято программой или условно (строки выделены).", small=True)
+        for g in GROUPS:
+            rows, colors = [], {}
+            for f in g.fields:
+                if not visible(f, p.data):
+                    continue
+                m = p.meta.get(f.key, {})
+                if get(p.data, f.key) in (None, "") and not f.required:
+                    continue
+                if m.get("status") == ASSUMED:
+                    colors[(len(rows), -1)] = YELLOW
+                rows.append([f.title, c(holder, f.key), m.get("status", ""), m.get("source", "")])
+            if rows:
+                k.h(g.title, 2)
+                k.table(["Показатель", "Значение", "Статус", "Источник"], rows, [75, 50, 22, 33], colors)
+        k.h("Зоны", 2)
+        k.table(["Зона", "Этажи", "Диктующий прибор", "Нижний прибор", "Hсв, м", "Потери В1, м", "Потери Т3, м", "Запас, м"],
+                [[z["n"], z["floors"], elev(z["z"]), elev(z["z_low"]), fmt(z["h_free"], 1), fmt(z["h_c"]) if not z["segments"] else "по участкам", fmt(z["h_h"]), fmt(z["reserve"], 1)] for z in p.data["zones"]], [14, 20, 28, 26, 20, 26, 26, 20])
+        if p.data["cons"]["mode"] == "list":
+            nn = {a["name"]: a for a in norms.data["consumers"]["value"]}
+            k.h("Потребители", 2)
+            k.table(["Потребитель", "Зона", "U", "N", *[t for _, t in CONS_NORM[:6]]],
+                    [[a["type"], a["zone"], fmt(a["u"], 0), a["n"], *[fmt({**nn.get(a["type"], {}), **(a.get("norm") or {})}.get(q), 2, True) for q, _ in CONS_NORM[:6]]] for a in p.data["consumers"]], [48, 12, 14, 14, 16, 16, 16, 16, 14, 14], size=8)
+        k.h("2. Расчёт")
+        sec, n = "", 0
+        for s in r.steps:
+            if s.section != sec:
+                sec, n = s.section, n + 1
+                k.h(f"2.{n}. {sec}", 2)
+            k.p(s.title, bold=True)
+            k.p(f"{s.formula}\n{s.subst}\nРезультат: {s.result}" + (f"    [{s.ref}]" if s.ref else ""))
+            if s.note:
+                k.p(s.note, small=True)
+        man = [v for v in r.vals if v.manual]
+        if man:
+            k.h("Значения, введённые вручную", 2)
+            k.table(["Величина", "Принято", "По расчёту"], [[f"{v.section}: {v.title}", Calc.disp(v.fam, v.value, v.nd), Calc.disp(v.fam, v.computed, v.nd)] for v in man], [90, 45, 45], {(i, -1): ORANGE for i in range(len(man))})
+        k.h("3. Оборудование и графики насосов")
+        k.table(["Позиция", "Принято", "Кто выбрал", "Запись базы"], [[q.title, f"{q.chosen.rec['maker']} {q.chosen.rec['model']}" if q.chosen else "не подобрано", "инженер" if q.by_user else "программа",
+                "проверена" if q.chosen and q.chosen.rec.get("verified") else "не проверена"] for q in r.positions.values()], [70, 50, 30, 30])
+        for g in r.groups:
+            q = r.positions[g.key]
+            if q.chosen:
+                k.picture(pump_chart(g, q.chosen.rec), 165)
+        if r.x.get("pk_rows"):
+            k.h("4. Напор у пожарных кранов по этажам")
+            k.p("Гасимый напор — избыток над требуемым у ПК. Диаметр отверстия диафрагмы определяется по методике заказчика: она программе не передана.")
+            pk = r.x["pk_rows"]
+            k.table(["ПК", "Отметка", "Напор, м", "Давление, МПа", "Гасимый напор, м", "Диафрагма"], [[a["floor"], elev(a["z"]), fmt(a["h"], 1), fmt(a["h"] / M_PER_MPA), fmt(a["excess"], 1), "нужна" if a["over"] else "—"] for a in pk], [15, 30, 30, 35, 38, 30], {(i, 5): YELLOW for i, a in enumerate(pk) if a["over"]})
+        k.h("5. Правила состава схемы")
+        k.table(["Условие", "Решение", "Где"], [[a["title"], a["result"], a["where"]] for a in r.rules] or [["—", "—", "—"]], [70, 75, 35])
+        k.h("6. Журнал проверок")
+        k.table(["Уровень", "Проверка", "Факт", "Допустимо", "Норма", "Комментарий инженера"], [[a.level, a.title, a.actual, a.limit, a.ref, p.comments.get(a.code, "")] for a in r.journal if not a.code.startswith("as:")], [22, 50, 30, 28, 25, 25], size=8)
+        k.h("7. Допущения")
+        for a in r.journal:
+            if a.code.startswith("as:"):
+                k.li(f"{a.title.removeprefix('Допущение: ')}: {a.actual}" + (f" ({p.meta[a.code[3:]].get('source')})" if p.meta.get(a.code[3:], {}).get("source") else ""))
+        k.h("8. Использованные нормы")
+        k.table(["Величина", "Значение", "Документ", "Редакция", "Сверено"], [[a["title"], fmt(a["value"], 3, True) + " " + a["unit"].replace("—", "") if a["kind"] == "number" else "таблица", norms.ref(key), a["edition"], "да" if a["verified"] else "нет"]
+                for key, a in ((q, norms.data[q]) for q in sorted(norms.used))], [60, 25, 50, 30, 15], size=8)
+    render(tpl / "report.docx", out, {**fields(p), "title": "Расчёт водомерного узла и насосных установок"}, build)
+
+
+# ------------------------------------------------------------------------- опросные листы
+def pump_rows(p: Project, r: Result, g: PumpGroup, fire: bool) -> list[Row]:
+    x, d = r.x, p.data
+    hmin = x["h_in_min"] if not fire else d["tu"]["h_gar_fire"] - (x["z_axis"] - d["tu"]["z_ref"]) - x["dh_in_f"] - x["dh_m_f"] - x["dh_node"]
+    if x["reservoir"]:
+        hmin = d["ps"]["tank_level"] or 0
+    hmax = x["h_in_max"] if not x["reservoir"] else d["ps"]["tank_level"] or 0
+    q = r.positions[g.key].chosen
+    ro = d["room"]
+    rows: list[Row] = [
+        ("q", "Подача установки, м³/ч (л/с)", f"{fmt(g.q / M3H, 1)} ({fmt(g.q / LS)})"), ("h", "Напор установки, м", fmt(g.h, 1)), ("hmin", "Напор на входе минимальный, м", fmt(hmin, 1)), ("hmax", "Напор на входе максимальный, м", fmt(hmax, 1)),
+        ("n", "Насосов рабочих / резервных", f"{g.n_work} / {g.n_res}"), ("npsh", "Располагаемый NPSH, м", fmt(g.npsh_a, 1)), ("ctl", "Регулирование", "частотное, поддержание давления" if g.vfd else ("пуск по сигналу «Пожар»" if fire else "каскадное по давлению")),
+        ("t", "Среда и температура", f"вода питьевая, {fmt(g.t, 0)} °C"), ("sig", "Сигналы в диспетчерскую", "работа, авария, сухой ход, давление на выходе"), ("dn", "DN коллекторов, всас / напор", f"{g.suction.dn:g} / {g.pressure.dn:g}" if g.suction and g.pressure else None),
+        ("door", "Габарит проёма для заноса, м", f"{fmt(ro['door_w'])} × {fmt(ro['door_h'])}" if ro["door_w"] and ro["door_h"] else None), ("ref", "Предварительно подобрано", f"{q.rec['maker']} {q.rec['model']}, {fmt(q.rec.get('n'), 2, True)} кВт" if q else None)]
+    if fire:
+        rows += [("alg", "Алгоритм пуска", "от кнопок у ПК и от сигнала АПС; при невыходе на режим — автоматическое включение резервного"), ("test", "Линия испытания", "предусмотрена, сброс в приямок"),
+                 ("ez", "Электрозатворы", "на обводной линии счётчика, открыть одновременно с пуском" if x["bypass_electro"] else "нет"), ("pow", "Электроснабжение", "I категория надёжности")]
+    else:
+        rows += [("noise", "Ограничения по шуму", d["ps"]["noise"] or None)]
+    return rows
+
+
+def questionnaires(p: Project, r: Result) -> list[tuple[str, list[Row]]]:
+    x, d = r.x, p.data
+    out: list[tuple[str, list[Row]]] = []
+    for g in r.groups:
+        if g.key == "circ":
+            out.append((g.title, [("q", "Расход, м³/ч", fmt(g.q / M3H)), ("h", "Напор, м", fmt(g.h, 1)), ("t", "Температура, °C", fmt(g.t, 0)), ("mat", "Материал корпуса", "нержавеющая сталь или бронза"), ("n", "Насосов рабочих / резервных", "1 / 1")]))
+        else:
+            out.append((g.title, pump_rows(p, r, g, g.key == "fire")))
+    m, w, tu = x["meter"], d["wt"], d["tu"]
+    out.append(("Счётчик воды на вводе", [("qmin", "Расход минимальный часовой, м³/ч", fmt(x["q_min"] / M3H, 3)), ("q", "Расход расчётный, л/с (м³/ч)", f"{fmt(x['q_in'] / LS)} ({fmt(x['q_in'] / M3H, 1)})"), ("qf", "Расход при пожаре, л/с", fmt((x["q_in"] + x["q_fire"]) / LS) if x["q_fire"] else "пожарного расхода нет"),
+        ("dn", "DN и предварительная марка", f"{m['dn']:g}, {m['maker']} {m['model']}"), ("dh", "Потери при расчётном расходе, м", fmt(x["dh_m"])), ("n", "Количество", d["inlet"]["count"]), ("out", "Выходной сигнал", f"импульсный, {fmt(m['pulse'], 0)} л/имп" if m.get("pulse") else None),
+        ("rso", "Требования РСО", tu["rso_meter"] or None), ("data", "Передача данных", tu["rso_data"] or None)]))
+    if d["wt"]["on"]:
+        out.append(("Водоподготовка", [("q", "Производительность, м³/ч", fmt(w["q"] / M3H, 1)), ("p", "Давление на входе, МПа", fmt((x["h_in_min"] + x["dh_wt"]) / M_PER_MPA)), ("dh", "Допустимые потери, м", fmt(w["dh"], 1)), ("an", "Анализ воды", None), ("wash", "Расход промывки, м³/ч", fmt(w["q_wash"] / M3H, 1) if w["q_wash"] else None),
+            ("freq", "Частота промывки", w["wash"] or None), ("place", "Место установки", "после счётчика, в водомерном узле")]))
+    for z in r.zones:
+        if z.group:
+            g = z.group
+            out.append((f"Мембранный бак {g.sysm}", [("v", "Объём, л", fmt(g.tank_v * 1000, 0) if g.tank_v else None), ("p", "Рабочее давление, МПа", fmt(z.h_out / M_PER_MPA)), ("p0", "Давление газа, МПа", fmt(max(z.h_out - (0 if g.vfd else 2), 0) * .9 / M_PER_MPA) if g.tank_v else None), ("t", "Температура, °C", fmt(g.t, 0)), ("med", "Среда", "питьевая вода, мембрана с гигиеническим сертификатом")]))
+    if x["bypass_electro"]:
+        ip = x["inlet_pipe"]
+        out.append(("Затвор с электроприводом на обводной линии", [("dn", "DN / PN", f"{ip.dn:g} / {d['pref']['pn']}"), ("u", "Напряжение", None), ("t", "Время открытия, с", None), ("fail", "Положение при отключении питания", None), ("sig", "Управление", "от сигнала «Пожар», сигналы «открыт» и «закрыт»")]))
+    if d["room"]["pit"]:
+        out.append(("Дренажный насос", [("q", "Подача, м³/ч", None), ("h", "Напор, м", None), ("pit", "Размеры приямка, мм", d["room"]["pit_size"] or None), ("ctl", "Управление", "автоматическое, от поплавкового выключателя; сигнал о затоплении")]))
+    return out
+
+
+def write_questionnaires(p: Project, r: Result, tpl: Path, folder: Path) -> tuple[list[Path], list[str]]:
+    files, missing = [], []
+    for i, (title, rows) in enumerate(questionnaires(p, r), 1):
+        f = folder / f"{i:02d} {safe(title)}.docx"
+
+        def build(k: Kit, rows: list[Row] = rows) -> None:
+            k.table(["Показатель", "Значение"], [[a, MISSING if v is None else v] for _, a, v in rows], [90, 90], size=10)
+            k.p("Выделенные поля заполняет исполнитель или поставщик.", small=True)
+        render(tpl / "questionnaire.docx", f, {**fields(p), "title": "Опросный лист. " + title}, build)
+        missing += [f"Опросный лист «{title}»: {a}" for _, a, v in rows if v is None]
+        files.append(f)
+    return files, missing
+
+
+# ------------------------------------------------------------------------- задания смежникам
+def tasks(p: Project, r: Result) -> dict[str, list[Row]]:
+    x, d, fl = r.x, p.data, r.flows
+    ro, w = d["room"], d["wt"]
+    t: dict[str, list[Row]] = {}
+    eo: list[Row] = []
+    for g in r.groups:
+        q = r.positions[g.key].chosen
+        rec = q.rec if q else {}
+        eo += [(g.key + ".n", f"{g.title}: рабочих / резервных, шт.", f"{g.n_work} / {g.n_res}"), (g.key + ".p", f"{g.title}: мощность одного двигателя, кВт", fmt(g.p_motor, 2, True) if g.p_motor else None), (g.key + ".u", f"{g.title}: напряжение, В", fmt(rec.get("u"), 0) if rec.get("u") else None),
+               (g.key + ".i", f"{g.title}: ток, А", fmt(rec["i"], 1) if rec.get("i") else None), (g.key + ".c", f"{g.title}: категория надёжности", "I" if g.key == "fire" else None)]
+    if x["bypass_electro"]:
+        eo += [("ez.n", "Электрозатвор на обводной линии, шт.", str(d["inlet"]["count"])), ("ez.p", "Электрозатвор: мощность, кВт", None), ("ez.c", "Электрозатвор: категория надёжности", "I")]
+    if ro["pit"]:
+        eo += [("dr.n", "Дренажный насос, шт.", "1"), ("dr.p", "Дренажный насос: мощность, кВт", None)]
+    if w["on"]:
+        eo.append(("wt.p", "Водоподготовка: мощность, кВт", fmt(w["power"] / 1000, 2) if w["power"] else None))
+    eo.append(("place", "Место шкафов управления", None))
+    t["ЭОМ"] = eo
+    ak: list[Row] = []
+    for z in r.zones:
+        if z.group:
+            s = z.group.sysm
+            ak += [(s + ".in", f"{s}: сигналы насосной установки", "работа, авария, сухой ход, давление на входе и выходе"), (s + ".set", f"{s}: поддерживаемое давление на выходе, МПа", fmt(z.h_out / M_PER_MPA))]
+    ak.append(("m", "Счётчик на вводе", f"импульсный выход, {fmt(x['meter']['pulse'], 0)} л/имп" if x["meter"].get("pulse") else None))
+    if d["gvs"]["scheme"] == "closed":
+        ak.append(("m2", "Счётчики на подпитке ГВС", "импульсный выход"))
+    if x.get("fire_group"):
+        ak += [("f1", "Пуск насосов В2", "от кнопок у ПК, от сигнала АПС и местный; через заданное время контроль давления на выходе, при отсутствии — включение резервного"), ("f2", "Сигналы В2", "питание, пуск, выход на режим, авария, отключение автоматики")]
+    if x["bypass_electro"]:
+        ak.append(("ez", "Электрозатвор на обводной линии", "открыть одновременно с пуском насосов В2; сигналы «открыт», «закрыт», «авария»"))
+    if ro["pit"]:
+        ak.append(("pit", "Приямок", "сигнал о затоплении"))
+    t["АК"] = ak
+
+    def dim(v: float | None) -> str | None:
+        return fmt(v) if v else None
+    t["АР"] = [("l", "Помещение: длина, м", dim(ro["l"])), ("w", "Помещение: ширина, м", dim(ro["w"])), ("h", "Помещение: высота, м", dim(ro["h"])), ("d1", "Проём для заноса, ширина, м", dim(ro["door_w"])), ("d2", "Проём для заноса, высота, м", dim(ro["door_h"])),
+               ("dr", "Дверь", "открывание наружу; для пожарных насосов — отдельный выход наружу или на лестничную клетку" if x.get("fire_group") else "открывание наружу"), ("fin", "Отделка", "влагостойкая, пол с уклоном к приямку" if ro["pit"] else "влагостойкая"),
+               ("snd", "Звукоизоляция", d["ps"]["noise"] or None), ("nb", "Соседство с жилыми помещениями", "есть — размещение не допускается (СП 30.13330.2020, п. 13.6)" if d["bld"]["near_living"] else "нет"), ("t", "Отметка пола насосной", elev(d["bld"]["z_pump"]))]
+    kr: list[Row] = []
+    for g in r.groups:
+        q = r.positions[g.key].chosen
+        mass = q.rec.get("mass") if q else None
+        kr += [(g.key + ".m", f"{g.title}: масса насосов без рам и воды, кг", f"{g.n_work + g.n_res} × {fmt(mass, 1, True)}" if mass else None), (g.key + ".mw", f"{g.title}: масса в рабочем состоянии, кг", None), (g.key + ".f", f"{g.title}: размеры фундамента, мм", None)]
+    if r.groups:
+        kr.append(("vib", "Основания", "виброизолирующие, с гибкими вставками на трубах"))
+    kr += [("op", "Отверстия с отметками", None), ("pit", "Приямок, мм", (ro["pit_size"] or None) if ro["pit"] else "не требуется"), ("in", "Ввод: отметка оси", elev(d["inlet"]["z"]))]
+    t["КР"] = kr
+    heat = sum(g.p_shaft / 1000 * g.n_work * 0.15 for g in r.groups if g.key != "fire")
+    t["ОВ"] = [("t", "Температура в помещении, не ниже, °C", "+5"), ("q", "Тепловыделения двигателей, кВт (оценка: 15 % мощности на валу)", fmt(heat) if r.groups else "нет"), ("v", "Вентиляция", "приточно-вытяжная, кратность по заданию ОВ")]
+    if d["gvs"]["scheme"] != "none":
+        g_out = x.get("gvs_out", {})
+        tm: list[Row] = [("qh", "Расход Т3, наибольший часовой, м³/ч", fmt(fl["hot"].q_hr / M3H)), ("qs", "Расход Т3, секундный, л/с", fmt(fl["hot"].q_s / LS, 3)), ("cir", "Расход Т4, л/с", fmt(x["circ"]["q"] / LS, 3) if x.get("circ") else None), ("qq", "Теплота на ГВС, кВт", fmt(x["q_heat"] / 1000, 1) if x.get("q_heat") else None),
+                         ("t1", "Температура горячей / холодной воды, °C", f"{fmt(d['gvs']['t_hot'], 0)} / {fmt(d['gvs']['t_cold'], 0)}")]
+        tm += [(f"p{i}", f"{a['code']}: давление холодной воды к теплообменнику, МПа (DN {a['dn']:g})", fmt(a["h"] / M_PER_MPA)) for i, a in g_out.items()]
+        if d["gvs"]["scheme"] == "closed":
+            tm.append(("dh", "Допустимые потери в теплообменнике, м", fmt(d["gvs"]["dh_hx"], 1)))
+        t["ТМ"] = tm
+    if d["fire"]["on"]:
+        fr = d["fire"]
+        t["ПБ"] = [("j", "Число струй и расход", f"{fr['jets']} × {fmt(fr['q_jet'] / LS, 1)} л/с"), ("pk", "Пожарный кран", f"DN {fr['dn']}, ствол {fr['nozzle']} мм, рукав {fr['hose']} м, струя {fmt(fr['jet_h'], 0)} м"), ("h", "Напор у диктующего ПК, м", fmt(x["h_pk"], 1)), ("ht", "Требуемый напор В2, м", fmt(x["h_fire"], 1)),
+                   ("s", "Схема питания", ("раздельная система В2" if fr["system"] == "sep" else "объединённая с В1") + (", пожарные насосы" if x.get("fire_group") else ", от сети без насосов")), ("d", "Этажей с диафрагмами у ПК", str(sum(a["over"] for a in x.get("pk_rows", [])))), ("tm", "Время работы ПК, ч", None)]
+        if d["aupt"]["on"]:
+            t["ПБ"] += [("a", "АУПТ: расход, л/с, и напор, м", f"{fmt(d['aupt']['q'] / LS, 1)}; {fmt(d['aupt']['h'], 1)}")]
+    ip = x["inlet_pipe"]
+    t["НВ"] = [("n", "Число вводов", str(d["inlet"]["count"])), ("dn", "Труба ввода", f"DN {ip.dn:g}, {ip.title}"), ("z", "Отметка оси ввода", elev(d["inlet"]["z"]) + (f" (абс. {fmt(d['bld']['zero'] + d['inlet']['z'])})" if d["bld"]["zero"] is not None else "")), ("qd", "Расход, м³/сут", fmt(fl["tot"].q_day * 86400)),
+               ("qh", "Расход, м³/ч", fmt(x["q_in_hr"] / M3H)), ("qs", "Расход, л/с", fmt(x["q_in"] / LS)), ("qf", "Расход при пожаре, л/с", fmt((x["q_in"] + x["q_fire"]) / LS) if x["q_fire"] else "нет"), ("dr", "Сброс дренажа", None if ro["pit"] else "нет")]
+    if w["on"]:
+        t["НВ"].append(("wash", "Сброс промывных вод, м³/ч", fmt(w["q_wash"] / M3H, 1) if w["q_wash"] else None))
+    m, pos = x["meter"], r.positions["meter"].chosen
+    assert pos is not None
+    t["РСО"] = [("m", "Счётчик", f"{m['maker']} {m['model']}, DN {m['dn']:g}, {d['inlet']['count']} шт."), ("q", "Расходы: м³/сут; м³/ч; л/с", f"{fmt(fl['tot'].q_day * 86400)}; {fmt(x['q_in_hr'] / M3H)}; {fmt(x['q_in'] / LS)}"), ("dh", "Потери в счётчике, м", fmt(x["dh_m"])),
+                ("by", "Обоснование обводной линии", (f"потери в счётчике при пожаре {fmt(pos.metrics['dh_fire'])} м больше {fmt(pos.metrics['lim_fire'], 1)} м; затвор с электроприводом" if x["bypass_electro"] else "один ввод в здание (СП 30.13330.2020, п. 12.10); задвижка опломбирована закрытой") if x["bypass"] else "обводной линии нет"),
+                ("sch", "Схема узла учёта", "лист 1 чертежа"), ("data", "Передача данных", d["tu"]["rso_data"] or None)]
+    return t
+
+
+def write_tasks(p: Project, r: Result, tpl: Path, folder: Path, only: set[str] | None = None) -> tuple[list[Path], list[str]]:
+    """Задания с номером редакции. Изменённые строки выделяются, к заданию прилагается «было — стало»."""
+    files, missing = [], []
+    for sec, rows in tasks(p, r).items():
+        if only and sec not in only:
+            continue
+        now = {k: [a, MISSING if v is None else str(v)] for k, a, v in rows}
+        old = p.tasks.get(sec)
+        diff: list[list[str]] = []
+        if old:
+            was = old["rows"]
+            diff = [[now.get(k, was.get(k))[0], was.get(k, ["", "—"])[1], now.get(k, ["", "исключено"])[1]] for k in dict.fromkeys([*now, *was]) if was.get(k, ["", None])[1] != now.get(k, ["", None])[1]]
+        rev = 0 if not old else old["rev"] + (1 if diff else 0)
+        changed = {d[0] for d in diff}
+        num = f"{p.data['obj']['code']}-{sec}"
+        f = folder / f"{safe('Задание ' + sec)} изм.{rev}.docx"
+
+        def build(k: Kit, now: dict = now, diff: list = diff, changed: set = changed, sec: str = sec, rev: int = rev, num: str = num) -> None:
+            k.p(f"Раздел: {SECTIONS[sec]}. Задание № {num}, изменение {rev}.", bold=True)
+            k.table(["Показатель", "Значение"], [[a, v] for a, v in now.values()], [95, 85], {(i, -1): ORANGE for i, (a, _) in enumerate(now.values()) if a in changed}, size=10)
+            if diff:
+                k.h("Изменения: было — стало", 2)
+                k.table(["Показатель", "Было", "Стало"], diff, [80, 50, 50])
+            k.p("Поля «заполнить» программа не додумывает: данных нет в базе и во вводе.", small=True)
+        render(tpl / "task.docx", f, {**fields(p), "title": f"Задание на раздел {sec}"}, build)
+        p.tasks[sec] = {"rev": rev, "rows": now, "date": today()}
+        missing += [f"Задание {sec}: {a}" for a, v in now.values() if v == MISSING]
+        files.append(f)
+    return files, missing
+
+
+# ------------------------------------------------------------------------- текст ПЗ
+def note(p: Project, r: Result, norms: Norms, tpl: Path, text: str, out: Path) -> None:
+    x, d, fl = r.x, p.data, r.flows
+    m = r.positions["meter"].chosen
+    assert m is not None
+    pumped = [z for z in r.zones if z.pumped]
+    fire = bool(d["fire"]["on"])
+    cond = {"assumed": bool(x.get("assumptions")), "list": d["cons"]["mode"] == "list", "ready": d["cons"]["mode"] == "ready", "one": int(d["inlet"]["count"]) == 1, "two": int(d["inlet"]["count"]) == 2, "fire": fire, "nofire": not fire,
+            "bypass_plain": x["bypass"] and not x["bypass_electro"], "electro": x["bypass_electro"], "prv": x["prv_main"], "wt": x["wt"], "pumps": bool(pumped), "nopumps": not pumped, "vfd": any(z.group and z.group.vfd for z in pumped), "reservoir": x["reservoir"],
+            "diaphragm": any(a["over"] for a in x.get("pk_rows", [])), "closed": d["gvs"]["scheme"] == "closed", "open": d["gvs"]["scheme"] == "open", "nogvs": d["gvs"]["scheme"] == "none", "circ": bool(x.get("circ"))}
+    v = {**fields(p), "purpose": d["obj"]["purpose"], "floors": d["bld"]["floors"], "tu_number": d["tu"]["number"], "tu_date": d["tu"]["date"], "h_gar": fmt(d["tu"]["h_gar"], 1), "h_gar_fire": fmt(d["tu"]["h_gar_fire"], 1), "z_ref": elev(d["tu"]["z_ref"]),
+         "inlet_dn": f"{x['inlet_pipe'].dn:g}", "inlet_pipe": x["inlet_pipe"].title, "meter": f"{x['meter']['maker']} {x['meter']['model']}", "meter_dn": f"{x['meter']['dn']:g}", "dh_m": fmt(x["dh_m"]), "dh_m_fire": fmt(m.metrics["dh_fire"]), "dh_m_lim": fmt(m.metrics["lim_fire"], 1),
+         "wt_q": fmt((d["wt"]["q"] or 0) / M3H, 1), "jets": d["fire"]["jets"], "q_jet": fmt((d["fire"]["q_jet"] or 0) / LS, 1), "h_pk": fmt(x.get("h_pk"), 1), "h_fire": fmt(x.get("h_fire"), 1), "gvs_place": d["gvs"]["place"] or "ИТП", "q_heat": fmt(x["q_heat"] / 1000, 1) if x.get("q_heat") else "—",
+         "q_circ": fmt(x["circ"]["q"] / LS, 3) if x.get("circ") else "—"}
+
+    def build(k: Kit) -> None:
+        for ln in text.splitlines():
+            ln = ln.strip()
+            c = re.match(r"\[(\w+)\]\s*(.*)", ln)
+            if c:
+                if c[1] not in cond:
+                    raise IssueError(f"note.txt: неизвестное условие [{c[1]}]")
+                if not cond[c[1]]:
+                    continue
+                ln = c[2]
+            if not ln:
+                continue
+            if ln.startswith("# "):
+                k.h(ln[2:])
+            elif ln == "{table:flows}":
+                k.table(["Вода", "м³/сут", "м³/ч", "л/с"], [[t, fmt(f.q_day * 86400), fmt(f.q_hr / M3H), fmt(f.q_s / LS, 3)] for t, f in (("Общий", fl["tot"]), ("В1", fl["cold"]), ("Т3", fl["hot"])) if f.q_s], [60, 40, 40, 40], size=10)
+            elif ln == "{table:heads}":
+                k.table(["Система", "Этажи", "Hтр, м", "Hгар, м", "Напор насосов, м"], [[z.group.sysm if z.group else f"Зона {z.n}", z.floors, fmt(z.h_req, 1), fmt(d["tu"]["h_gar"], 1), fmt(z.h_pump, 1) if z.pumped else "насосы не нужны"] for z in r.zones]
+                        + ([["В2", "", fmt(x["h_fire"], 1), fmt(d["tu"]["h_gar_fire"], 1), fmt(x["fire_group"].h, 1) if x.get("fire_group") else "насосы не нужны"]] if fire else []), [35, 30, 35, 35, 45], size=10)
+            elif ln == "{list:groups}":
+                for g in r.groups:
+                    q = r.positions[g.key].chosen
+                    k.li(f"{g.title}: {g.n_work} раб. + {g.n_res} рез., {(q.rec['maker'] + ' ' + q.rec['model']) if q else 'марка не подобрана'}; Q = {fmt(g.q / M3H, 1)} м³/ч, H = {fmt(g.h, 1)} м, N = {fmt(g.p_motor, 2, True)} кВт.")
+            elif ln == "{list:norms}":
+                docs = {}
+                for a in norms.used:
+                    n = norms.data[a]
+                    if n["doc"][:2] in ("СП", "СН", "ГО"):
+                        docs[n["doc"]] = max(docs.get(n["doc"], ""), n["edition"] if n["edition"].startswith("с изм") else "", key=len)
+                for doc in sorted([f"{a} {e}".strip() for a, e in docs.items()] + ["ГОСТ Р 21.101-2026", "ГОСТ 21.601-2011", "ГОСТ 21.110-2013"]):
+                    k.li(doc)
+            else:
+                try:
+                    k.p(ln.format(**v))
+                except (KeyError, ValueError, IndexError) as e:
+                    raise IssueError(f"note.txt: неизвестное поле {e} в строке «{ln[:60]}»") from e
+    render(tpl / "note.docx", out, {**fields(p), "title": "Пояснительная записка. Расчётная часть"}, build)
+
+
+# ------------------------------------------------------------------------- спецификация XLSX
+def spec_xlsx(p: Project, r: Result, out: Path) -> None:
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, Side
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Спецификация"
+    ws.append([f"{p.data['obj']['code']}.СО  Спецификация оборудования, изделий и материалов. {p.data['obj']['name']}"])
+    ws["A1"].font = Font(name="Arial", bold=True, size=11)
+    ws.append([c for c, _ in sheet.SPEC_COLS])
+    for row in sheet.spec_rows(r.scheme.spec, p.pipes):
+        conv: list[Any] = list(row)
+        for i in (0, 6, 7):
+            t = str(row[i]).replace(",", ".")
+            conv[i] = (float(t) if "." in t else int(t)) if re.fullmatch(r"\d+(\.\d+)?", t) else row[i] or None
+        ws.append(conv)
+    s = Side(style="thin")
+    for rr in ws.iter_rows(min_row=2, max_col=9):
+        sec = rr[0].value is None and rr[0].row > 2
+        for c in rr:
+            c.border = Border(s, s, s, s)
+            c.font = Font(name="Arial", size=9, bold=rr[0].row == 2 or sec)
+            c.alignment = Alignment(wrap_text=True, vertical="center", horizontal="left" if c.column in (2, 3) and not sec else "center")
+    for col, (_, w) in zip("ABCDEFGHI", sheet.SPEC_COLS, strict=True):
+        ws.column_dimensions[col].width = w / 2.1
+    ws.freeze_panes = "A3"
+    ws.page_setup.orientation, ws.page_setup.paperSize, ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = "landscape", 8, 1, 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.print_title_rows = "2:2"
+    wb.save(out)
+
+
+# ------------------------------------------------------------------------- выпуск
+KINDS = {"report": "Расчётный отчёт", "dxf": "Принципиальная схема и спецификация, DXF", "spec": "Спецификация, XLSX", "quest": "Опросные листы", "tasks": "Задания смежникам", "note": "Текст для ПЗ"}
+
+
+def blockers(p: Project, r: Result) -> list[str]:
+    """Почему нельзя выпускать: ошибки и предупреждения без комментария (ТЗ, раздел 9)."""
+    out = [f"Ошибка: {c.title}" for c in r.journal if c.level == ERROR]
+    if not r.ok and not out:
+        out.append("Расчёт не завершён")
+    return out + [f"Нет комментария к предупреждению: {c.title}" for c in r.open_warnings(p.comments)]
+
+
+def issue(p: Project, r: Result, norms: Norms, base: Path, folder: Path, kinds: set[str] | None = None, progress: Callable[[str], None] | None = None) -> dict:
+    """Выпускает документы в новую папку. Ранее выпущенные файлы не затираются."""
+    stop = blockers(p, r)
+    if stop:
+        raise IssueError("Выпуск запрещён:\n" + "\n".join(stop))
+    kinds = kinds or set(KINDS)
+    h = p.input_hash()
+    n = len(p.issues) + 1
+    code = safe(p.data["obj"]["code"])
+    while (dst := folder / f"{code} выпуск {n:02d}").exists():
+        n += 1
+    dst.mkdir(parents=True)
+    tpl = base / "templates"
+    files: list[Path] = []
+    missing: list[str] = []
+
+    def say(s: str) -> None:
+        if progress:
+            progress(s)
+    if "dxf" in kinds:
+        say(KINDS["dxf"])
+        f = dst / f"{code} Схема.dxf"
+        dxf.write(sheet.compose(p, r), f, p.data["obj"]["code"], dxf.layer_names(base))
+        files.append(f)
+    if "spec" in kinds:
+        say(KINDS["spec"])
+        f = dst / f"{code} Спецификация.xlsx"
+        spec_xlsx(p, r, f)
+        files.append(f)
+    if "note" in kinds:
+        say(KINDS["note"])
+        f = dst / f"{code} ПЗ.docx"
+        note(p, r, norms, tpl, (base / "note.txt").read_text(encoding="utf-8"), f)
+        files.append(f)
+    if "quest" in kinds:
+        say(KINDS["quest"])
+        (dst / "Опросные листы").mkdir()
+        a, b = write_questionnaires(p, r, tpl, dst / "Опросные листы")
+        files, missing = files + a, missing + b
+    if "tasks" in kinds:
+        say(KINDS["tasks"])
+        (dst / "Задания").mkdir()
+        a, b = write_tasks(p, r, tpl, dst / "Задания")
+        files, missing = files + a, missing + b
+    if "report" in kinds:
+        say(KINDS["report"])
+        f = dst / f"{code} Расчёт.docx"
+        report(p, r, norms, tpl, f)
+        files.insert(0, f)
+    if missing:
+        f = dst / "Не заполнено.txt"
+        f.write_text("Поля, для которых нет данных:\n" + "\n".join("- " + m for m in missing), encoding="utf-8")
+        files.append(f)
+    rec = {"n": n, "date": today(), "hash": h, "folder": str(dst), "kinds": sorted(kinds), "files": [str(f.relative_to(dst)) for f in files], "missing": missing}
+    p.issues.append(rec)
+    return rec
+
+
+def outdated(p: Project, rec: dict) -> bool:
+    return rec["hash"] != p.input_hash()

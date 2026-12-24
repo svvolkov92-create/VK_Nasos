@@ -1,0 +1,314 @@
+"""Поля формы: значение, единица, статус, источник. Строятся по описанию из vkcore.schema."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from PySide6.QtCore import QDate, QEvent, Qt, Signal
+from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget
+
+from vkcore.excelio import read
+from vkcore.project import ASSUMED, SET
+from vkcore.schema import F, Group, visible
+from vkcore.units import UNITS, fmt
+
+from .state import State
+
+
+def label(text: str, name: str = "", wrap: bool = False) -> QLabel:
+    q = QLabel(text)
+    if name:
+        q.setObjectName(name)
+    q.setWordWrap(wrap)
+    return q
+
+
+def button(text: str, fn: Callable[[], Any], name: str = "") -> QPushButton:
+    b = QPushButton(text)
+    if name:
+        b.setObjectName(name)
+    b.clicked.connect(lambda: fn())
+    return b
+
+
+def set_st(w: QWidget, st: str) -> None:
+    if w.property("st") != st:
+        w.setProperty("st", st)
+        w.style().unpolish(w)
+        w.style().polish(w)
+
+
+class Combo(QComboBox):
+    """Список, который не меняется от колёсика мыши при прокрутке формы."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(10)
+
+    def wheelEvent(self, e: Any) -> None:
+        e.ignore()
+
+
+class Edit(QWidget):
+    """Редактор одного значения. changed(значение в СИ) — только при верном вводе."""
+    changed = Signal(object)
+
+    def __init__(self, f: F, unit: str | None = None):
+        super().__init__()
+        self.f, self.value, self.quiet = f, None, False
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self.unit: QComboBox | None = None
+        self.w: Any
+        if f.kind == "bool":
+            self.w = QCheckBox()
+            self.w.toggled.connect(self._commit)
+        elif f.kind == "choice":
+            self.w = Combo()
+            for v, t in f.options:
+                self.w.addItem(t, v)
+            self.w.currentIndexChanged.connect(self._commit)
+        else:
+            self.w = QLineEdit()
+            self.w.textEdited.connect(self._commit)
+            self.w.editingFinished.connect(self._finish)
+            if f.kind == "date":
+                self.w.setPlaceholderText("дд.мм.гггг")
+        lay.addWidget(self.w, 1)
+        fam = UNITS[f.unit] if f.kind == "num" else {}
+        self.u = unit or next(iter(fam), "")
+        if len(fam) > 1:
+            self.unit = Combo()
+            self.unit.setMinimumContentsLength(4)
+            self.unit.addItems(list(fam))
+            self.unit.setCurrentText(self.u)
+            self.unit.currentTextChanged.connect(self._unit)
+            self.unit.setFixedWidth(78)
+            lay.addWidget(self.unit)
+        elif self.u:
+            q = label(self.u, "sub")
+            q.setFixedWidth(46)
+            lay.addWidget(q)
+
+    def _unit(self, u: str) -> None:
+        self.u = u
+        self.put(self.value)
+
+    def put(self, v: Any) -> None:
+        self.quiet, self.value = True, v
+        if self.f.kind == "bool":
+            self.w.setChecked(bool(v))
+        elif self.f.kind == "choice":
+            self.w.setCurrentIndex(self.w.findData(v))
+        elif v in (None, ""):
+            self.w.setText("")
+        elif self.f.kind == "num":
+            self.w.setText(fmt(v / UNITS[self.f.unit][self.u], max(self.f.nd, 3), strip=True))
+        else:
+            self.w.setText(str(v))
+        self.w.setToolTip("")
+        self.quiet = False
+
+    def _commit(self, *_: Any) -> None:
+        if self.quiet:
+            return
+        try:
+            if self.f.kind == "bool":
+                v = self.w.isChecked()
+            elif self.f.kind == "choice":
+                v = self.w.currentData()
+            elif self.f.kind == "date" and self.w.text().strip() and not QDate.fromString(self.w.text().strip(), "dd.MM.yyyy").isValid():
+                raise ValueError("дата: дд.мм.гггг")
+            else:
+                v = read(self.f, self.w.text(), self.u if self.f.kind == "num" else None)
+        except ValueError as e:
+            set_st(self.w, "bad")
+            self.w.setToolTip(str(e))
+            return
+        self.w.setToolTip("")
+        if self.w.property("st") == "bad":
+            set_st(self.w, "")
+        if v != self.value:
+            self.value = v
+            self.changed.emit(v)
+
+    def _finish(self) -> None:
+        if self.w.property("st") == "bad":
+            set_st(self.w, "")
+            self.put(self.value)              # неверный ввод не принят: вернуть прежнее значение
+
+
+class Form(QFrame):
+    """Карточка группы полей проекта."""
+
+    def __init__(self, st: State, group: Group, title: bool = True):
+        super().__init__()
+        self.setObjectName("card")
+        self.st, self.group = st, group
+        self.rows: dict[str, tuple[QLabel, Edit, QPushButton, F]] = {}
+        g = QGridLayout(self)
+        g.setContentsMargins(16, 12, 16, 14)
+        g.setHorizontalSpacing(12)
+        g.setVerticalSpacing(7)
+        g.setColumnStretch(1, 1)
+        n = 0
+        if title:
+            g.addWidget(label(group.title, "h2"), 0, 0, 1, 3)
+            n = 1
+        for f in group.fields:
+            t = label(f.title + (" *" if f.required else ""), wrap=True)
+            t.setMinimumWidth(170)
+            t.setMaximumWidth(300)
+            if f.help:
+                t.setToolTip(f.help)
+            e = Edit(f)
+            e.setMaximumWidth(460)
+            e.changed.connect(lambda v, k=f.key: self.set(k, v))
+            chip = QPushButton("")
+            chip.setObjectName("chip")
+            chip.setFixedWidth(92)
+            chip.clicked.connect(lambda _=False, k=f.key, c=chip: self.menu(k, c))
+            g.addWidget(t, n, 0)
+            g.addWidget(e, n, 1)
+            g.addWidget(chip, n, 2)
+            self.rows[f.key] = (t, e, chip, f)
+            n += 1
+        st.replaced.connect(self.reload)
+        self.reload()
+
+    def set(self, key: str, v: Any) -> None:
+        self.st.project.set(key, v)
+        self.st.touch()
+        self.marks()
+
+    def reload(self) -> None:
+        for key, (_, e, _, _) in self.rows.items():
+            g, k = key.split(".")
+            e.put(self.st.project.data[g][k])
+        self.marks()
+
+    def marks(self) -> None:
+        d = self.st.project.data
+        for key, (t, e, chip, f) in self.rows.items():
+            g, k = key.split(".")
+            show, v, s = visible(f, d), d[g][k], self.st.project.status(key)
+            for w in (t, e, chip):
+                w.setVisible(show)
+            empty = v in (None, "")
+            set_st(e.w, "miss" if empty and f.required else ASSUMED if s == ASSUMED and not empty and f.kind not in ("bool",) else "")
+            chip.setVisible(show and not empty and f.kind != "bool" and bool(s))
+            chip.setText(s)
+            set_st(chip, s)
+            src = self.st.project.meta.get(key, {}).get("source", "")
+            chip.setToolTip((f"Источник: {src}\n" if src else "Источник не указан\n") + "Щёлкните, чтобы подтвердить значение или указать источник")
+
+    def menu(self, key: str, chip: QPushButton) -> None:
+        p = self.st.project
+        m = QMenu(self)
+        m.addAction("Подтвердить: задано", lambda: self.status(key, SET))
+        m.addAction("Пометить допущением", lambda: self.status(key, ASSUMED))
+
+        def ask() -> None:
+            t, ok = QInputDialog.getText(self, "Источник", "Документ, пункт:", text=p.meta.get(key, {}).get("source", ""))
+            if ok:
+                p.meta.setdefault(key, {"status": SET})["source"] = t
+                self.status(key, SET)
+        m.addAction("Указать источник…", ask)
+        m.exec(chip.mapToGlobal(chip.rect().bottomLeft()))
+
+    def status(self, key: str, s: str) -> None:
+        self.st.project.meta.setdefault(key, {"source": ""})["status"] = s
+        self.st.touch()
+        self.marks()
+
+
+class Page(QWidget):
+    """Страница: заголовок, пояснение, прокручиваемое содержимое."""
+
+    def __init__(self, title: str, sub: str = "", scroll: bool = True):
+        super().__init__()
+        self.setObjectName("page")
+        out = QVBoxLayout(self)
+        out.setContentsMargins(18, 14, 18, 12)
+        out.setSpacing(8)
+        out.addWidget(label(title, "h1"))
+        if sub:
+            out.addWidget(label(sub, "sub", True))
+        if scroll:
+            area = QScrollArea()
+            area.setWidgetResizable(True)
+            body = QWidget()
+            body.setObjectName("body")
+            self.box = QVBoxLayout(body)
+            self.box.setContentsMargins(0, 2, 8, 2)
+            self.box.setSpacing(12)
+            area.setWidget(body)
+            out.addWidget(area, 1)
+        else:
+            self.box = QVBoxLayout()
+            self.box.setSpacing(8)
+            out.addLayout(self.box, 1)
+
+
+class Table(QTableWidget):
+    def __init__(self, head: list[str], widths: list[int], stretch: int = -1):
+        super().__init__(0, len(head))
+        self.setHorizontalHeaderLabels(head)
+        self.verticalHeader().hide()
+        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.setWordWrap(True)
+        h = self.horizontalHeader()
+        for i, w in enumerate(widths):
+            self.setColumnWidth(i, w)
+        if stretch >= 0:
+            h.setSectionResizeMode(stretch, QHeaderView.ResizeMode.Stretch)
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+
+    def fill(self, rows: list[list[Any]], colors: dict[int, str] | None = None, data: list[Any] | None = None, keep: bool = True) -> None:
+        from PySide6.QtGui import QColor
+        cur = self.currentRow() if keep else -1
+        pos = self.verticalScrollBar().value()
+        self.blockSignals(True)
+        self.setRowCount(len(rows))
+        for i, row in enumerate(rows):
+            for j, v in enumerate(row):
+                it = QTableWidgetItem("" if v is None else str(v))
+                if colors and i in colors:
+                    it.setForeground(QColor(colors[i]))
+                if data:
+                    it.setData(Qt.ItemDataRole.UserRole, data[i])
+                self.setItem(i, j, it)
+        self.resizeRowsToContents()
+        if 0 <= cur < len(rows):
+            self.selectRow(cur)
+        self.blockSignals(False)
+        self.verticalScrollBar().setValue(pos)
+
+    def resizeEvent(self, e: Any) -> None:
+        super().resizeEvent(e)
+        self.resizeRowsToContents()              # высота строк зависит от ширины столбцов, а она известна только здесь
+
+    def current(self) -> Any:
+        it = self.item(self.currentRow(), 0)
+        return it.data(Qt.ItemDataRole.UserRole) if it else None
+
+
+def tool(text: str, fn: Callable[[], Any] | None = None, menu: QMenu | None = None, tip: str = "") -> QToolButton:
+    b = QToolButton()
+    b.setText(text)
+    b.setToolTip(tip)
+    if menu:
+        b.setMenu(menu)
+        b.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+    if fn:
+        b.clicked.connect(lambda: fn())
+    return b
+
+
+__all__ = ["Edit", "Form", "Page", "Table", "Combo", "QEvent", "button", "label", "tool", "set_st"]
