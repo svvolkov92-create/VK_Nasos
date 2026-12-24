@@ -47,7 +47,7 @@ class CalcPage(Page):
         self.box.addWidget(sp, 1)
         self.keys: list[str] = []
         self.rows: dict[str, tuple[QLabel, QLineEdit]] = {}
-        st.changed.connect(self.refresh)
+        self.live(st, self.refresh)
 
     def refresh(self) -> None:
         r = self.st.result
@@ -132,7 +132,7 @@ class SchemePage(Page):
         row.addWidget(self.b_all)
         row.addStretch(1)
         self.box.addLayout(row)
-        st.changed.connect(self.refresh)
+        self.live(st, self.refresh)
 
     def refresh(self) -> None:
         p, s = self.st.project, self.st.result.scheme
@@ -203,7 +203,7 @@ class JournalPage(Page):
         r2.addWidget(button("Записать", self.comment, "pri"))
         r2.addWidget(button("Ко всем без комментария", self.comment_all))
         self.box.addLayout(r2)
-        st.changed.connect(self.refresh)
+        self.live(st, self.refresh)
 
     def refresh(self) -> None:
         if busy(self.t):
@@ -318,7 +318,7 @@ class DocsPage(Page):
         self.t.itemDoubleClicked.connect(lambda _: self.open())
         self.box.addWidget(self.t, 1)
         self.box.addWidget(button("Открыть папку выпуска", self.open), alignment=Qt.AlignmentFlag.AlignLeft)
-        st.changed.connect(self.refresh)
+        self.live(st, self.refresh)
 
     def folder(self) -> Path:
         p = self.st.project

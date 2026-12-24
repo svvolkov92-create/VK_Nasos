@@ -21,7 +21,7 @@ def test_two(env):
     hand = (52.1 + 0.9) + x["dh_in"] + x["dh_m"] + x["dh_prv"] + 5.0 + (1.0 + 2.0) + 6.5 + 20
     assert z.lead == "Т3" and z.h_req == pytest.approx(hand)
     assert z.h_pump == pytest.approx(hand - 40 + 2.8)
-    assert x["h_fire"] == pytest.approx(52.35 + 0.9 + x["dh_in_f"] + x["dh_m_f"] + x["dh_prv_f"] + 3.0 + 4.0 + 0.1 * 101.9716, rel=1e-6)
+    assert x["h_fire"] == pytest.approx(52.35 + 0.9 + x["dh_in_f"] + x["dh_m_f"] + x["dh_prv_f"] + 3.0 + 4.0 + 0.13 * 101.9716, rel=1e-6)
     assert [g.sysm for g in r.groups] == ["В1.1", "В1.2", "В2", "Т4"]
     for g in r.groups[:2]:
         assert g.point[1] == pytest.approx(g.h)              # ЧРП держит требуемую точку

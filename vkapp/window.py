@@ -199,6 +199,9 @@ class Window(QMainWindow):
         self.st.flush()
         self.key = key
         self.stack.setCurrentIndex(self.pages[key])
+        page = self.stack.currentWidget()
+        if isinstance(page, Page):
+            page.wake()
         self.show_mode()
         i = ORDER.index(key) if key in ORDER else -1
         self.footer.setVisible(key not in REF)

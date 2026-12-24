@@ -116,7 +116,7 @@ class SelectPage(Page):
         sp.addWidget(w)
         sp.setSizes([300, 380])
         sp.setChildrenCollapsible(False)
-        st.changed.connect(self.refresh)
+        self.live(st, self.refresh)
 
     def resizeEvent(self, e: Any) -> None:
         """Рядом со схемой места мало: второстепенные столбцы и график прячем."""

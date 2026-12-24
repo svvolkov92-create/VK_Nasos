@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from .norms import Norms, jets_by_norm
+from .norms import Norms, fire_height, jet_height, jets_by_norm
 from .schema import CONS, FIELDS, SEG, ZONE, Data, F, fire_by_zones, new_zone, visible
 from .units import LS, M3H, elev, fmt
 
@@ -30,10 +30,11 @@ class Gap:
 
 
 # что править, если проверка не прошла: код проверки (или его начало) → поле
-FIX = {"fire:qjet": "fire.q_jet", "fire:qmin": "fire.q_jet", "fire:jets": "fire.jets", "fire:table": "fire.nozzle", "fire:confirm": "fire.confirmed", "fire:absent": "fire.on", "fire:lines": "fire.lines", "fire:npk": "fire.n_pk",
+FIX = {"fire:qjet": "fire.q_jet", "fire:qmin": "fire.q_jet", "fire:jets": "fire.jets", "fire:table": "fire.nozzle", "fire:confirm": "fire.confirmed", "fire:jeth": "fire.jet_h", "fire:rest": "ps.reservoir", "ps:reservoir": "ps.reservoir", "inlet:flats": "inlet.count", "fire:absent": "fire.on", "fire:lines": "fire.lines", "fire:npk": "fire.n_pk",
        "fire:inlets": "inlet.count", "fire:heads": "fire.heads", "fire:wt": "wt.bypass", "fire:res": "ps.n_res_fire", "fire:jockey": "fire.jockey", "fire:reserve": "fire.reserve", "tu:day": "tu.q_day", "tu:hr": "tu.q_hr", "tu:hmax": "tu.h_max",
        "tu:hfire": "tu.h_gar_fire", "inlet:dn": "inlet.dn", "v:Ввод": "inlet.dn", "pn:inlet": "inlet.mat", "ps:living": "bld.near_living", "ps:vfd": "ps.control", "ps:bypass": "ps.bypass", "wt:wash": "wt.q_wash", "wt:q": "wt.q",
-       "circ:none": "gvs.q_ht", "circ:h": "gvs.h_circ", "aupt:h": "aupt.h", "prv:loss": "ps.h_int", "ps:prv_set": "ps.prv_floor_set", "fire:static": "fire.prv", "fire:diaphragm": "fire.cut", "fire:prv": "fire.prv", "net:rest": "tu.direct_ban", "pipe:none": "pref.mat"}
+       "circ:none": "gvs.q_ht", "circ:h": "gvs.h_circ", "aupt:h": "aupt.h", "prv:loss": "ps.h_int", "ps:prv_set": "ps.prv_floor_set", "fire:static": "fire.prv", "fire:diaphragm": "fire.cut", "fire:prv": "fire.prv", "net:rest": "ps.reservoir", "pipe:none": "pref.mat"}
+FIX_PS = {"low": "prv_floor", "res": "n_res", "tank": "tank_v", "stop": "p_low"}
 FIX_ZONE = {"hfree": "h_free", "reserve": "reserve", "zlow": "z_low", "zero": "supply"}
 
 
@@ -43,7 +44,7 @@ def fix_for(code: str) -> str:
         return code[3:]
     m = re.fullmatch(r"zone(\d+):(\w+)", code)
     if m:
-        return f"zone{m[1]}.{FIX_ZONE[m[2]]}" if m[2] in FIX_ZONE else "ps.prv_floor" if m[2] == "low" else "ps.n_res" if m[2] == "res" else "ps.tank_v" if m[2] == "tank" else ""
+        return f"zone{m[1]}.{FIX_ZONE[m[2]]}" if m[2] in FIX_ZONE else f"ps.{FIX_PS[m[2]]}" if m[2] in FIX_PS else ""
     return next((v for k, v in FIX.items() if code == k or code.startswith(k + ":")), "")
 
 
@@ -180,8 +181,16 @@ def complete(src: Data, norms: Norms) -> tuple[Data, list[Gap]]:
     # пожаротушение и водоподготовка
     if fire["on"]:
         if fire["jets"] is None:
-            n = jets_by_norm(norms.v("jets"), bld["fclass"], floors, bld["area"], bool(bld["corridor"])) or 1
+            n = jets_by_norm(norms.v("jets"), bld["fclass"], floors, bld["area"], bool(bld["corridor"]), bld["height"], bld["seats"]) or 1
             need("fire.jets", n, f"{n} — по табл. 7.1 СП 10.13130.2020")
+        if empty("fire.jet_h"):
+            h = fire_height(bld)
+            v = jet_height(norms.v("jet_h_min"), bld["fclass"], h)
+            need("fire.jet_h", v, f"{fmt(v, 0)} м — по п. 7.15 СП 10.13130.2020, высота здания {fmt(h, 1)} м")
+        if empty("fire.q_jet"):
+            row = next((a for a in norms.v("pk_table").get(f"{fire['dn']}/{fire['nozzle']}", []) if a[0] >= fire["jet_h"] - 1e-9), None)
+            v = row[1] if row else norms.v("jet_flow")
+            need("fire.q_jet", v * LS, f"{fmt(v, 1)} л/с — по табл. 7.3 СП 10.13130.2020")
         if empty("fire.z_pk"):
             v = (floors - 1) * fh + 1.35
             need("fire.z_pk", v, elev(v) + " — на верхнем этаже")

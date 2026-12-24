@@ -421,7 +421,7 @@ class Preview(QWidget):
         from vkcore import sheet
         now = self.pages[0].fmt if self.pages else self.fmt
         try:
-            pages = sheet.compose(self.st.project, self.st.result, now)
+            pages = sheet.compose(self.st.project, self.st.result, now, self.pages[1:] if self.pages else None)
         except ValueError:
             return
         if pages[0].fmt == now:

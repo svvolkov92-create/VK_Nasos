@@ -46,7 +46,7 @@ class DbPage(Page):
         self.box.addWidget(self.t, 1)
         self.note = label("", "sub")
         self.box.addWidget(self.note)
-        self.refresh()
+        self.stale, self.fresh = True, self.refresh          # сотни строк базы заполняются, когда страницу откроют
 
     def text(self, k: str, r: dict) -> str:
         if k == "pump":

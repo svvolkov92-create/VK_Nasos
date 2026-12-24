@@ -23,6 +23,8 @@ STEP = 27.0                        # шаг ветвей насосов
 MAIN = "В0"                        # водопровод до насосных установок и отводов зон
 PITCH = 62.0                       # между линиями двух вводов
 UP = 30.0                          # высота обводной линии
+LOW = -18.0                        # вторая всасывающая линия от резервуара
+DRAIN = 16.0                       # между двумя дренажными насосами
 H, HT = 2.5, 3.5                   # высота текста: основной, заголовки
 VALVE_BIG = 65                     # с этого DN — дисковый затвор, меньше — шаровой кран
 
@@ -301,29 +303,52 @@ class Builder:
             # запорную арматуру после регулятора (СП 30.13330.2020, п. 11.10) дают первые краны отводов: другой воды здесь нет
         if x["wt"]:
             self.module("wt", "Водоподготовка", self.wt, run, move=False)
-        if x["reservoir"]:
-            run.el(self.valve("res.v", node, MAIN, mp.dn))
-            run.el(El("res", "REZERVUAR", node, "Резервуар с разрывом струи, с поплавковым клапаном и переливом", MAIN, kind="tank", note="объём по расчёту раздела НВ"))
         rows = self.rows()
+        n_col, xr, low = len(self.collector_rows), None, None              # xr — отвод до резервуара, low — конец второй всасывающей линии
+        if x["reservoir"]:
+            if self.direct:                            # этим зонам хватает напора сети: их вода в резервуар не заходит
+                xr = run.tee()
+                self.dot(xr, 0)
+            run.el(self.valve("res.v", node, MAIN, mp.dn))
+            tank = run.el(El("res", "REZERVUAR", node, "Резервуар с разрывом струи, с поплавковым клапаном и переливом", MAIN, kind="tank", note="объём по расчёту раздела НВ"))
+            run.el(self.valve("res.v1", node, MAIN, mp.dn, "на всасывающей линии"))
+            if tank:                                   # вторая всасывающая линия: СП 30.13330.2020, п. 13.24
+                low = Run(self, tank.x + 22, LOW, MAIN, mp.dn, q, node, "res.2")
+                self.pipe([(low.x, -10), (low.x, LOW)], MAIN, mp.dn, q)
+                low.el(self.valve("res.v2", node, MAIN, mp.dn, "на всасывающей линии"))
         two = x.get("fire_lines") == 2 and x["fire_pumped"]
         xf = run.x + 3
         if two:                                        # второй трубопровод к пожарным насосам спускается левее коллектора
             run.go(3)
         xc = run.x + (4 if two else 5)
         run.go(xc - run.x)
-        n_col = len(self.collector_rows)
         y, ys, at = 0.0, [], []                        # ys — ряды на своих местах, at — с учётом сдвига мышью
+        net: list[float] = []                          # ряды, которые берут воду до резервуара
         for k, (height, top, draw, key, title) in enumerate(rows[:n_col]):
             if k:
                 y -= top
             dx, dy = self.shift("m:" + key)
             dx = max(dx, 0.0)                          # левее коллектора ряд не поставить
+            if xr is not None and key in self.direct:
+                net.append(y + dy)
+                self.pipe([(xr, y + dy), (xc + dx, y + dy)], MAIN, mp.dn, q)
+                self.module(key, title, draw, xc + dx, y + dy)
+                y -= height
+                continue
             ys.append(y)
             at.append(y + dy)
             if dx:
                 self.pipe([(xc, at[-1]), (xc + dx, at[-1])], MAIN, mp.dn, q)
             self.module(key, title, draw, xc + dx, at[-1])
             y -= height
+        if xr is not None and net:
+            self.pipe([(xr, 0), (xr, min(net))], MAIN, mp.dn, q)
+            for yy in net:
+                if yy > min(net):
+                    self.dot(xr, yy)
+        if low is not None and not two:                # обе всасывающие линии сходятся в коллекторе
+            low.to(xc)
+            at.append(LOW)
         lo, hi = min(0.0, *at), max(0.0, *at)
         if hi > lo:
             self.pipe([(xc, hi), (xc, lo)], MAIN, mp.dn, q)
@@ -331,12 +356,14 @@ class Builder:
                 if (yy < hi) + (yy > lo) + (yy == 0) + (yy in at) > 2:
                     self.dot(xc, yy)
         if self.second:
-            self.second_line(xf, xc, lo, n_in, x1)
+            self.second_line(xf, xc, lo, n_in, low or x1)
         # ряды без связи с коллектором: в свободный столбец под водомерным узлом, вровень с низом схемы; не помещаются — ниже всего
         left = -(n_in - 1) * pitch - 14
         free = rows[n_col:]
         fits = self.widths(free)
-        col = [t for t in free if fits[t[3]] < (xf if two else xc) - 2]
+        if low is not None:
+            left = min(left, LOW - 12)
+        col = [t for t in free if fits[t[3]] < (xr if xr is not None else xf if two else xc) - 2]
         base = y                                        # низ правого столбца
         for height, _, _, key, _ in reversed(col):
             at_y = base + height
@@ -363,13 +390,16 @@ class Builder:
         self.number()
         return self.s
 
-    def second_line(self, xf: float, xc: float, lo: float, n_in: int, x1: float) -> None:
-        """Второй трубопровод к пожарным насосам: от второго ввода, а если он один — от общей трубы."""
+    def second_line(self, xf: float, xc: float, lo: float, n_in: int, x1: float | Run) -> None:
+        """Второй трубопровод к пожарным насосам: от резервуара, от второго ввода, а если он один — от общей трубы."""
         x = self.r.x
         dn, q = max(t[2] for t in self.second), self.second[0][3]
         ys = [t[0] for t in self.second]
         y0 = 0.0
-        if n_in == 2 and not (x["reservoir"] or x["prv_main"]):
+        if isinstance(x1, Run):
+            x1.to(xf)
+            y0 = LOW
+        elif n_in == 2 and not (x["reservoir"] or x["prv_main"]):
             y0 = -PITCH
             self.pipe([(x1, y0), (xf, y0)], MAIN, dn, q)
             if not x["common_meter"]:
@@ -567,6 +597,7 @@ class Builder:
         """[(высота вниз от оси, запас вверх, рисование, имя, заголовок)]; сначала ряды от общего коллектора."""
         out: list[Row] = []
         d, x = self.d, self.r.x
+        self.direct = {f"zone{z.idx}" for z in self.r.zones if not z.pumped} | {f.key for f in x["fire_zones"] if not f.group} | {"aupt"}
         for zr in [z for z in self.r.zones if not z.pumped]:
             out.append((STEP + 11 if self.gvs_closed else 14, 26, lambda a, b, z=zr: self.zone_net(z, a, b), f"zone{zr.idx}", f"Зона {zr.n}, от сети"))
         for zr in [z for z in self.r.zones if z.pumped]:
@@ -581,6 +612,9 @@ class Builder:
                 out.append((12 + 13 * x["fire_heads"], 26, lambda a, b, f=f: self.fire_net(f, a, b), f.key, f"Отвод {f.code}"))
         if d["aupt"]["on"] and not (d["fire"]["on"] and d["fire"]["system"] == "aupt"):
             out.append((12, 26, self.aupt, "aupt", "Отвод АУПТ"))
+        self.direct &= {t[3] for t in out}
+        if x["reservoir"]:                                 # ряды до резервуара — вниз: их труба обходит насосные слева
+            out.sort(key=lambda t: t[3] in self.direct)
         self.collector_rows = list(out)
         if d["gvs"]["scheme"] == "open" and self.rules.on("gvs_open", x["names"], "ГВС"):
             out.append((14, 28, lambda a, b: self.open_gvs(a, b, "Т3"), "t3", "Узел учёта Т3"))
@@ -592,7 +626,7 @@ class Builder:
             if f"zone{zr.idx}.wm" in self.r.positions:
                 out.append((13, 26, lambda a, b, z=zr: self.zone_meter(z, a, b), f"wm{zr.idx}", f"Водомерный узел зоны {zr.n}"))
         if self.rules.on("drain", x["names"], "насосная"):
-            out.append((14, 24, self.drain, "drain", "Дренаж"))
+            out.append((14 + DRAIN, 24, self.drain, "drain", "Дренаж"))
         return out
 
     @property
@@ -1000,10 +1034,19 @@ class Builder:
         size = self.d["room"]["pit_size"]
         self.text("Приямок" + (f" {size}" if size else ""), xc + 6, y + 6, HT)
         run.el(El("drain.pit", "PRIYAMOK", node, "", "К", counted=False), pad=0)
-        run.go(3)
-        run.el(El("drain.p", "NASOS", node, "Насос дренажный погружной с поплавковым выключателем", "К", 50, None, kind="pump", note="подача и напор — по опросному листу", params={"position": "drain"}))
-        run.el(self.simple("drain.chk", "KLAPAN_OBR", node, "Клапан обратный", "К", 50, kind="check"))
-        run.el(self.valve("drain.v", node, "К", 50))
+        low = Run(self, run.x - 8, y - DRAIN, "К", 50, None, node, "drain2")
+        self.pipe([(low.x, y - 8), (low.x, low.y)], "К", 50)
+        low.to(run.x)
+        for r, k in ((run, ""), (low, "2")):               # рабочий и резервный: СП 30.13330.2020, п. 20.14 в редакции изм. № 4
+            r.go(3)
+            r.el(El(f"drain.p{k}", "NASOS", node, "Насос дренажный погружной с поплавковым выключателем", "К", 50, None, kind="pump", note="1 раб. + 1 рез., подача и напор — по опросному листу", params={"position": "drain"}))
+            r.el(self.simple(f"drain.chk{k}", "KLAPAN_OBR", node, "Клапан обратный", "К", 50, kind="check"))
+            r.el(self.valve(f"drain.v{k}", node, "К", 50))
+        xt = max(run.x, low.x) + 5                          # место для выноски крана
+        run.to(xt)
+        low.to(xt)
+        self.pipe([(xt, low.y), (xt, y)], "К", 50)
+        self.dot(xt, y)
         run.label("В систему канализации", "К DN50", 20, arrow=True, h=HT)
         return run.x
 
@@ -1050,8 +1093,10 @@ class Builder:
             a, b = (x0 + 8, y0 + 3), (x0 + 11, y0 - 5)
         else:
             a, b = ((x0 + min(x1, x0 + 6 if e.block != "NASOS" else x1)) / 2, e.y - 1), (0, 0)
-            if e.block in ("VODOPODG", "REZERVUAR"):
+            if e.block == "VODOPODG":
                 a = (x1 - 6, y0 + 2)
+            elif e.block == "REZERVUAR":                    # справа под ним вторая всасывающая линия
+                a = (x0 + 6, y0 + 2)
             b = (a[0] + 2, y0 - 6.2)
         key = "c:" + e.key
         dx, dy = self.shift(key)

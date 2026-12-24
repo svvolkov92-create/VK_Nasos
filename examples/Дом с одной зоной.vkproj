@@ -1,8 +1,8 @@
 {
  "format": "vk-constructor-project",
  "version": 1,
- "program": "0.1.1",
- "saved": "2026-12-24T14:29:04",
+ "program": "0.6.0",
+ "saved": "2026-12-24T23:26:11",
  "data": {
   "obj": {
    "code": "ПРИМЕР-1-ВК",
@@ -25,6 +25,8 @@
    "volume": 16000.0,
    "area": null,
    "height": null,
+   "flats": null,
+   "seats": null,
    "fclass": "Ф1.3",
    "corridor": true,
    "near_living": false
@@ -46,12 +48,18 @@
   },
   "inlet": {
    "count": 1,
+   "node": "common",
    "dn": 0,
    "mat": "Полиэтилен ПЭ100 SDR17",
    "length": 18.0,
    "z": -2.7,
    "local": 0.3,
-   "h_node": 1.0
+   "h_node": 1.0,
+   "prv": "auto",
+   "prv_set": null,
+   "l_before": 3.0,
+   "l_after": 1.0,
+   "insert": true
   },
   "cons": {
    "mode": "list",
@@ -69,6 +77,7 @@
    "scheme": "closed",
    "place": "ИТП",
    "dh_hx": 5.0,
+   "meter": "tm",
    "t_hot": 65.0,
    "t_cold": 5.0,
    "q_ht": null,
@@ -80,15 +89,22 @@
   "fire": {
    "on": false,
    "jets": null,
-   "q_jet": 0.0026,
+   "q_jet": null,
    "dn": 50,
    "nozzle": 16,
    "hose": 20,
-   "jet_h": 6.0,
+   "jet_h": null,
+   "system": "sep",
+   "zoning": "one",
    "z_pk": null,
    "z_low": 1.35,
    "h_net": null,
-   "system": "sep",
+   "n_pk": null,
+   "lines": "auto",
+   "heads": false,
+   "jockey": false,
+   "cut": "disk",
+   "prv": "auto",
    "reserve": 2.0,
    "confirmed": false
   },
@@ -96,6 +112,7 @@
    "on": false,
    "q": null,
    "h": null,
+   "uu": true,
    "time": 3600.0
   },
   "wt": {
@@ -112,6 +129,12 @@
    "n_res": 1,
    "n_res_fire": 1,
    "control": "cascade",
+   "unit": true,
+   "reservoir": "auto",
+   "bypass": false,
+   "prv_floor": "flat",
+   "prv_floor_set": null,
+   "prv_n": null,
    "h_int": 2.0,
    "axis": 0.3,
    "p_low": 10.0,
@@ -134,11 +157,18 @@
    "meter": "",
    "mat": "Сталь оцинкованная",
    "pn": 16,
-   "joint": null
+   "joint": null,
+   "legend": true,
+   "format": "auto"
   },
   "zones": [
    {
     "n": 1,
+    "use": "res",
+    "meter": false,
+    "z_pk": null,
+    "z_pk_low": null,
+    "h_pk_net": null,
     "floors": "1–9",
     "z": 25.1,
     "h_free": 20.0,
@@ -180,6 +210,10 @@
    "status": "допущение",
    "source": ""
   },
+  "inlet.node": {
+   "status": "допущение",
+   "source": ""
+  },
   "inlet.dn": {
    "status": "допущение",
    "source": ""
@@ -196,6 +230,18 @@
    "status": "допущение",
    "source": ""
   },
+  "inlet.prv": {
+   "status": "допущение",
+   "source": ""
+  },
+  "inlet.l_before": {
+   "status": "допущение",
+   "source": ""
+  },
+  "inlet.l_after": {
+   "status": "допущение",
+   "source": ""
+  },
   "gvs.scheme": {
    "status": "допущение",
    "source": ""
@@ -208,6 +254,10 @@
    "status": "допущение",
    "source": "условное значение для примера"
   },
+  "gvs.meter": {
+   "status": "допущение",
+   "source": ""
+  },
   "gvs.t_hot": {
    "status": "допущение",
    "source": ""
@@ -217,10 +267,6 @@
    "source": ""
   },
   "gvs.h_hx_circ": {
-   "status": "допущение",
-   "source": ""
-  },
-  "fire.q_jet": {
    "status": "допущение",
    "source": ""
   },
@@ -236,7 +282,11 @@
    "status": "допущение",
    "source": ""
   },
-  "fire.jet_h": {
+  "fire.system": {
+   "status": "допущение",
+   "source": ""
+  },
+  "fire.zoning": {
    "status": "допущение",
    "source": ""
   },
@@ -244,7 +294,15 @@
    "status": "допущение",
    "source": ""
   },
-  "fire.system": {
+  "fire.lines": {
+   "status": "допущение",
+   "source": ""
+  },
+  "fire.cut": {
+   "status": "допущение",
+   "source": ""
+  },
+  "fire.prv": {
    "status": "допущение",
    "source": ""
   },
@@ -271,6 +329,14 @@
   "ps.control": {
    "status": "допущение",
    "source": "условное значение для примера"
+  },
+  "ps.reservoir": {
+   "status": "допущение",
+   "source": ""
+  },
+  "ps.prv_floor": {
+   "status": "допущение",
+   "source": ""
   },
   "ps.h_int": {
    "status": "допущение",
@@ -369,6 +435,7 @@
  "selection": {},
  "elements": {},
  "added": [],
+ "shifts": {},
  "comments": {},
  "pipes": [],
  "issues": [],

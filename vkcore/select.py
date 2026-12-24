@@ -11,6 +11,11 @@ BIG = 2.0               # напор выше требуемого во стол
 ZONE = (0.5, 1.15)      # рекомендуемая зона: доля номинальной подачи (в каталоге CNP TD границ зоны нет — допущение)
 
 
+def off_zone(z: float | None) -> float:
+    """Насколько точка вышла из рекомендуемой зоны, с шагом 0,1: границы зоны — допущение, из-за пары процентов насос не меняем и не ругаем."""
+    return 0.0 if z is None else round(max(ZONE[0] - z, z - ZONE[1], 0.0), 1)
+
+
 def pump_curve(rec: dict) -> P.Curve | None:
     return [[q * M3H, h] for q, h in rec["qh"]] if rec.get("qh") else None
 
@@ -58,15 +63,13 @@ def pump_option(rec: dict, g: PumpGroup, h_in_max: float) -> Option:
             reasons.append(f"насос велик: напор {fmt(hn, 1)} м при требуемых {fmt(g.h, 1)} м")
     qnom = (rec.get("q") or 0) * M3H
     m["zone"] = q1 / qnom if qnom else None
-    z = m["zone"]
-    off = 0.0 if z is None else max(ZONE[0] - z, z - ZONE[1], 0.0)        # насколько точка вышла из рекомендуемой зоны
     eta = None
     if rec.get("qn"):
         pw = P.at([[q * M3H, w] for q, w in rec["qn"]], q1)
         eta = P.RHO * P.G * q1 * m["hp"] / (pw * 1000) if pw and m.get("hp") else None
     m["eta"] = eta
     # порядок: есть кривая → она табличная → в рекомендуемой зоне → наибольший КПД (если известен) → наименьшая мощность → запас
-    rank = (curve is None, bool(rec.get("approx")), round(off, 1), -round(eta or 0, 2), rec.get("n") or 1e9, m.get("margin", 9.0))
+    rank = (curve is None, bool(rec.get("approx")), off_zone(m["zone"]), -round(eta or 0, 2), rec.get("n") or 1e9, m.get("margin", 9.0))
     return Option(rec, not reasons, reasons, m, rank)
 
 
@@ -105,7 +108,7 @@ def verdict(o: Option, kind: str) -> str:
     elif r.get("approx"):
         out.append("кривая приближённая")
     z = m.get("zone")
-    if z and not ZONE[0] <= z <= ZONE[1]:
+    if z and off_zone(z):
         out.append(f"вне зоны: {fmt(z * 100, 0)} % номинала")
     if not r.get("pn"):
         out.append("PN уточнить")

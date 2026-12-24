@@ -30,7 +30,7 @@ class HomePage(Page):
         self.body.setSpacing(12)
         self.box.addLayout(self.body)
         self.box.addStretch(1)
-        st.changed.connect(self.refresh)
+        self.live(st, self.refresh)
 
     def card(self, title: str) -> QVBoxLayout:
         f = QFrame()

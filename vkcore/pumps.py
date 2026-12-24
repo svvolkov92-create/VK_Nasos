@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from .units import RHO, G
 
 Curve = list[list[float]]        # [[Q м³/с, H м], …] одного насоса
+STEPS = 40                       # делений отрезка пополам: точность 1e-12 от его длины
 
 
 def at(curve: Curve, q: float) -> float | None:
@@ -40,7 +41,7 @@ class System:
 
 def _bisect(fn: Callable[[float], float], a: float, b: float) -> float:
     fa = fn(a)
-    for _ in range(80):
+    for _ in range(STEPS):
         m = (a + b) / 2
         fm = fn(m)
         if (fm > 0) == (fa > 0):
@@ -73,7 +74,7 @@ def speed(curve: Curve, n: int, q: float, h: float) -> float | None:
     if top is None or top < -1e-9:
         return None
     lo, hi = 0.3, 1.0
-    for _ in range(80):
+    for _ in range(STEPS):
         m = (lo + hi) / 2
         v = ok(m)
         lo, hi = (lo, m) if v is not None and v > 0 else (m, hi)

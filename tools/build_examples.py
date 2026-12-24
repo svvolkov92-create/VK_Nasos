@@ -30,7 +30,7 @@ V = "Жилой дом с ваннами длиной от 1500 мм и душе
 common = {"bld.floor_h": 3.0, "bld.z_pump": -3.0, "bld.z_meter": -3.0, "tu.z_ref": -0.9, "inlet.length": 18.0, "inlet.z": -2.7, "obj.author": "Исполнитель", "obj.contact": "", "gvs.dh_hx": 5.0}
 make("Дом с двумя зонами.vkproj",
      {"obj.code": "ПРИМЕР-3-ВК", "obj.name": "Жилой дом, 18 этажей (условный пример)", "obj.address": "г. Хабаровск", "obj.gip": "ГИП", "tu.number": "3", "tu.date": "01.12.2026", "tu.h_gar": 40.0, "tu.h_gar_fire": 35.0, "fire.reserve": 0.0},
-     {**common, "bld.floors": 18, "bld.volume": 42000.0, "tu.q_day": 130 * M3D, "tu.h_max": 48.0, "fire.jets": 2, "fire.z_pk": 52.35, "fire.h_net": 4.0, "gvs.q_ht": 24000.0, "gvs.h_sup": 1.5, "gvs.h_circ": 3.0,
+     {**common, "bld.floors": 18, "bld.flats": 216, "bld.volume": 42000.0, "tu.q_day": 130 * M3D, "tu.h_max": 48.0, "fire.jets": 2, "fire.z_pk": 52.35, "fire.h_net": 4.0, "gvs.q_ht": 24000.0, "gvs.h_sup": 1.5, "gvs.h_circ": 3.0,
       "room.l": 6.0, "room.w": 4.0, "room.h": 2.8, "room.pit_size": "500x500x700"},
      [dict(floors="1–9", z=25.1, z_low=1.1, h_c=4.5, h_h=5.5, reserve=2.0), dict(floors="10–18", z=52.1, z_low=28.1, h_c=5.5, h_h=6.5, reserve=2.8)],
      [dict(type=V, zone=1, u=270, n=324), dict(type=V, zone=2, u=270, n=324)])

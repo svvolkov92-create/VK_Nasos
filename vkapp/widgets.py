@@ -6,7 +6,7 @@ from typing import Any
 
 from PySide6.QtCore import QDate, QEvent, QPointF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu, QPushButton, QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget
 
 from vkcore.excelio import read
 from vkcore.project import ASSUMED, SET
@@ -270,6 +270,27 @@ class Page(QWidget):
             self.box = QVBoxLayout()
             self.box.setSpacing(8)
             out.addLayout(self.box, 1)
+
+    # ------------------------------------------------------------ пересчёт видит только открытая страница
+    stale = False                      # данные изменились, пока страница была закрыта
+    fresh: Any = None
+
+    def live(self, st: Any, fresh: Any) -> None:
+        """Перечитывать результат после пересчёта. Закрытая страница ждёт, пока её откроют: иначе каждая правка обновляла бы их все."""
+        self.fresh = fresh
+        st.changed.connect(self.tick)
+
+    def tick(self) -> None:
+        box = self.parentWidget()
+        if isinstance(box, QStackedWidget) and box.currentWidget() is not self:
+            self.stale = True
+        else:
+            self.fresh()
+
+    def wake(self) -> None:
+        if self.stale:
+            self.stale = False
+            self.fresh()
 
 
 class Table(QTableWidget):

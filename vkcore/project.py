@@ -89,6 +89,11 @@ class Project:
         p.data["zones"] = [{**new_zone(), **copy.deepcopy(z)} for z in raw.get("data", {}).get("zones", [])]
         p.data["consumers"] = copy.deepcopy(raw.get("data", {}).get("consumers", []))
         p.meta.update(copy.deepcopy(raw.get("meta", {})))
+        for key, was in (("fire.jet_h", 6.0), ("fire.q_jet", 0.0026)):      # до 0.6.0 это были значения по умолчанию, теперь пусто — «по норме»
+            g, k = key.split(".")
+            if p.meta.get(key, {}).get("status") == ASSUMED and p.data[g].get(k) == was:
+                p.data[g][k] = None
+                del p.meta[key]
         p.over = dict(raw.get("overrides", {}))
         for attr in ("selection", "elements", "added", "shifts", "comments", "pipes", "issues", "tasks", "norms"):
             setattr(p, attr, copy.deepcopy(raw.get(attr, getattr(p, attr))))

@@ -18,6 +18,7 @@ REPLACE = {"²": "2", "³": "3", "¹": "1", "×": "x", "–": "-", "—": "-", "
            "₀": "0", "ζ": "z", "·": "*", "\u00a0": " ", "Ø": "D"}
 
 
+@lru_cache(maxsize=20_000)
 def clean(text: str) -> str:
     return "".join(REPLACE.get(c, c) for c in str(text).replace(" °C", " гр.C"))
 
@@ -76,17 +77,28 @@ def install(src: Path) -> Path:
     return out
 
 
-def width(text: str, h: float) -> float:
+@lru_cache(maxsize=20_000)
+def _unit(text: str) -> float:
+    """Ширина надписи при высоте 1. Почти все надписи листа от правки к правке те же, поэтому держится в памяти."""
     adv, avg, _ = _metrics()
-    return sum(adv.get(ord(c), avg) for c in clean(text)) * h
+    return sum(adv.get(ord(c), avg) for c in clean(text))
+
+
+def width(text: str, h: float) -> float:
+    return _unit(text) * h
 
 
 def wrap(text: str, h: float, w: float) -> list[str]:
+    return list(_wrap(str(text), h, w))
+
+
+@lru_cache(maxsize=20_000)
+def _wrap(text: str, h: float, w: float) -> tuple[str, ...]:
     lines = [""]
-    for word in str(text).split():
+    for word in text.split():
         cand = (lines[-1] + " " + word).strip()
         if lines[-1] and width(cand, h) > w:
             lines.append(word)
         else:
             lines[-1] = cand
-    return lines
+    return tuple(lines)

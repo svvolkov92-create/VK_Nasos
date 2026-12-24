@@ -3,18 +3,18 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-
-import ezdxf
-from ezdxf import units
-from ezdxf.enums import TextEntityAlignment as A
+from typing import TYPE_CHECKING
 
 from . import font
 from .scheme import Txt
 from .sheet import Page
 from .ugo import ATTRS, SYMS
 
+if TYPE_CHECKING:
+    import ezdxf  # сама библиотека загружается при записи: окну она не нужна, а запуск задерживает
+
 STYLE = "VK_GOST"
-ALIGN = {"BL": A.BOTTOM_LEFT, "BC": A.BOTTOM_CENTER, "BR": A.BOTTOM_RIGHT, "ML": A.MIDDLE_LEFT, "MC": A.MIDDLE_CENTER, "MR": A.MIDDLE_RIGHT, "TL": A.TOP_LEFT, "TC": A.TOP_CENTER, "TR": A.TOP_RIGHT}
+ALIGN = {"BL": "BOTTOM_LEFT", "BC": "BOTTOM_CENTER", "BR": "BOTTOM_RIGHT", "ML": "MIDDLE_LEFT", "MC": "MIDDLE_CENTER", "MR": "MIDDLE_RIGHT", "TL": "TOP_LEFT", "TC": "TOP_CENTER", "TR": "TOP_RIGHT"}
 # слой: цвет ACI, вес 0,01 мм, назначение. Имена и толщины можно заменить файлом layers.json рядом с базой
 LAYERS = {"VK_V0": (5, 70, "Водопровод до насосов В0"), "VK_V1": (150, 70, "Трубопровод В1, зона 1"), "VK_V1_2": (164, 70, "Трубопровод В1, зона 2"), "VK_V1_3": (140, 70, "Трубопровод В1, зона 3"), "VK_V1_4": (132, 70, "Трубопровод В1, зона 4"),
           "VK_V2": (6, 70, "Трубопровод В2, зона 1"), "VK_V2_2": (222, 70, "Трубопровод В2, зона 2"), "VK_V2_3": (210, 70, "Трубопровод В2, зона 3"), "VK_V2_4": (202, 70, "Трубопровод В2, зона 4"), "VK_T3": (1, 70, "Трубопровод Т3"), "VK_T4": (3, 70, "Трубопровод Т4"), "VK_DRENAZH": (8, 50, "Дренаж и сброс"),
@@ -31,6 +31,8 @@ def sys_layer(code: str) -> str:
 
 def write(pages: list[Page], path: Path, title: str = "", names: dict[str, dict] | None = None) -> None:
     """names — шаблон слоёв заказчика: {"VK_V1": {"name": …, "color": …, "lw": …}}."""
+    import ezdxf
+    from ezdxf import units
     names = names or {}
     doc = ezdxf.new("R2013", units=units.MM)
     doc.header["$MEASUREMENT"] = 1
@@ -58,6 +60,7 @@ def write(pages: list[Page], path: Path, title: str = "", names: dict[str, dict]
 
 
 def blocks(doc: ezdxf.document.Drawing) -> None:
+    from ezdxf.enums import TextEntityAlignment
     for s in SYMS.values():
         b = doc.blocks.new(s.name, dxfattribs={"description": s.title})
         z = {"layer": "0"}
@@ -75,10 +78,10 @@ def blocks(doc: ezdxf.document.Drawing) -> None:
                 h.paths.add_edge_path().add_arc(p[1:3], p[3], 0, 360)
                 b.add_circle(p[1:3], p[3], dxfattribs=z)
             elif p[0] == "text":
-                b.add_text(font.clean(p[1]), height=p[4], dxfattribs={**z, "style": STYLE}).set_placement(p[2:4], align=A.MIDDLE_CENTER)
+                b.add_text(font.clean(p[1]), height=p[4], dxfattribs={**z, "style": STYLE}).set_placement(p[2:4], align=TextEntityAlignment.MIDDLE_CENTER)
         seen = {t[0] for t in s.tags}
         for tag, x, y, h_ in s.tags:
-            b.add_attdef(tag, (x, y), "", height=h_, dxfattribs={**z, "style": STYLE, "prompt": tag}).set_placement((x, y), align=A.MIDDLE_CENTER)
+            b.add_attdef(tag, (x, y), "", height=h_, dxfattribs={**z, "style": STYLE, "prompt": tag}).set_placement((x, y), align=TextEntityAlignment.MIDDLE_CENTER)
         if s.name not in ("VK_UZEL", "VK_STRELKA", "VK_OTMETKA", "VK_VORONKA"):
             for tag, prompt in ATTRS:
                 if tag not in seen:
@@ -126,7 +129,8 @@ def page(msp: ezdxf.layouts.Modelspace, pg: Page, dx: float, lay: dict[str, str]
 
 
 def text(msp: ezdxf.layouts.Modelspace, t: Txt, ox: float, oy: float, lay: dict[str, str]) -> None:
-    msp.add_text(font.clean(t.s), height=t.h, rotation=t.rot, dxfattribs={"layer": lay["VK_" + t.layer], "style": STYLE}).set_placement((t.x + ox, t.y + oy), align=ALIGN[t.al])
+    from ezdxf.enums import TextEntityAlignment
+    msp.add_text(font.clean(t.s), height=t.h, rotation=t.rot, dxfattribs={"layer": lay["VK_" + t.layer], "style": STYLE}).set_placement((t.x + ox, t.y + oy), align=TextEntityAlignment[ALIGN[t.al]])
 
 
 def layer_names(folder: Path) -> dict[str, dict]:

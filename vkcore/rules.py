@@ -10,6 +10,7 @@ import operator as op
 from pathlib import Path
 from typing import Any
 
+from .norms import stamp, superseded
 from .paths import data_dir
 
 _CMP = {ast.Lt: op.lt, ast.LtE: op.le, ast.Gt: op.gt, ast.GtE: op.ge, ast.Eq: op.eq, ast.NotEq: op.ne}
@@ -62,9 +63,11 @@ class Rules:
 
     @classmethod
     def load(cls, path: Path) -> Rules:
-        """Правила, появившиеся в новой версии, добавляются к своим; правила пользователя не меняются."""
+        """Правила, появившиеся в новой версии, добавляются к своим, исправленные — заменяются; правила пользователя не меняются."""
         rows = json.loads(path.read_text(encoding="utf-8"))
         ship = json.loads((data_dir() / "rules.json").read_text(encoding="utf-8"))
+        old, now = superseded()["rules"], {r["title"]: r for r in ship}
+        rows = [{**now[old[s]], "enabled": r.get("enabled", True)} if (s := stamp(r)) in old else r for r in rows]
         have = {r["action"] for r in rows}
         return cls(rows + [r for r in ship if r["action"] not in have])
 

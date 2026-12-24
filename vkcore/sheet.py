@@ -299,8 +299,8 @@ def moved(pg: Page, p: Project, key: str, title: str, box: tuple[float, float, f
     return sx, sy
 
 
-def compose(p: Project, r: Result, wanted: str = "") -> list[Page]:
-    """Листы комплекта: схема и спецификация. Не помещается — берётся больший формат."""
+def compose(p: Project, r: Result, wanted: str = "", rest: list[Page] | None = None) -> list[Page]:
+    """Листы комплекта: схема и спецификация. Не помещается — берётся больший формат. rest — готовые остальные листы: при протяжке мышью меняется только первый."""
     p = p.on(r.data)
     s: Scheme = r.scheme
     wanted = wanted or p.data["pref"].get("format") or "auto"
@@ -315,7 +315,11 @@ def compose(p: Project, r: Result, wanted: str = "") -> list[Page]:
         rects.append((min(xs), min(ys), max(xs), max(ys)))
 
     def free(box: tuple[float, float, float, float], dx: float, dy: float) -> bool:
-        return all(a[2] + dx < box[0] or a[0] + dx > box[2] or a[3] + dy < box[1] or a[1] + dy > box[3] for a in rects)
+        x0, y0, x1, y1 = box[0] - dx, box[1] - dy, box[2] - dx, box[3] - dy
+        for a in rects:                                # вызывается сотни раз за пересчёт
+            if a[2] >= x0 and a[0] <= x1 and a[3] >= y0 and a[1] <= y1:
+                return False
+        return True
     items = legend(p, s) if p.data["pref"]["legend"] else []
     splits = [columns(items, n) for n in SPLIT] if items else []
     legs = [(sum(LEG) * len(c), max(sum(a[3] for a in t) for t in c)) for c in splits]
@@ -350,6 +354,9 @@ def compose(p: Project, r: Result, wanted: str = "") -> list[Page]:
         break
     if best is None:
         raise ValueError("схема не помещается ни на один формат — уменьшите число зон или насосов в группе")
+    if rest is not None:
+        frame(best, p, 1, len(rest) + 1)
+        return [best, *rest]
     spec = spec_pages(p, s.spec)
     pages = [best, *spec]
     if items and not placed:                          # на схеме места нет — отдельный лист, формат схемы не растёт

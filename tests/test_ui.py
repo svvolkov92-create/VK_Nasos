@@ -60,7 +60,26 @@ def two(env, w):
 def test_empty_project_shows_reason(win):
     """Пустой проект: схема условная, над ней красная полоса с четырьмя полями."""
     assert win.preview.pages and win.preview.need.isVisibleTo(win.preview) and "Не хватает данных: 4" in win.preview.need.head.text()
+    win.go("docs")
     assert not win.docs.b.isEnabled()
+
+
+def test_closed_pages_wait(env, win):
+    """Правка обновляет только открытую страницу; закрытая перечитывает результат, когда её откроют."""
+    two(env, win)
+    win.go("calc")
+    seen = []
+    fresh, win.jour.fresh = win.jour.fresh, lambda: seen.append(1)
+    win.st.project.set("tu.h_gar", 39.0)
+    win.st.touch()
+    win.st.flush()
+    assert not seen and win.jour.stale and not win.calc.stale
+    win.go("journal")
+    assert seen == [1] and not win.jour.stale
+    win.go("tu")
+    win.go("journal")
+    assert seen == [1]                                                          # ничего не менялось — второй раз не нужно
+    win.jour.fresh = fresh
 
 
 def test_fill_from_scratch(win):
@@ -407,6 +426,7 @@ def test_comments_then_issue(env, win, tmp_path, monkeypatch):
     two(env, win)
     win.st.cfg["out"] = str(tmp_path)
     win.st.recompute()
+    win.go("docs")
     assert not win.docs.b.isEnabled()
     win.go("journal")
     n = len(win.st.result.open_warnings({}))
@@ -417,6 +437,7 @@ def test_comments_then_issue(env, win, tmp_path, monkeypatch):
         win.st.project.comments[c.code] = "проверено"
     win.st.touch()
     win.st.flush()
+    win.go("docs")
     assert win.docs.b.isEnabled()
     monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
     win.docs.issue()
