@@ -13,7 +13,7 @@ from vkcore.equipdb import COMMON, CURVES, EXTRA, KINDS, TEXTS, EquipError, curv
 from vkcore.units import fmt, parse
 
 from .state import State
-from .style import OK, WRN
+from .style import C
 from .widgets import Combo, Page, Table, button, label
 
 STR = TEXTS | CURVES | {"maker", "model", "article", "name", "doc", "conn", "size", "url", "source", "date"}
@@ -41,7 +41,7 @@ class DbPage(Page):
         r.addWidget(button("Выгрузить в Excel…", self.save))
         r.addStretch(1)
         self.box.addLayout(r)
-        self.t = Table(["Изготовитель", "Марка", "DN", "PN", "Характеристика", "Масса, кг", "Проверено", "Источник"], [110, 150, 44, 44, 250, 70, 80, 200], 4)
+        self.t = Table(["Изготовитель", "Марка", "DN", "PN", "Характеристика", "Масса, кг", "Проверено", "Источник"], [110, 150, 44, 44, 250, 84, 96, 220], 4)
         self.t.itemDoubleClicked.connect(lambda _: self.edit(self.t.current()))
         self.box.addWidget(self.t, 1)
         self.note = label("", "sub")
@@ -63,7 +63,7 @@ class DbPage(Page):
             b.setEnabled(self.st.admin)
         k, s = self.kind.currentData(), self.find.text().lower()
         items = [r for r in self.st.db.items(k) if s in f"{r['maker']} {r['model']}".lower()]
-        self.t.fill([[r["maker"], r["model"], fmt(r["dn"], 0), fmt(r["pn"], 0), self.text(k, r), fmt(r["mass"], 1, True), "да" if r["verified"] else "нет", r["source"]] for r in items], {i: OK for i, r in enumerate(items) if r["verified"]}, items)
+        self.t.fill([[r["maker"], r["model"], fmt(r["dn"], 0), fmt(r["pn"], 0), self.text(k, r), fmt(r["mass"], 1, True), "да" if r["verified"] else "нет", r["source"]] for r in items], {i: C.OK for i, r in enumerate(items) if r["verified"]}, items)
         self.note.setText(f"Записей: {len(items)}. Папка базы: {self.st.base}" + ("" if self.st.admin else ". Режим инженера: правка закрыта"))
 
     def done(self) -> None:
@@ -200,7 +200,7 @@ class NormsPage(Page):
     def refresh(self) -> None:
         self.b.setEnabled(self.st.admin)
         d = {k: v for k, v in self.st.norms.data.items() if v["kind"] != "note"}
-        self.t.fill([["", v["title"], fmt(v["value"], 3, True) if v["kind"] == "number" else "таблица", v["unit"], f"{v['doc']}, {v['clause']}", v["edition"]] for v in d.values()], {i: OK for i, v in enumerate(d.values()) if v["verified"]}, list(d))
+        self.t.fill([["", v["title"], fmt(v["value"], 3, True) if v["kind"] == "number" else "таблица", v["unit"], f"{v['doc']}, {v['clause']}", v["edition"]] for v in d.values()], {i: C.OK for i, v in enumerate(d.values()) if v["verified"]}, list(d))
         self.t.blockSignals(True)
         for i, v in enumerate(d.values()):
             it = self.t.item(i, 0)
@@ -277,7 +277,7 @@ class RulesPage(Page):
     def refresh(self) -> None:
         self.b.setEnabled(self.st.admin)
         rows = self.st.rules.rows
-        self.t.fill([["", a["title"], a["result"], a["when"]] for a in rows], {i: WRN for i, a in enumerate(rows) if not a.get("enabled", True)}, list(range(len(rows))))
+        self.t.fill([["", a["title"], a["result"], a["when"]] for a in rows], {i: C.WRN for i, a in enumerate(rows) if not a.get("enabled", True)}, list(range(len(rows))))
         self.t.blockSignals(True)
         for i, a in enumerate(rows):
             it = self.t.item(i, 0)

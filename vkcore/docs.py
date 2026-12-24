@@ -12,13 +12,17 @@ from .docx_kit import MISSING, ORANGE, YELLOW, Kit, fields, render
 from .engine import Calc
 from .norms import Norms
 from .project import ASSUMED, Project, today
-from .result import ERROR, PumpGroup, Result
+from .result import ERROR, Option, Position, PumpGroup, Result
 from .schema import CONS_NORM, GROUPS, get, visible
+from .select import STATUS, verdict
 from .units import LS, M3H, M_PER_MPA, elev, fmt
 
 Row = tuple[str, str, Any]              # ключ, показатель, значение (None — заполнить)
 SECTIONS = {"ЭОМ": "Электроснабжение", "АК": "Автоматизация, связь, пожарная сигнализация (АК, СС, АПС)", "АР": "Архитектурные решения", "КР": "Конструктивные решения", "ОВ": "Отопление и вентиляция",
             "ТМ": "Тепломеханические решения (ИТП)", "ПБ": "Пожарная безопасность", "НВ": "Наружные сети водоснабжения и канализации (НВ, НК)", "РСО": "Ресурсоснабжающая организация"}
+
+
+GREEN = "E4F2E5"
 
 
 class IssueError(RuntimeError):
@@ -97,6 +101,46 @@ def report(p: Project, r: Result, norms: Norms, tpl: Path, out: Path) -> None:
         k.table(["Величина", "Значение", "Документ", "Редакция", "Сверено"], [[a["title"], fmt(a["value"], 3, True) + " " + a["unit"].replace("—", "") if a["kind"] == "number" else "таблица", norms.ref(key), a["edition"], "да" if a["verified"] else "нет"]
                 for key, a in ((q, norms.data[q]) for q in sorted(norms.used))], [60, 25, 50, 30, 15], size=8)
     render(tpl / "report.docx", out, {**fields(p), "title": "Расчёт водомерного узла и насосных установок"}, build)
+
+
+# ------------------------------------------------------------------------- протокол подбора
+def protocol(p: Project, r: Result, tpl: Path, out: Path) -> None:
+    """Из чего выбирали и почему: насосы, счётчик, арматура."""
+    def options(q: Position) -> list[Option]:
+        ch = q.chosen
+        rest = [o for o in q.options if ch is None or (o.rec.get("maker"), o.rec["model"]) != (ch.rec.get("maker"), ch.rec["model"])]
+        ok, n = [], {}                                         # по два лучших от каждого изготовителя: видно, из чего выбирали
+        for o in rest:
+            m = o.rec.get("maker")
+            if o.ok and n.get(m, 0) < 2:
+                n[m] = n.get(m, 0) + 1
+                ok.append(o)
+        return ([ch] if ch else []) + ok[:8] + [o for o in rest if not o.ok][:3]
+
+    def build(k: Kit) -> None:
+        k.p("Первая строка каждой таблицы — принятый вариант. Ниже — другие подходящие и ближайшие отклонённые с причиной.", small=True)
+        for q in [a for a in r.positions.values() if a.kind == "pump"]:
+            g = next(a for a in r.groups if a.key == q.key)
+            k.h(g.title)
+            k.p(f"Требуется на группу {fmt(g.q / M3H, 1)} м³/ч ({fmt(g.q / LS)} л/с), напор {fmt(g.h, 1)} м. Насосов: {g.n_work} раб. + {g.n_res} рез. На один насос {fmt(g.q / g.n_work / M3H, 1)} м³/ч. Выбрал: {'инженер' if q.by_user else 'программа'}.")
+            rows = []
+            for o in options(q):
+                m = o.metrics
+                rows.append([o.rec["maker"], o.rec["model"], fmt(m["margin"] * 100, 0) + " %" if m.get("margin") is not None else "—", fmt(m["eta"] * 100, 0) + " %" if m.get("eta") else "—", fmt(o.rec.get("n"), 2, True), verdict(o, "pump")])
+            k.table(["Изготовитель", "Марка", "Запас", "КПД", "кВт", "Вывод"], rows, [28, 34, 16, 15, 15, 72], {(0, -1): GREEN} if q.chosen else None, size=8)
+            if q.chosen:
+                k.p(f"Источник данных: {q.chosen.rec.get('source') or 'не указан'}{', ' + q.chosen.rec['url'] if q.chosen.rec.get('url') else ''}. Запись базы {'проверена' if q.chosen.rec.get('verified') else 'не проверена'}.", small=True)
+                k.picture(pump_chart(g, q.chosen.rec), 150)
+        q = r.positions["meter"]
+        k.h(q.title)
+        n = q.need
+        k.p(f"Среднечасовой расход {fmt(n['q_avg'] / M3H)} м³/ч, секундный {fmt(n['q_max'] / LS)} л/с, при пожаре {fmt(n['q_fire'] / LS)} л/с, минимальный {fmt(n['q_min'] / M3H, 3)} м³/ч.")
+        k.table(["Изготовитель", "Марка", "Потери, м", "При пожаре, м", "Вывод"], [[o.rec["maker"], o.rec["model"], fmt(o.metrics["dh"]), fmt(o.metrics["dh_fire"]), verdict(o, "meter")] for o in options(q)], [28, 34, 20, 24, 74], {(0, -1): GREEN} if q.chosen else None, size=8)
+        k.h("Арматура, баки, приборы")
+        st = r.x["status"]
+        k.table(["Поз.", "Наименование", "Марка", "Изготовитель", "Кол.", "Статус"], [[a.pos, a.name, a.model or MISSING, a.maker, fmt(a.qty, 0), STATUS[st[a.pos]]] for a in r.scheme.spec if r.scheme.el(a.keys[0]).kind not in ("pump", "meter") or st[a.pos] == "none"],
+                [12, 66, 38, 26, 12, 26], size=8)
+    render(tpl / "report.docx", out, {**fields(p), "title": "Протокол подбора оборудования"}, build)
 
 
 # ------------------------------------------------------------------------- опросные листы
@@ -358,7 +402,7 @@ def spec_xlsx(p: Project, r: Result, out: Path) -> None:
 
 
 # ------------------------------------------------------------------------- выпуск
-KINDS = {"report": "Расчётный отчёт", "dxf": "Принципиальная схема и спецификация, DXF", "spec": "Спецификация, XLSX", "quest": "Опросные листы", "tasks": "Задания смежникам", "note": "Текст для ПЗ"}
+KINDS = {"report": "Расчётный отчёт", "dxf": "Принципиальная схема и спецификация, DXF", "spec": "Спецификация, XLSX", "protocol": "Протокол подбора оборудования", "quest": "Опросные листы", "tasks": "Задания смежникам", "note": "Текст для ПЗ"}
 
 
 def blockers(p: Project, r: Result) -> list[str]:
@@ -402,6 +446,11 @@ def issue(p: Project, r: Result, norms: Norms, base: Path, folder: Path, kinds: 
         say(KINDS["note"])
         f = dst / f"{code} ПЗ.docx"
         note(p, r, norms, tpl, (base / "note.txt").read_text(encoding="utf-8"), f)
+        files.append(f)
+    if "protocol" in kinds:
+        say(KINDS["protocol"])
+        f = dst / f"{code} Протокол подбора.docx"
+        protocol(p, r, tpl, f)
         files.append(f)
     if "quest" in kinds:
         say(KINDS["quest"])

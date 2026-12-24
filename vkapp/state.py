@@ -15,9 +15,11 @@ from vkcore import font, paths
 from vkcore.engine import compute
 from vkcore.equipdb import EquipDB
 from vkcore.norms import Norms
-from vkcore.project import Project
+from vkcore.project import ASSUMED, SET, Project
 from vkcore.result import Result
 from vkcore.rules import Rules
+from vkcore.schema import FIELDS
+from vkcore.scheme import build
 
 log = logging.getLogger("vk")
 KEEP = 10
@@ -26,6 +28,7 @@ KEEP = 10
 class State(QObject):
     changed = Signal()             # пересчитано
     replaced = Signal()            # открыт другой проект или откат: формы перечитать
+    layout = Signal()              # схема переложена при протяжке мышью, расчёт прежний
     dirty_changed = Signal()
 
     def __init__(self) -> None:
@@ -35,9 +38,12 @@ class State(QObject):
             self.cfg: dict[str, Any] = json.loads(self.cfg_path.read_text("utf-8"))
         except (OSError, json.JSONDecodeError):
             self.cfg = {}
-        self.project = Project()
+        self.project = self.new_project()
         self.result = Result()
         self.dirty = False
+        self.style = 0                 # номер оформления: страницы с картинками перерисовываются при смене темы
+        self.drag: tuple[str, tuple[float, ...]] | None = None
+        self.opened = 0                # номер открытого проекта: по нему видно, что схема стала другой целиком
         self.history: list[str] = []
         self.future: list[str] = []
         self.db: EquipDB | None = None
@@ -59,6 +65,14 @@ class State(QObject):
         font.FONT_DIRS[:] = [folder / "fonts"]
         self.base, self.db, self.norms, self.rules = folder, db, norms, rules
 
+    def new_project(self) -> Project:
+        """Пустой проект с настройками «для новых проектов»."""
+        p = Project()
+        for k, v in self.cfg.get("defaults", {}).items():
+            if k in FIELDS and v not in (None, ""):
+                p.set(k, v, "настройки программы", ASSUMED if k in p.meta else SET)
+        return p
+
     def save_cfg(self) -> None:
         self.cfg_path.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=1), "utf-8")
 
@@ -78,6 +92,44 @@ class State(QObject):
         self.snap()
         self.set_dirty(True)
         self.timer.start()
+
+    def move(self, key: str, dx: float, dy: float, done: bool) -> None:
+        """Сдвиг мышью на схеме: dx, dy — от начала протяжки. Пока тянут, схема только перекладывается, без пересчёта."""
+        p = self.project
+        if self.drag is None or self.drag[0] != key:
+            self.drag = (key, tuple(p.shifts.get(key, (0.0, 0.0))))
+        x, y = self.drag[1][0] + dx, self.drag[1][1] + dy
+        if key.startswith(("m:zone", "m:fire", "m:aupt")):
+            x = max(x, 0.0)                       # левее общего коллектора ряд не поставить
+        if x or y:
+            p.shifts[key] = [x, y]
+        else:
+            p.shifts.pop(key, None)
+        if done:
+            self.drag = None
+            self.touch()
+            self.recompute()
+        elif self.result.scheme:
+            self.result.scheme = build(p, self.result, self.rules)
+            self.layout.emit()
+
+    def unshift(self, key: str | None = None) -> None:
+        """Вернуть на место: одно или всё."""
+        p = self.project
+        if key is None and p.shifts:
+            p.shifts.clear()
+        elif key is None or p.shifts.pop(key, None) is None:
+            return
+        self.touch()
+        self.recompute()
+
+    def go_history(self, n: int) -> None:
+        """Перейти к состоянию n правок назад (n > 0) или вперёд (n < 0)."""
+        a, b = (self.history, self.future) if n > 0 else (self.future, self.history)
+        for _ in range(abs(n) - 1):
+            b.append(self.current)
+            self.current = a.pop()
+        self.undo(n > 0)
 
     def undo(self, back: bool = True) -> None:
         a, b = (self.history, self.future) if back else (self.future, self.history)
@@ -114,6 +166,7 @@ class State(QObject):
     # ---------------------------------------------------------------- файлы
     def replace(self, p: Project, dirty: bool = False) -> None:
         self.project = p
+        self.opened += 1
         self.history.clear()
         self.future.clear()
         self.snap()

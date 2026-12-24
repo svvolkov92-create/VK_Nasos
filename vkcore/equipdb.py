@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 KINDS = {"pump": "Насосы", "meter": "Счётчики воды", "filter": "Фильтры", "valve": "Запорная арматура",
-         "evalve": "Электрозатворы", "check": "Обратные клапаны", "prv": "Регуляторы давления", "tank": "Баки",
+         "evalve": "Электрозатворы", "check": "Обратные клапаны", "flex": "Гибкие вставки", "prv": "Регуляторы давления", "tank": "Баки",
          "wt": "Водоподготовка", "pipe": "Трубы", "kip": "КИП"}
 COMMON = [("maker", "Производитель"), ("model", "Марка"), ("article", "Артикул"), ("name", "Наименование для спецификации"),
           ("doc", "Документ (ГОСТ/ТУ)"), ("dn", "DN"), ("pn", "PN, бар"), ("conn", "Присоединение"), ("size", "Габариты"),
@@ -17,12 +17,13 @@ EXTRA: dict[str, list[tuple[str, str]]] = {
     "pump": [("series", "Серия"), ("q", "Q номинальная, м³/ч"), ("h", "H номинальный, м"), ("n", "P2, кВт"),
              ("qh", "Кривая Q–H: Q;H через |"), ("qn", "Кривая Q–N: Q;кВт через |"), ("qnpsh", "Кривая Q–NPSH: Q;м через |"),
              ("rpm", "Обороты, 1/мин"), ("u", "Напряжение, В"), ("i", "Ток, А"), ("noise", "Шум, дБА"),
-             ("t_max", "Температура до, °C")],
+             ("t_max", "Температура до, °C"), ("approx", "Кривая приближённая (да/пусто)")],
     "meter": [("mtype", "Тип: vane / turbine"), ("qmin", "Qmin, м³/ч"), ("qexp", "Эксплуатационный, м³/ч"),
               ("qn", "Qном, м³/ч"), ("qmax", "Qmax, м³/ч"), ("thr", "Порог, м³/ч"), ("s", "S, м/(л/с)²"),
               ("pulse", "Импульс, л/имп"), ("s_note", "Откуда S")],
     "filter": [("ftype", "Тип"), ("cell", "Ячейка, мм"), ("kv", "Kv, м³/ч")],
-    "valve": [("vtype", "Тип"), ("drive", "Привод"), ("mat", "Материал")],
+    "valve": [("vtype", "Тип"), ("drive", "Привод"), ("mat", "Материал"), ("kv", "Kv, м³/ч")],
+    "flex": [("t_max", "Температура до, °C")],
     "evalve": [("n", "Мощность, кВт"), ("u", "Напряжение, В"), ("t_open", "Время открытия, с"), ("fail", "При отключении")],
     "check": [("kv", "Kv, м³/ч"), ("p_open", "Давление открытия, бар")],
     "prv": [("kv", "Kv, м³/ч"), ("pmin", "Настройка от, бар"), ("pmax", "Настройка до, бар")],
@@ -33,7 +34,7 @@ EXTRA: dict[str, list[tuple[str, str]]] = {
     "kip": [("range", "Диапазон"), ("cls", "Класс точности"), ("out", "Сигнал")],
 }
 CURVES = {"qh", "qn", "qnpsh"}
-TEXTS = {"series", "mtype", "s_note", "ftype", "vtype", "drive", "mat", "fail", "method", "range", "cls", "out"}
+TEXTS = {"series", "mtype", "s_note", "ftype", "vtype", "drive", "mat", "fail", "method", "range", "cls", "out", "approx"}
 
 
 class EquipError(ValueError):
@@ -60,9 +61,38 @@ class EquipDB:
         self.path = str(path)
         self.con = sqlite3.connect(self.path)
         self.con.row_factory = sqlite3.Row
+        self._cache: dict[str, tuple[tuple[int, int], list[dict[str, Any]]]] = {}
         self.con.execute("CREATE TABLE IF NOT EXISTS equipment(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, maker TEXT, "
                          "model TEXT, article TEXT, name TEXT, doc TEXT, dn REAL, pn REAL, conn TEXT, size TEXT, mass REAL, "
                          "url TEXT, source TEXT, date TEXT, verified INTEGER DEFAULT 0, extra TEXT DEFAULT '{}')")
+
+    # ------------------------------------------------------------------ обновление каталога
+    def mark_since(self, after: int, ver: int) -> None:
+        """Для сборки поставки: записи с номером больше after появились в выпуске каталога ver."""
+        self.con.execute("CREATE TABLE IF NOT EXISTS since(rid INTEGER PRIMARY KEY, ver INTEGER)")
+        self.con.execute("INSERT INTO since SELECT id, ? FROM equipment WHERE id > ?", (ver, after))
+        self.con.execute(f"PRAGMA user_version = {ver:d}")
+
+    def update_from(self, shipped: Path) -> int:
+        """Дописывает записи, которых не было в прежней поставке. Свои записи, правки и удаления пользователя не трогает."""
+        src = sqlite3.connect(shipped)
+        try:
+            have, new = (c.execute("PRAGMA user_version").fetchone()[0] for c in (self.con, src))
+            if have >= new:
+                return 0
+            cols = "kind, " + ", ".join(k for k, _ in COMMON) + ", extra"
+            rows = src.execute(f"SELECT {cols} FROM equipment WHERE id IN (SELECT rid FROM since WHERE ver > ?) ORDER BY id", (have,)).fetchall()
+        finally:
+            src.close()
+        with self.con:                               # общая база: второй запуск ждёт первого и видит уже новый номер
+            self.con.execute("BEGIN IMMEDIATE")
+            if self.con.execute("PRAGMA user_version").fetchone()[0] != have:
+                return 0
+            mine = {tuple(r) for r in self.con.execute("SELECT kind, maker, model FROM equipment")}
+            add = [r for r in rows if (r[0], r[1], r[2]) not in mine]
+            self.con.executemany(f"INSERT INTO equipment({cols}) VALUES({','.join('?' * (len(COMMON) + 2))})", add)
+            self.con.execute(f"PRAGMA user_version = {new:d}")
+        return len(add)
 
     def close(self) -> None:
         self.con.close()
@@ -75,8 +105,12 @@ class EquipDB:
         return d
 
     def items(self, kind: str) -> list[dict[str, Any]]:
-        q = "SELECT * FROM equipment WHERE kind=? ORDER BY maker, dn, model"
-        return [self._rec(r) for r in self.con.execute(q, (kind,))]
+        """Записи вида. Разбор нескольких сотен кривых заметен при пересчёте на каждую правку, поэтому держится в памяти."""
+        now = (self.con.total_changes, self.con.execute("PRAGMA data_version").fetchone()[0])      # своя правка и правка соседа по сети
+        if self._cache.get(kind, (None,))[0] != now:
+            q = "SELECT * FROM equipment WHERE kind=? ORDER BY maker, dn, model"
+            self._cache[kind] = (now, [self._rec(r) for r in self.con.execute(q, (kind,))])
+        return [dict(r) for r in self._cache[kind][1]]
 
     def get(self, rid: int) -> dict[str, Any] | None:
         r = self.con.execute("SELECT * FROM equipment WHERE id=?", (rid,)).fetchone()

@@ -4,17 +4,19 @@
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from . import font
 from .project import Project, today
 from .result import Result
-from .scheme import Line, Scheme, SpecRow, Txt
+from .scheme import Line, Mov, Scheme, SpecRow, Txt
 from .units import LS, M3H, M_PER_MPA, fmt
 
 FORMATS = [("А3", 420, 297), ("А2", 594, 420), ("А1", 841, 594), ("А2×3", 1261, 594), ("А0", 1189, 841), ("А1×3", 1783, 841), ("А0×2", 1682, 1189)]
 STAMP = (185.0, 55.0)
 M, T = "RAMKA", "RAMKA_TONK"
+Box = tuple[float, float, float, float]
 ROLES = ("Разраб.", "Пров.", "", "Н.контр.", "ГИП", "")
 
 
@@ -28,6 +30,7 @@ class Page:
     txts: list[Txt] = field(default_factory=list)
     shift: tuple[float, float] = (0.0, 0.0)            # сдвиг схемы на листе
     scheme: Scheme | None = None
+    movs: list[Mov] = field(default_factory=list)      # таблицы листа, которые можно сдвинуть мышью (координаты листа)
 
     def line(self, a: tuple[float, float], b: tuple[float, float], thin: bool = False) -> None:
         self.lines.append(Line([a, b], T if thin else M))
@@ -176,9 +179,45 @@ def table(pg: Page, x: float, y: float, cols: list[tuple[str, float]], rows: lis
 IND = [("Система", 40.0), ("Требуемый напор, м", 22.0), ("Сутки, м3/сут", 20.0), ("Час, м3/ч", 18.0), ("Секунда, л/с", 20.0), ("При пожаре, л/с", 20.0), ("Мощность, кВт", 22.0)]
 
 
-def compose(p: Project, r: Result, wanted: str = "auto") -> list[Page]:
+def arrange(w: float, h: float, tw: float, ih: float, nh: float, free: Callable[[Box], bool]) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """Места таблицы показателей и примечаний: примечания над основной надписью, а если там схема — в свободном месте листа.
+    None — формат мал."""
+    right = w - 5 - 184
+    busy: list[Box] = [(right - 5, 5.0, w - 5, 66.0)]
+
+    def spot(bw: float, bh: float) -> tuple[float, float] | None:
+        for x in (28.0, right, *range(60, int(w - bw - 10), 40)):
+            top = h - 30
+            while top - bh > 8:
+                box = (x - 3, top - bh - 3, x + bw + 3, top + 9)
+                if free(box) and all(box[2] < b[0] or box[0] > b[2] or box[3] < b[1] or box[1] > b[3] for b in busy):
+                    busy.append(box)
+                    return x, top
+                top -= 6
+        return None
+    if not free(busy[0]):
+        return None
+    over = (right - 5, 5.0, w - 5, 66 + nh)
+    if free(over):
+        busy[0] = over
+        t = spot(tw, ih)
+        return (t, (right, 58 + nh)) if t else None
+    t, n = spot(tw, ih), spot(182, nh)
+    return (t, n) if t and n else None
+
+
+def moved(pg: Page, p: Project, key: str, title: str, box: tuple[float, float, float, float]) -> tuple[float, float]:
+    """Сдвиг таблицы мышью, но не дальше рамки листа."""
+    a = p.shifts.get(key) or (0, 0)
+    sx, sy = min(max(a[0], 22 - box[0]), pg.w - 7 - box[2]), min(max(a[1], 7 - box[1]), pg.h - 7 - box[3])
+    pg.movs.append(Mov(key, title, (box[0] + sx, box[1] + sy, box[2] + sx, box[3] + sy)))
+    return sx, sy
+
+
+def compose(p: Project, r: Result, wanted: str = "") -> list[Page]:
     """Листы комплекта: схема и спецификация. Не помещается — берётся больший формат."""
     s: Scheme = r.scheme
+    wanted = wanted or p.data["pref"].get("format") or "auto"
     sx0, sy0, sx1, sy1 = s.bounds()
     ns = [ln for i, n in enumerate(notes(p, r), 1) for ln in font.wrap(f"{i}. {n}", 2.5, 178)]
     nh = 8 + len(ns) * 4.2
@@ -199,31 +238,19 @@ def compose(p: Project, r: Result, wanted: str = "auto") -> list[Page]:
         if sx1 - sx0 > w - 35 or sy1 - sy0 > h - 20 - title_h:
             continue
         dx, dy = 25 - sx0, h - 10 - title_h - sy1
-        stamp_box = (w - 5 - 189, 5.0, w - 5, 5 + 55 + 6 + nh)
-        if not free(stamp_box, dx, dy):
-            continue
-        # таблица показателей: под водомерным узлом слева или в свободном месте над примечаниями
-        spot = None
         tw = sum(c[1] for c in IND)
-        for tx in (28.0, w - 5 - 187):
-            top = h - 30
-            while top - ih > 8:
-                box = (tx - 3, top - ih - 3, tx + tw + 3, top + 9)
-                if free(box, dx, dy) and not (box[2] > stamp_box[0] and box[1] < stamp_box[3]):
-                    spot = (tx, top)
-                    break
-                top -= 6
-            if spot:
-                break
-        if spot is None:
+        spots = arrange(w, h, tw, ih, nh, lambda box, dx=dx, dy=dy: free(box, dx, dy))
+        if spots is None:
             continue
+        (tx, top), (nx, ny) = spots
         pg = Page("Принципиальная схема водомерного узла и насосных установок", name, w, h, scheme=s, shift=(dx, dy))
         pg.text("Принципиальная схема водомерного узла и насосных установок", (20 + w - 5) / 2, h - 12, 5, "MC")
-        table(pg, spot[0], spot[1], IND, ind, "Основные показатели")
-        yy = 5 + 55 + nh - 2
-        pg.text("Примечания", w - 5 - 92.5, yy, 3.5, "MC")
+        sx, sy = moved(pg, p, "s:ind", "Основные показатели", (tx, top - ih + 10, tx + tw, top + 7))
+        table(pg, tx + sx, top + sy, IND, ind, "Основные показатели")
+        sx, sy = moved(pg, p, "s:notes", "Примечания", (nx, ny - 6 - 4.2 * len(ns), nx + 182, ny + 3))
+        pg.text("Примечания", nx + 91.5 + sx, ny + sy, 3.5, "MC")
         for i, ln in enumerate(ns):
-            pg.text(ln, w - 5 - 184, yy - 6 - 4.2 * i)
+            pg.text(ln, nx + sx, ny - 6 - 4.2 * i + sy)
         best = pg
         break
     if best is None:

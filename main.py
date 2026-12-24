@@ -43,22 +43,16 @@ def issue(project: Path, folder: Path, comment: str = "") -> dict:
 
 
 def window(argv: list[str]) -> tuple:
-    from PySide6.QtGui import QColor, QPalette
     from PySide6.QtWidgets import QApplication
 
     from vkapp.state import State
-    from vkapp.style import QSS
+    from vkapp.style import apply
     from vkapp.window import Window
     app = QApplication.instance() or QApplication(argv[:1])
     app.setApplicationName(APP)
     app.setStyle("Fusion")
-    pal = QPalette()                       # светлая палитра независимо от темы Windows
-    for role, c in ((QPalette.ColorRole.Window, "#f3f3f1"), (QPalette.ColorRole.Base, "#ffffff"), (QPalette.ColorRole.Text, "#1b1a18"), (QPalette.ColorRole.WindowText, "#1b1a18"), (QPalette.ColorRole.Button, "#ffffff"),
-                    (QPalette.ColorRole.ButtonText, "#1b1a18"), (QPalette.ColorRole.Highlight, "#e8731a"), (QPalette.ColorRole.PlaceholderText, "#9a968e")):
-        pal.setColor(role, QColor(c))
-    app.setPalette(pal)
-    app.setStyleSheet(QSS)
     st = State()
+    apply(app, st.cfg.get("theme", "light"), st.cfg.get("accent", "orange"))
     left = st.start_session()
     return app, Window(st), left
 
@@ -70,6 +64,9 @@ def selftest(out: Path, shot: Path | None) -> int:
     sys.excepthook = lambda t, v, tb: fails.append("".join(traceback.format_exception(t, v, tb)))      # сбои в обработчиках окна
     lines, code = [f"{APP} {VERSION}, Python {sys.version.split()[0]}, frozen={getattr(sys, 'frozen', False)}"], 0
     try:
+        import ssl
+        import urllib.request  # noqa: F401  — нужны проверке обновления
+        lines.append(f"OK {ssl.OPENSSL_VERSION}")
         ex = paths.examples_dir()
         for f in sorted(ex.glob("*.vkproj")):
             rec = issue(f, Path(tempfile.mkdtemp()), "самопроверка")
@@ -119,6 +116,7 @@ def main() -> int:
         QMessageBox.critical(w, "Непредвиденная ошибка", f"{v}\n\nПроект открыт, данные на месте. Подробности: {paths.user_dir() / 'vk.log'}")
     sys.excepthook = hook
     w.showMaximized()
+    w.auto_update()
     if left:
         if QMessageBox.question(w, "Восстановить работу?", f"Программа закрылась не штатно. Есть копия от {left.stem[6:8]}.{left.stem[4:6]} {left.stem[9:11]}:{left.stem[11:13]}. Открыть её?") == QMessageBox.StandardButton.Yes:
             from vkcore.project import Project

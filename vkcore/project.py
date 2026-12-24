@@ -28,6 +28,7 @@ class Project:
         self.elements: dict[str, dict] = {}          # правки состава схемы: {ключ: {removed, model, maker, mass, note}}
         self.added: list[dict] = []                  # добавленные элементы: {key, chain, after, block, name}
         self.comments: dict[str, str] = {}           # комментарии инженера к предупреждениям
+        self.shifts: dict[str, list[float]] = {}     # сдвиги, сделанные мышью: {что: [dx, dy] в мм листа}
         self.pipes: list[dict] = []                  # длины труб обвязки для спецификации
         self.issues: list[dict] = []                 # выпуски документов
         self.tasks: dict[str, dict] = {}             # последние редакции заданий смежникам
@@ -49,7 +50,7 @@ class Project:
     def input_hash(self) -> str:
         """Отпечаток всего, что влияет на документы: по нему выпуск помечается устаревшим."""
         keep = (self.data, self.meta, self.over, {k: v.get("model") for k, v in self.selection.items()}, self.elements,
-                self.added, self.comments, self.pipes)
+                self.added, self.comments, self.pipes, *([self.shifts] if self.shifts else []))
         raw = json.dumps(keep, ensure_ascii=False, sort_keys=True, default=str)
         return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
@@ -65,7 +66,7 @@ class Project:
     def to_dict(self) -> dict:
         return {"format": FILE_FORMAT, "version": FILE_VERSION, "program": VERSION, "saved": datetime.now().isoformat(timespec="seconds"),
                 "data": copy.deepcopy(self.data), "meta": copy.deepcopy(self.meta), "overrides": dict(self.over),
-                "selection": copy.deepcopy(self.selection), "elements": copy.deepcopy(self.elements), "added": copy.deepcopy(self.added),
+                "selection": copy.deepcopy(self.selection), "elements": copy.deepcopy(self.elements), "added": copy.deepcopy(self.added), "shifts": copy.deepcopy(self.shifts),
                 "comments": dict(self.comments), "pipes": copy.deepcopy(self.pipes), "issues": copy.deepcopy(self.issues),
                 "tasks": copy.deepcopy(self.tasks), "norms": copy.deepcopy(self.norms)}
 
@@ -83,7 +84,7 @@ class Project:
         p.data["consumers"] = copy.deepcopy(raw.get("data", {}).get("consumers", []))
         p.meta.update(copy.deepcopy(raw.get("meta", {})))
         p.over = dict(raw.get("overrides", {}))
-        for attr in ("selection", "elements", "added", "comments", "pipes", "issues", "tasks", "norms"):
+        for attr in ("selection", "elements", "added", "shifts", "comments", "pipes", "issues", "tasks", "norms"):
             setattr(p, attr, copy.deepcopy(raw.get(attr, getattr(p, attr))))
         return p
 

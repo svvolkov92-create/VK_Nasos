@@ -16,7 +16,7 @@ from .result import ERROR, INFO, WARN, Check, Option, Position, PumpGroup, Resul
 from .rules import RuleError, Rules
 from .schema import CONS, FIELDS, READY_ZONE, SEG, ZONE, visible
 from .select import ZONE as REC_ZONE
-from .select import meter_option, pump_curve, pump_option
+from .select import meter_option, pump_curve, pump_option, statuses
 from .units import LS, M3H, M_PER_MPA, elev, fmt, sig
 
 P_ATM = 101325.0
@@ -36,6 +36,7 @@ class Calc:
 
     def check(self, level: str, code: str, title: str, actual: str = "", limit: str = "", ref: str = "", hint: str = "",
               page: str = "") -> None:
+        page = "fire" if page == "aupt" else page            # АУПТ — на странице «Пожаротушение»
         self.r.journal.append(Check(level, code, title, actual, limit, ref, hint, page))
 
     def val(self, key: str, section: str, title: str, fam: str, value: float | None, nd: int = 2) -> float:
@@ -519,11 +520,15 @@ class Calc:
             self.check(ERROR if low else WARN, g.key + ":bad", f"{g.title}: выбранный {ch.rec['model']} не подходит", "; ".join(ch.reasons), f"{fmt(g.q / g.n_work / M3H, 1)} м³/ч; {fmt(g.h, 1)} м", "ТЗ, раздел 9", "Выберите другой насос.", "select")
         if curve is None:
             self.check(WARN, g.key + ":curve", f"{g.title}: у {ch.rec['model']} в базе нет кривой Q–H", "только номинальная точка", "≥ 5 точек", "ТЗ, раздел 5", "Внесите кривую из каталога или проверьте по графику изготовителя.", "db")
-        elif ch.metrics["zone"] is not None and not REC_ZONE[0] <= ch.metrics["zone"] <= REC_ZONE[1]:
+        elif ch.rec.get("approx"):
+            self.check(WARN, g.key + ":approx", f"{g.title}: кривая {ch.rec['model']} приближённая", "построена по диапазону паспорта", "таблица или график изготовителя", "ТЗ, раздел 5", "Проверьте рабочую точку в программе подбора изготовителя и внесите кривую в базу.", "select")
+        if curve and ch.metrics["zone"] is not None and not REC_ZONE[0] <= ch.metrics["zone"] <= REC_ZONE[1]:
             self.check(WARN, g.key + ":zone", f"{g.title}: рабочая точка вне рекомендуемой зоны", f"{fmt(ch.metrics['zone'] * 100, 0)} % номинальной подачи", f"{fmt(REC_ZONE[0] * 100, 0)}…{fmt(REC_ZONE[1] * 100, 0)} %", "ТЗ, раздел 9", "Измените число рабочих насосов или марку.", "select")
         if g.p_motor and g.p_shaft / 1000 > g.p_motor:
             self.check(WARN, g.key + ":motor", f"{g.title}: оценка мощности на валу больше двигателя", fmt(g.p_shaft / 1000) + " кВт", fmt(g.p_motor, 2, True) + " кВт", "", "Уточните КПД по каталогу.", "select")
         self.npsh(g, ch.rec, h_gar, q1)
+        if not ch.rec.get("pn"):
+            x.setdefault("no_pn", []).append((f"{ch.rec['model']} ({g.sysm})", h_top + g.dead))
         pn = (ch.rec.get("pn") or 16) / 10 * M_PER_MPA
         x.setdefault("pn_checks", []).append((g.title, h_top + g.dead, min(pn, float(d["pref"]["pn"]) / 10 * M_PER_MPA, g.pressure.pn / 10 * M_PER_MPA)))
         return pos
@@ -709,6 +714,8 @@ class Calc:
             self.check(WARN, "prv:loss", "Потери в регуляторе давления в напоры не включены", "не учтены", "по Kv регулятора", "ТЗ, раздел 5", "Подберите регулятор по расходу и перепаду и добавьте его потери в «Потери в обвязке насосной».", "ps")
         if x["reservoir"]:
             self.check(WARN, "res:volume", "Объём резервуара программа не считает", "не рассчитан", "", "СП 30.13330.2020, раздел 14", "Определите регулирующий и пожарный объём отдельным расчётом.", "tu")
+        if x.get("no_pn"):
+            self.check(WARN, "pump:pn0", "В базе не указано рабочее давление насосов", "; ".join(f"{t}: до {fmt(h / M_PER_MPA, 2)} МПа" for t, h in x["no_pn"]), "PN корпуса и фланцев", "ТЗ, п. 4.10", "Уточните у изготовителя исполнение по давлению. Расчёт принял PN16.", "select")
         un = self.r.x.get("unverified_equipment", [])
         if un:
             self.check(WARN, "db:unverified", f"Использованы непроверенные записи базы: {len(un)}", ", ".join(sorted(set(un))), "«проверено»", "ТЗ, раздел 5", "Сверьте с каталогом и отметьте запись в базе.", "db")
@@ -773,9 +780,20 @@ def compute(p: Project, norms: Norms, db: EquipDB, rules: Rules) -> Result:
     except RuleError as e:
         c.check(ERROR, "rules", "Ошибка в таблице правил", str(e), "", "ТЗ, п. 6.2", "Исправьте условие в справочнике правил.", "rules")
     if c.r.ok:
-        from .scheme import build
+        from .scheme import build, overlaps
         c.r.x["db_pipes"] = [a for a in db.items("pipe") if a["mat"] == p.data["pref"]["mat"]]
+        # арматура и баки базы: по ним видно, проверена ли запись, и находится та же серия другого диаметра
+        rows = db.con.execute("SELECT maker, model, mass, article, verified FROM equipment WHERE kind NOT IN ('pump', 'meter', 'pipe')")
+        base = c.r.x["base"] = {(a or "", b): {"model": b, "mass": m, "code": s or "", "verified": bool(v)} for a, b, m, s, v in rows}
         c.r.scheme = build(p, c.r, rules)
+        c.r.x["status"] = statuses(c.r, base)
+        if p.shifts:
+            bad = overlaps(c.r.scheme)
+            if bad:
+                c.check(WARN, "layout:overlap", f"После сдвига мышью на схеме есть наложения: {len(bad)}", "; ".join(f"{a} ↔ {b}" for a, b in bad[:2]), "", "", "Отодвиньте подписи или верните их на место двойным щелчком в режиме «Двигать».", "scheme")
+        old = [q for q, t in c.r.x["status"].items() if t == "old"]
+        if old:
+            c.check(WARN, "spec:old", f"Подбор арматуры устарел: изменился диаметр, позиций {len(old)}", "поз. " + ", ".join(old), "", "", "Выберите марку заново на странице «Подбор оборудования».", "select")
     c.r.rules = list({(a["title"], a["result"], a["where"]): a for a in rules.applied}.values())
     order = {ERROR: 0, WARN: 1, INFO: 2}
     c.r.journal.sort(key=lambda a: order[a.level])

@@ -4,8 +4,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import QDate, QEvent, Qt, Signal
-from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtCore import QDate, QEvent, QPointF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu, QPushButton, QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget
 
 from vkcore.excelio import read
 from vkcore.project import ASSUMED, SET
@@ -13,6 +14,7 @@ from vkcore.schema import F, Group, visible
 from vkcore.units import UNITS, fmt
 
 from .state import State
+from .style import C
 
 
 def label(text: str, name: str = "", wrap: bool = False) -> QLabel:
@@ -139,19 +141,23 @@ class Edit(QWidget):
         if self.w.property("st") == "bad":
             set_st(self.w, "")
             self.put(self.value)              # неверный ввод не принят: вернуть прежнее значение
+        elif self.f.kind == "num" and set(self.w.text()) - set("0123456789,.- "):
+            self.put(self.value)              # «6 бар» или «2×180+40» — показать результат
 
 
 class Form(QFrame):
     """Карточка группы полей проекта."""
 
-    def __init__(self, st: State, group: Group, title: bool = True):
+    def __init__(self, st: State, group: Group, title: bool = True, compact: bool = False):
+        """compact — для карточки поверх схемы: узкие подписи, без отметок статуса."""
         super().__init__()
-        self.setObjectName("card")
+        self.setObjectName("plain" if compact else "card")
+        self.compact = compact
         self.st, self.group = st, group
         self.rows: dict[str, tuple[QLabel, Edit, QPushButton, F]] = {}
         g = QGridLayout(self)
-        g.setContentsMargins(16, 12, 16, 14)
-        g.setHorizontalSpacing(12)
+        g.setContentsMargins(*((0, 0, 0, 0) if compact else (16, 12, 16, 14)))
+        g.setHorizontalSpacing(8 if compact else 12)
         g.setVerticalSpacing(7)
         g.setColumnStretch(1, 1)
         n = 0
@@ -160,8 +166,8 @@ class Form(QFrame):
             n = 1
         for f in group.fields:
             t = label(f.title + (" *" if f.required else ""), wrap=True)
-            t.setMinimumWidth(170)
-            t.setMaximumWidth(300)
+            t.setMinimumWidth(120 if compact else 170)
+            t.setMaximumWidth(140 if compact else 300)
             if f.help:
                 t.setToolTip(f.help)
             e = Edit(f)
@@ -177,6 +183,7 @@ class Form(QFrame):
             self.rows[f.key] = (t, e, chip, f)
             n += 1
         st.replaced.connect(self.reload)
+        st.changed.connect(self.sync)
         self.reload()
 
     def set(self, key: str, v: Any) -> None:
@@ -190,16 +197,24 @@ class Form(QFrame):
             e.put(self.st.project.data[g][k])
         self.marks()
 
+    def sync(self) -> None:
+        """То же поле могли поменять в другом месте — в карточке на схеме или на другой странице."""
+        for key, (_, e, _, _) in self.rows.items():
+            g, k = key.split(".")
+            if e.value != self.st.project.data[g][k]:
+                e.put(self.st.project.data[g][k])
+        self.marks()
+
     def marks(self) -> None:
         d = self.st.project.data
         for key, (t, e, chip, f) in self.rows.items():
             g, k = key.split(".")
             show, v, s = visible(f, d), d[g][k], self.st.project.status(key)
-            for w in (t, e, chip):
+            for w in (t, e):
                 w.setVisible(show)
             empty = v in (None, "")
             set_st(e.w, "miss" if empty and f.required else ASSUMED if s == ASSUMED and not empty and f.kind not in ("bool",) else "")
-            chip.setVisible(show and not empty and f.kind != "bool" and bool(s))
+            chip.setVisible(show and not self.compact and not empty and f.kind != "bool" and bool(s))
             chip.setText(s)
             set_st(chip, s)
             src = self.st.project.meta.get(key, {}).get("source", "")
@@ -271,7 +286,6 @@ class Table(QTableWidget):
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
 
     def fill(self, rows: list[list[Any]], colors: dict[int, str] | None = None, data: list[Any] | None = None, keep: bool = True) -> None:
-        from PySide6.QtGui import QColor
         cur = self.currentRow() if keep else -1
         pos = self.verticalScrollBar().value()
         self.blockSignals(True)
@@ -299,6 +313,73 @@ class Table(QTableWidget):
         return it.data(Qt.ItemDataRole.UserRole) if it else None
 
 
+# рисунки кнопок на сетке 18×18: ломаные и окружности (x, y, r)
+ICONS: dict[str, list[tuple]] = {
+    "layers": [((9, 3), (16, 7), (9, 11), (2, 7), (9, 3)), ((2, 11), (9, 15), (16, 11))], "move": [((9, 2), (9, 16)), ((2, 9), (16, 9)), ((7, 4), (9, 2), (11, 4)), ((7, 14), (9, 16), (11, 14)), ((4, 7), (2, 9), (4, 11)), ((14, 7), (16, 9), (14, 11))],
+    "status": [(9, 9, 6.5), ((6, 9), (8, 11), (12, 7))], "plus": [((4, 9), (14, 9)), ((9, 4), (9, 14))], "minus": [((4, 9), (14, 9))], "fit": [((3, 7), (3, 3), (7, 3)), ((11, 3), (15, 3), (15, 7)), ((15, 11), (15, 15), (11, 15)), ((7, 15), (3, 15), (3, 11))],
+    "window": [((10, 3), (15, 3), (15, 8)), ((15, 3), (9, 9)), ((13, 10), (13, 15), (3, 15), (3, 5), (8, 5))], "find": [(8, 8, 5), ((12, 12), (16, 16))], "gear": [((2, 5), (10, 5)), (12, 5, 2), ((14, 5), (16, 5)), ((2, 13), (4, 13)), (6, 13, 2), ((8, 13), (16, 13))],
+    "undo": [((6, 3), (3, 6), (6, 9)), ((3, 6), (11, 6), (14, 8), (14, 12), (11, 14), (7, 14))], "redo": [((12, 3), (15, 6), (12, 9)), ((15, 6), (7, 6), (4, 8), (4, 12), (7, 14), (11, 14))], "data": [((3, 4), (15, 4)), ((3, 9), (15, 9)), ((3, 14), (15, 14))],
+    "split": [((2, 3), (16, 3), (16, 15), (2, 15), (2, 3)), ((9, 3), (9, 15))], "scheme": [((2, 3), (16, 3), (16, 15), (2, 15), (2, 3)), ((4, 9), (7, 9)), (9, 9, 2), ((11, 9), (14, 9))], "x": [((5, 5), (13, 13)), ((13, 5), (5, 13))],
+}
+
+
+def icon(name: str, color: str = "") -> QIcon:
+    pm = QPixmap(36, 36)
+    pm.fill(Qt.GlobalColor.transparent)
+    q = QPainter(pm)
+    q.setRenderHint(QPainter.RenderHint.Antialiasing)
+    q.scale(2, 2)
+    q.setPen(QPen(QColor(color or C.INK), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    for p in ICONS[name]:
+        if isinstance(p[0], tuple):
+            q.drawPolyline(QPolygonF([QPointF(*a) for a in p]))
+        else:
+            q.drawEllipse(QPointF(p[0], p[1]), p[2], p[2])
+    q.end()
+    return QIcon(pm)
+
+
+class RowButton(QPushButton):
+    """Строка списка во всю ширину: длинный текст сокращается, целиком — в подсказке."""
+
+    def __init__(self, text: str, fn: Callable[[], Any], ic: QIcon | None = None):
+        super().__init__()
+        self.setObjectName("row")
+        self.full = text
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setToolTip(text)
+        self.setAccessibleName(text)
+        if ic:
+            self.setIcon(ic)
+        self.clicked.connect(lambda: fn())
+
+    def resizeEvent(self, e: Any) -> None:
+        self.setText(self.fontMetrics().elidedText(self.full, Qt.TextElideMode.ElideRight, self.width() - (46 if not self.icon().isNull() else 24)))
+        super().resizeEvent(e)
+
+
+class IconButton(QToolButton):
+    """Кнопка с рисунком; рисунок перекрашивается при смене темы."""
+
+    def __init__(self, name: str, tip: str, fn: Callable[[], Any] | None = None, check: bool = False, menu: QMenu | None = None):
+        super().__init__()
+        self.setObjectName("ic")
+        self.name_ = name
+        self.setToolTip(tip)
+        self.setAccessibleName(tip)
+        self.setCheckable(check)
+        self.setIconSize(QSize(18, 18))
+        self.paint_icon()
+        if menu:
+            self.setMenu(menu)
+            self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        if fn:
+            self.clicked.connect(lambda: fn())
+
+    def paint_icon(self) -> None:
+        self.setIcon(icon(self.name_))
+
+
 def tool(text: str, fn: Callable[[], Any] | None = None, menu: QMenu | None = None, tip: str = "") -> QToolButton:
     b = QToolButton()
     b.setText(text)
@@ -311,4 +392,4 @@ def tool(text: str, fn: Callable[[], Any] | None = None, menu: QMenu | None = No
     return b
 
 
-__all__ = ["Edit", "Form", "Page", "Table", "Combo", "QEvent", "button", "label", "tool", "set_st"]
+__all__ = ["IconButton", "RowButton", "icon", "Edit", "Form", "Page", "Table", "Combo", "QEvent", "button", "label", "tool", "set_st"]

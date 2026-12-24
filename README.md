@@ -8,8 +8,8 @@
 
 | Папка | Что внутри |
 | --- | --- |
-| `vkcore/` | Расчётное ядро, без интерфейса: `flows` расходы, `hydraulics` трубы, `pumps` насосы, `engine` расчёт объекта, `select` подбор, `rules` правила схемы, `scheme` единая модель схемы и раскладка, `sheet` лист, `dxf`, `docs`, `excelio`, `equipdb` |
-| `vkapp/` | Окно на PySide6 (Qt 6) |
+| `vkcore/` | Расчётное ядро, без интерфейса: `flows` расходы, `hydraulics` трубы, `pumps` насосы, `engine` расчёт объекта, `select` подбор, `rules` правила схемы, `scheme` единая модель схемы и раскладка, `sheet` лист, `dxf`, `docs`, `excelio`, `equipdb`, `info` карточка элемента, `diff` журнал правок |
+| `vkapp/` | Окно на PySide6 (Qt 6): `window`, `nav` этапы, `preview` и `view` живая схема, `pages_*` страницы, `dialogs` настройки и поиск |
 | `data/` | Нормы, правила, база, шаблоны DOCX, шрифт, руководство. При первом запуске копируются в папку базы |
 | `tools/` | Скрипты, из которых собраны нормы, база, примеры, шаблоны и значок |
 | `examples/` | Дом с двумя зонами, дом с одной зоной, объект без насосов |
@@ -34,7 +34,7 @@ python main.py --selftest отчёт.txt                          # провер
 ```bat
 pip install -e .[dev]
 pyinstaller installer/vk.spec --noconfirm --distpath build/dist --workpath build/work
-makensis /DVERSION=0.1.1 /DROOT=%CD% /DDIST=%CD%\build\dist\VK-Konstruktor /DOUT=%CD%\setup.exe installer\setup.nsi
+makensis /DVERSION=0.2.0 /DROOT=%CD% /DDIST=%CD%\build\dist\VK-Konstruktor /DOUT=%CD%\setup.exe installer\setup.nsi
 ```
 
 Каждый push в `main` собирает установщик в GitHub Actions на Windows и публикует его в [Releases](https://github.com/svvolkov92-create/VK_Nasos/releases/latest). На Linux — `installer/build.sh` (Wine + Windows-Python + NSIS).
@@ -43,4 +43,6 @@ makensis /DVERSION=0.1.1 /DROOT=%CD% /DDIST=%CD%\build\dist\VK-Konstruktor /DOUT
 ## База и шаблоны
 
 Описание полей — в `data/guide.html`. Вид оборудования и его поля заданы в `vkcore/equipdb.py` (`COMMON`, `EXTRA`).
+Новые записи каталога добавляются в `tools/build_equipment.py` отдельным выпуском (`CATALOG`): у пользователей они допишутся
+в базу при первом запуске новой версии, свои записи и правки останутся.
 Условия правил — выражения над величинами из `engine.py` (`names`); код в них не исполняется.

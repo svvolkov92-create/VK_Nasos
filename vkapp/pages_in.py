@@ -1,6 +1,7 @@
 """Страницы исходных данных: потребители и зоны (остальные — просто формы по описанию)."""
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from typing import Any
 
@@ -203,10 +204,11 @@ class ZonesPage(Page):
     def drop(self, j: int) -> None:
         p = self.st.project
         del p.data["zones"][j]
-        for name in ("over", "selection", "elements"):                  # ключи следующих зон сдвигаются — ручные правки зон сбрасываем
-            box = getattr(p, name)
-            for k in [k for k in box if k.startswith("zone") and int(k[4:].split(":")[0].split(".")[0]) >= j]:
-                del box[k]
+        for box in (p.over, p.selection, p.elements, p.shifts):          # ключи следующих зон сдвигаются — ручные правки зон сбрасываем
+            for k in list(box):
+                m = re.search(r"(?:^|:)zone(\d+)", k)
+                if m and int(m[1]) >= j:
+                    del box[k]
         self.st.touch()
         self.rebuild()
 

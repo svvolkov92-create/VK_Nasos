@@ -4,8 +4,10 @@
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import combinations, product
 from typing import Any
 
 from . import font
@@ -65,6 +67,24 @@ class Seg:
     sysm: str
     dn: float | None = None
     q: float | None = None
+    mod: str = ""                  # модуль схемы
+
+
+@dataclass
+class Mov:
+    """Что можно двигать мышью: модуль, подпись, выноска. rect — где лежит сейчас."""
+    id: str
+    title: str
+    rect: tuple[float, float, float, float]
+
+
+@dataclass
+class Mod:
+    """Часть схемы: узел или насосная группа."""
+    key: str
+    title: str
+    rect: tuple[float, float, float, float]
+    keys: set[str]
 
 
 @dataclass
@@ -76,6 +96,7 @@ class Txt:
     al: str = "BL"                 # B/M/T + L/C/R
     rot: int = 0
     layer: str = "TEXT"
+    id: str = ""                   # к чему привязан сдвиг мышью
 
     def rect(self) -> tuple[float, float, float, float]:
         w, h = font.width(self.s, self.h), self.h
@@ -116,6 +137,8 @@ class Scheme:
     marks: list[tuple[str, float, float, int, dict]] = field(default_factory=list)      # служебные блоки: точки, стрелки, отметки
     spec: list[SpecRow] = field(default_factory=list)
     chains: dict[str, str] = field(default_factory=dict)
+    movs: list[Mov] = field(default_factory=list)
+    mods: list[Mod] = field(default_factory=list)
 
     def bounds(self) -> tuple[float, float, float, float]:
         rs = [e.rect() for e in self.els] + [t.rect() for t in self.txts]
@@ -128,18 +151,52 @@ class Scheme:
         return next((e for e in self.els if e.key == key), None)
 
 
+Row = tuple[float, float, Callable[[float, float], float], str, str]
+
+
 class Builder:
     def __init__(self, p: Project, r: Result, rules: Rules):
         self.p, self.d, self.r, self.rules = p, p.data, r, rules
         self.s = Scheme()
         self.pn = float(p.data["pref"]["pn"])
+        self.mod = "inlet"
+        self.ids: dict[str, int] = {}
+        self.marks: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.base: dict[tuple[str, str], dict[str, Any]] = r.x.get("base", {})
 
     # ------------------------------------------------------------ примитивы
-    def text(self, s: str, x: float, y: float, h: float = H, al: str = "BL", rot: int = 0) -> None:
-        self.s.txts.append(Txt(s, x, y, h, al, rot))
+    def shift(self, key: str) -> tuple[float, float]:
+        a = self.p.shifts.get(key)
+        return (float(a[0]), float(a[1])) if a else (0.0, 0.0)
+
+    def text(self, s: str, x: float, y: float, h: float = H, al: str = "BL", rot: int = 0, key: str = "") -> None:
+        """key — имя для сдвига мышью. По умолчанию модуль и слова подписи: числа меняются при каждом пересчёте."""
+        if not key:
+            words = re.sub(r"[^A-Za-zА-Яа-яЁё ]+", "", s).strip()[:24]
+            key = f"t:{self.mod}:{words}"
+            n = self.ids[key] = self.ids.get(key, 0) + 1
+            key += f":{n}" if n > 1 else ""
+        dx, dy = self.shift(key)
+        t = Txt(s, x + dx, y + dy, h, al, rot, id=key)
+        self.s.txts.append(t)
+        self.s.movs.append(Mov(key, s, t.rect()))
 
     def pipe(self, pts: list[Pt], sysm: str, dn: float | None = None, q: float | None = None) -> None:
-        self.s.segs.append(Seg(pts, sysm, dn, q))
+        self.s.segs.append(Seg(pts, sysm, dn, q, self.mod))
+
+    def module(self, key: str, title: str, draw: Callable[..., Any], *args: Any, move: bool = True) -> Any:
+        """Рисует часть схемы и запоминает её границы и состав."""
+        s, was = self.s, self.mod
+        n = len(s.els), len(s.segs), len(s.txts)
+        self.mod = key
+        out = draw(*args)
+        self.mod = was
+        part = Scheme(els=s.els[n[0]:], segs=s.segs[n[1]:], txts=s.txts[n[2]:])
+        if part.els:
+            s.mods.append(Mod(key, title, part.bounds(), {e.key for e in part.els}))
+            if move:
+                s.movs.append(Mov("m:" + key, title, s.mods[-1].rect))
+        return out
 
     def dot(self, x: float, y: float) -> None:
         self.s.marks.append(("UZEL", x, y, 0, {}))
@@ -147,11 +204,30 @@ class Builder:
     def put(self, e: El) -> El:
         """Ставит элемент с учётом правок инженера: марка, изготовитель, масса, примечание."""
         ed = self.p.elements.get(e.key, {})
-        for k in ("model", "maker", "mass", "note", "code"):
-            if ed.get(k) not in (None, ""):
-                setattr(e, k, ed[k])
+        if ed:
+            self.marks.setdefault((e.node, e.name, e.note), self.same_size(e, ed))
+        e.params["own"] = (e.node, e.name, e.note)
         self.s.els.append(e)
         return e
+
+    def same_size(self, e: El, ed: dict[str, Any]) -> dict[str, Any]:
+        """Диаметр изменился после подбора: если в базе есть та же серия нового размера, берём её."""
+        was, model = ed.get("dn"), str(ed.get("model") or "")
+        if was and e.dn and was != e.dn and model.endswith(f"DN{was:g}"):
+            rec = self.base.get((ed.get("maker") or "", model.removesuffix(f"{was:g}") + f"{e.dn:g}"))
+            if rec:
+                return {**ed, **rec, "dn": e.dn}
+        return ed
+
+    def apply_marks(self) -> None:
+        """Марка, изготовитель, масса и примечание — общие у всех одинаковых элементов узла, и у добавившихся позже тоже."""
+        for e in self.s.els:
+            ed = self.marks.get(e.params.pop("own"), {})
+            for k in ("model", "maker", "mass", "note", "code"):
+                if ed.get(k) not in (None, ""):
+                    setattr(e, k, ed[k])
+            if ed.get("dn"):
+                e.params["picked_dn"] = ed["dn"]
 
     def removed(self, key: str) -> bool:
         return bool(self.p.elements.get(key, {}).get("removed"))
@@ -179,7 +255,7 @@ class Builder:
         d, x = self.d, self.r.x
         n_in = int(d["inlet"]["count"])
         pitch = 60.0
-        ends = [self.inlet(k, -k * pitch, n_in) for k in range(n_in)]
+        ends = [self.module("inlet" + (f"{k + 1}" if k else ""), "Водомерный узел" + (f", ввод {k + 1}" if n_in > 1 else ""), self.inlet, k, -k * pitch, n_in, move=False) for k in range(n_in)]
         x1 = max(ends)
         pipe, q = x["inlet_pipe"], x["q_in"]
         mp = self.main_pipe()
@@ -205,7 +281,7 @@ class Builder:
             run.el(self.simple("prv_main", "REG_DAVL", "Водомерный узел", "Регулятор давления «после себя»", "В1", mp.dn, kind="prv", params={"p_out": 45.0}))
             run.tap(self.gauge("prv_main.pg", "Водомерный узел", "В1", x["h_in_max"]))
         if x["wt"]:
-            self.wt(run)
+            self.module("wt", "Водоподготовка", self.wt, run, move=False)
         if x["reservoir"]:
             run.el(self.valve("res.v", node, "В1", mp.dn))
             run.el(El("res", "REZERVUAR", node, "Резервуар с разрывом струи, с поплавковым клапаном и переливом", "В1", kind="tank", note="объём по расчёту раздела НВ"))
@@ -213,37 +289,71 @@ class Builder:
         xc = run.x + 5
         run.go(5)
         n_col = len(self.collector_rows)
-        y, ys = 0.0, []
-        for k, (height, top, draw) in enumerate(rows[:n_col]):
+        y, ys, at = 0.0, [], []                        # ys — ряды на своих местах, at — с учётом сдвига мышью
+        for k, (height, top, draw, key, title) in enumerate(rows[:n_col]):
             if k:
                 y -= top
+            dx, dy = self.shift("m:" + key)
+            dx = max(dx, 0.0)                          # левее коллектора ряд не поставить
             ys.append(y)
-            draw(xc, y)
+            at.append(y + dy)
+            if dx:
+                self.pipe([(xc, at[-1]), (xc + dx, at[-1])], "В1", mp.dn, q)
+            self.module(key, title, draw, xc + dx, at[-1])
             y -= height
-        if n_col > 1:
-            self.pipe([(xc, 0), (xc, ys[-1])], "В1", mp.dn, q)
-            for yy in ys[:-1]:
-                self.dot(xc, yy)
-        # ряды без связи с коллектором: приямок — под водомерным узлом, остальные — ниже, от левого края
+        lo, hi = min(0.0, *at), max(0.0, *at)
+        if hi > lo:
+            self.pipe([(xc, hi), (xc, lo)], "В1", mp.dn, q)
+            for yy in sorted({0.0, *at}):
+                if (yy < hi) + (yy > lo) + (yy == 0) + (yy in at) > 2:
+                    self.dot(xc, yy)
+        # ряды без связи с коллектором: в свободный столбец под водомерным узлом, вровень с низом схемы; не помещаются — ниже всего
         left = -(n_in - 1) * pitch - 14
+        free = rows[n_col:]
+        fits = self.widths(free)
+        col = [t for t in free if fits[t[3]] < xc - 4]
+        base = y                                        # низ правого столбца
+        for height, _, _, key, _ in reversed(col):
+            at_y = base + height
+            top = next(t[1] for t in col if t[3] == key)
+            if at_y + top > left:                       # до узла учёта не хватает высоты
+                col = []
+                break
+            base = at_y + top
+        base = y
+        for height, top, draw, key, title in reversed(col):
+            dx, dy = self.shift("m:" + key)
+            self.module(key, title, draw, -6 + dx, base + height + dy)
+            base += height + top
         y = min(y, left)
-        for height, top, draw in rows[n_col:]:
-            if draw == self.drain and ys[-1] < left - 60:
-                draw(-6, ys[-1])
+        for height, top, draw, key, title in free:
+            if any(key == t[3] for t in col):
                 continue
+            dx, dy = self.shift("m:" + key)
             y -= top
-            draw(-6, y)
+            self.module(key, title, draw, -6 + dx, y + dy)
             y -= height
         self.merge()
+        self.apply_marks()
         self.number()
         return self.s
+
+    def widths(self, rows: list[Row]) -> dict[str, float]:
+        """Правый край каждого ряда, если начать его у левого края: рисуем на черновике."""
+        out = {}
+        for i, (*_, key, _) in enumerate(rows):
+            b = Builder(self.p, self.r, self.rules)
+            b.db_pipes = self.db_pipes
+            b.rows()[len(self.collector_rows) + i][2](-6, 0.0)
+            out[key] = b.s.bounds()[2]
+        return out
 
     def merge(self) -> None:
         """Соседние куски одной прямой трубы — одна линия: так удобнее править чертёж в CAD."""
         out: list[Seg] = []
         for g in self.s.segs:
             a = out[-1] if out else None
-            if (a and len(a.pts) == len(g.pts) == 2 and (a.sysm, a.dn, a.q) == (g.sysm, g.dn, g.q) and abs(a.pts[1][0] - g.pts[0][0]) < 1e-6
+            if (a and len(a.pts) == len(g.pts) == 2 and (a.sysm, a.dn, a.q, a.mod) == (g.sysm, g.dn, g.q, g.mod) and abs(a.pts[1][0] - g.pts[0][0]) < 1e-6
                     and a.pts[0][1] == a.pts[1][1] == g.pts[0][1] == g.pts[1][1]):
                 a.pts[1] = g.pts[1]
             else:
@@ -336,32 +446,32 @@ class Builder:
         run.go(3)
 
     # ------------------------------------------------------------ ряды справа от коллектора
-    def rows(self) -> list[tuple[float, float, Callable[[float, float], float]]]:
-        """[(высота вниз от оси, запас вверх, рисование)]; сначала ряды от общего коллектора."""
-        out: list[tuple[float, float, Callable[[float, float], float]]] = []
+    def rows(self) -> list[Row]:
+        """[(высота вниз от оси, запас вверх, рисование, имя, заголовок)]; сначала ряды от общего коллектора."""
+        out: list[Row] = []
         d, x = self.d, self.r.x
         for zr in [z for z in self.r.zones if not z.pumped]:
-            out.append((STEP + 11 if self.gvs_closed else 14, 26, lambda a, b, z=zr: self.zone_net(z, a, b)))
+            out.append((STEP + 11 if self.gvs_closed else 14, 26, lambda a, b, z=zr: self.zone_net(z, a, b), f"zone{zr.idx}", f"Зона {zr.n}, от сети"))
         for zr in [z for z in self.r.zones if z.pumped]:
             g = zr.group
             assert g is not None
             k = max(g.n_work + g.n_res, 2)
-            out.append(((k - 1) * STEP + 11, 31, lambda a, b, z=zr: self.zone_pumps(z, a, b)))
+            out.append(((k - 1) * STEP + 11, 31, lambda a, b, z=zr: self.zone_pumps(z, a, b), f"zone{zr.idx}", f"Зона {zr.n}, насосы {g.sysm}"))
         if d["fire"]["on"]:
             g = x.get("fire_group")
             k = max(g.n_work + g.n_res, 2) if g else 1
-            out.append(((k - 1) * STEP + (11 if g else 12), 31 if g else 26, lambda a, b: self.fire(a, b)))
+            out.append(((k - 1) * STEP + (11 if g else 12), 31 if g else 26, lambda a, b: self.fire(a, b), "fire", "Пожарная группа В2" if g else "Отвод В2"))
         if d["aupt"]["on"]:
-            out.append((12, 26, self.aupt))
+            out.append((12, 26, self.aupt, "aupt", "Отвод АУПТ"))
         self.collector_rows = list(out)
         if d["gvs"]["scheme"] == "open" and self.rules.on("gvs_open", x["names"], "ГВС"):
-            out.append((14, 28, lambda a, b: self.open_gvs(a, b, "Т3")))
+            out.append((14, 28, lambda a, b: self.open_gvs(a, b, "Т3"), "t3", "Узел учёта Т3"))
             if x.get("circ"):
-                out.append((14, 28, lambda a, b: self.open_gvs(a, b, "Т4")))
+                out.append((14, 28, lambda a, b: self.open_gvs(a, b, "Т4"), "t4", "Узел учёта Т4"))
         elif x.get("circ_group"):
-            out.append((STEP + 11, 31, self.circ))
+            out.append((STEP + 11, 31, self.circ, "circ", "Циркуляция Т4"))
         if self.rules.on("drain", x["names"], "насосная"):
-            out.append((14, 24, self.drain))
+            out.append((14, 24, self.drain, "drain", "Дренаж"))
         return out
 
     @property
@@ -441,12 +551,12 @@ class Builder:
             br = Run(self, xs, yb, insys, g.branch.dn, q1, node, f"{key}.{i + 1}")
             br.label(f"DN{g.branch.dn:g}", "рабочий" if i < g.n_work else "резервный", 19)
             br.el(self.valve(f"{key}.{i + 1}.v1", node, insys, g.branch.dn))
-            br.el(self.simple(f"{key}.{i + 1}.vb1", "VSTAVKA", node, "Вставка гибкая", insys, g.branch.dn))
+            br.el(self.simple(f"{key}.{i + 1}.vb1", "VSTAVKA", node, "Вставка гибкая", insys, g.branch.dn, kind="flex"))
             br.el(El(f"{key}.{i + 1}.p", "NASOS", node, f"{'Насос' if g.key != 'circ' else 'Насос циркуляционный'}, Q={fmt(q1 / M3H, 1)} м³/ч, H={fmt(g.h, 1)} м, N={fmt(g.p_motor, 2, True) if g.p_motor else '—'} кВт",
                      g.sysm, rec.get("dn") or g.branch.dn, rec.get("pn"), rec.get("model", ""), rec.get("maker", ""), rec.get("doc") or "", mass=rec.get("mass"), kind="pump",
                      note=f"{g.n_work} раб., {g.n_res} рез.", params={"position": g.key, "q": q1, "h": g.h, "n": g.p_motor}))
             br.sysm = g.sysm
-            br.el(self.simple(f"{key}.{i + 1}.vb2", "VSTAVKA", node, "Вставка гибкая", g.sysm, g.branch.dn))
+            br.el(self.simple(f"{key}.{i + 1}.vb2", "VSTAVKA", node, "Вставка гибкая", g.sysm, g.branch.dn, kind="flex"))
             br.el(self.simple(f"{key}.{i + 1}.chk", "KLAPAN_OBR", node, "Клапан обратный", g.sysm, g.branch.dn, kind="check"))
             br.tap(self.gauge(f"{key}.{i + 1}.pg", node, g.sysm, None if h_in is None else h_in + g.h))
             br.el(self.valve(f"{key}.{i + 1}.v2", node, g.sysm, g.branch.dn))
@@ -626,9 +736,16 @@ class Builder:
             if e.block in ("VODOPODG", "REZERVUAR"):
                 a = (x1 - 6, y0 + 2)
             b = (a[0] + 2, y0 - 6.2)
-        self.s.lines.append(Line([a, b, (b[0] + w, b[1])], "VYNOSKA"))
+        key = "c:" + e.key
+        dx, dy = self.shift(key)
+        b = (b[0] + dx, b[1] + dy)
+        near = b if b[0] + w / 2 >= a[0] else (b[0] + w, b[1])         # полка увела влево — линия подходит к её правому концу
+        self.s.lines.append(Line([a, near, (b[0] + w, b[1]) if near is b else b], "VYNOSKA"))
         self.s.marks.append(("UZEL_M", a[0], a[1], 0, {}))
-        self.s.txts.append(Txt(e.pos, b[0] + w / 2, b[1] + 0.7, HT, "BC", layer="VYNOSKA"))
+        t = Txt(e.pos, b[0] + w / 2, b[1] + 0.7, HT, "BC", layer="VYNOSKA", id=key)
+        self.s.txts.append(t)
+        x0, y0, x1, y1 = t.rect()
+        self.s.movs.append(Mov(key, f"Выноска поз. {e.pos}", (min(x0, b[0]), y0 - 0.7, max(x1, b[0] + w), y1)))
 
 
 class Run:
@@ -659,6 +776,7 @@ class Run:
         else:
             self.go(pad)
             e.x, e.y = self.x, self.y
+            e.params.setdefault("q", self.q)
             out = self.b.put(e)
             self.x += SYMS[e.block].length
             self.go(pad)
@@ -674,7 +792,7 @@ class Run:
             self.b.put(e)
             h = e.params.get("h")
             if e.block == "MANOMETR" and h is not None:
-                self.b.text(fmt(max(h, 0) / M_PER_MPA), self.x, self.y + 15.8, al="BC")
+                self.b.text(fmt(max(h, 0) / M_PER_MPA), self.x, self.y + 15.8, al="BC", key="p:" + e.key)
             self.go(TAP)
         self.extra(e.key)
 
@@ -686,7 +804,7 @@ class Run:
                 name = a.get("name") or s.title
                 dn = self.dn
                 e = El(a["key"], a["block"], self.node, f"{name} DN{dn:g} PN{self.b.pn:g}" if s.length and dn else name, self.sysm, dn if s.length else None, self.b.pn if s.length else None, added=True,
-                       kind={"KRAN": "valve", "ZATVOR": "valve", "ZADVIZHKA": "valve", "KLAPAN_OBR": "check", "FILTR": "filter", "MANOMETR": "kip", "DATCHIK": "kip", "REG_DAVL": "prv", "SCHETCHIK": "meter"}.get(a["block"], ""),
+                       kind={"KRAN": "valve", "ZATVOR": "valve", "ZADVIZHKA": "valve", "KLAPAN_OBR": "check", "FILTR": "filter", "MANOMETR": "kip", "DATCHIK": "kip", "REG_DAVL": "prv", "SCHETCHIK": "meter", "VSTAVKA": "flex"}.get(a["block"], ""),
                        tag={"MANOMETR": "PG", "DATCHIK": "TE"}.get(a["block"], ""))
                 self.el(e) if s.length else self.tap(e)
 
@@ -699,6 +817,15 @@ class Run:
         self.go(w)
         if arrow or w > 25:
             self.b.s.marks.append(("STRELKA", self.x, self.y, 0, {}))
+
+
+def overlaps(s: Scheme) -> list[tuple[str, str]]:
+    """Наложения подписей и элементов друг на друга: появляются, если неудачно сдвинуть мышью."""
+    def hit(a: tuple[float, ...], b: tuple[float, ...]) -> bool:
+        return a[0] < b[2] - 0.05 and b[0] < a[2] - 0.05 and a[1] < b[3] - 0.05 and b[1] < a[3] - 0.05
+    el = [(e.name or e.key, e.rect()) for e in s.els]
+    tx = [(t.s, t.rect()) for t in s.txts]
+    return [(a[0], b[0]) for g in (combinations(el, 2), combinations(tx, 2), product(el, tx)) for a, b in g if hit(a[1], b[1])]
 
 
 def build(p: Project, r: Result, rules: Rules) -> Scheme:

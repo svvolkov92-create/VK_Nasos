@@ -1,6 +1,10 @@
 """Единицы. Внутри — СИ: расход м³/с, напор м вод. ст., давление Па, длина м, мощность Вт."""
 from __future__ import annotations
 
+import ast
+import operator
+import re
+
 G = 9.80665
 RHO = 1000.0
 LS = 1e-3                      # л/с → м³/с
@@ -55,7 +59,31 @@ def elev(z: float | None) -> str:
     return s if abs(z) < 5e-4 else ("+" if z > 0 else "−") + s
 
 
-def parse(text: str) -> float:
-    """Число из строки пользователя: запятая или точка, пробелы, минусы разного вида."""
-    t = text.strip().replace(" ", "").replace("\u00a0", "").replace("−", "-").replace("–", "-").replace(",", ".")
-    return float(t)
+OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv, ast.USub: operator.neg, ast.UAdd: operator.pos}
+
+
+def parse(text: str, fam: dict[str, float] | None = None, unit: str | None = None) -> float:
+    """Число или арифметика из строки пользователя: «0,25», «2×180+40». Если задано семейство единиц fam,
+    к числу можно приписать единицу: «6 бар» при единице поля unit = «м» даст 61,2."""
+    t = text.strip().replace("\u00a0", " ").replace("−", "-").replace("–", "-").replace(",", ".")
+    t = re.sub(r"(?<=\d)\s+(?=\d)", "", t)
+    t = re.sub(r"(?<=[\d)\s])[×хx·](?=[\d(\s])", "*", t)
+    if fam and unit in fam:
+        for u in sorted(filter(None, fam), key=len, reverse=True):
+            t = re.sub(r"(\d[\d.]*)\s*" + re.escape(u) + r"(?![\w/])", lambda m, u=u: f"({m[1]}*{fam[u] / fam[unit]!r})", t, flags=re.I)
+
+    def ev(n: ast.expr) -> float:
+        if isinstance(n, ast.Constant) and type(n.value) in (int, float):
+            return float(n.value)
+        if isinstance(n, ast.BinOp) and type(n.op) in OPS:
+            return OPS[type(n.op)](ev(n.left), ev(n.right))
+        if isinstance(n, ast.UnaryOp) and type(n.op) in OPS:
+            return OPS[type(n.op)](ev(n.operand))
+        raise ValueError(f"«{text}» — не число")
+    try:
+        v = ev(ast.parse(re.sub(r"(?<![\d.])0+(?=\d)", "", t), mode="eval").body)
+    except (SyntaxError, ZeroDivisionError, OverflowError, RecursionError, MemoryError) as e:
+        raise ValueError(f"«{text}» — не число") from e
+    if v != v or v in (float("inf"), float("-inf")):
+        raise ValueError(f"«{text}» — не число")
+    return v

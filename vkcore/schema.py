@@ -140,6 +140,7 @@ GROUPS: list[Group] = [
         F("pref.mat", "Материал труб насосной", "choice", default="Сталь оцинкованная", options=[(m, m) for m in MATS]),
         F("pref.pn", "Класс давления арматуры, PN", "choice", default=16, options=[(10, "10"), (16, "16"), (25, "25")]),
         F("pref.joint", "Вид соединений", "text"),
+        F("pref.format", "Формат листа схемы", "choice", default="auto", options=[("auto", "наименьший подходящий"), *((t, "не меньше " + t) for t in ("А3", "А2", "А1", "А2×3", "А0"))]),
     ]),
 ]
 ZONE = [

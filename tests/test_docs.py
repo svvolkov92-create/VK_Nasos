@@ -11,6 +11,7 @@ from vkcore.charts import pump_chart
 from vkcore.equipdb import EquipDB, EquipError
 from vkcore.project import Project, ProjectError
 from vkcore.rules import RuleError, evaluate
+from vkcore.units import fmt
 
 
 def accept(p, r):
@@ -62,7 +63,7 @@ def test_task_revisions(env, tmp_path):
     files, _ = docs.write_tasks(p, env.run(p), tpl, tmp_path)
     assert p.tasks["ЭОМ"]["rev"] == 1 and p.tasks["РСО"]["rev"] == 0
     t = words(next(f for f in files if "ЭОМ" in f.name))
-    assert "было — стало" in t and "1,5" in t and "изменение 1" in t
+    assert "было — стало" in t and "2,2" in t and "изменение 1" in t
 
 
 def test_docs_share_one_pump(env):
@@ -74,7 +75,7 @@ def test_docs_share_one_pump(env):
     assert r.scheme.el("zone1.1.p").model == model
     assert next(s for s in r.scheme.spec if "zone1.1.p" in s.keys).qty == 3
     assert model in dict((k, v) for k, _, v in docs.questionnaires(p, r)[1][1])["ref"]
-    assert dict((k, v) for k, _, v in docs.tasks(p, r)["ЭОМ"])["zone1.p"] == str(g.p_motor).replace(".", ",")
+    assert dict((k, v) for k, _, v in docs.tasks(p, r)["ЭОМ"])["zone1.p"] == fmt(g.p_motor, 2, True)
 
 
 def test_unknown_stays_empty(env):
@@ -190,7 +191,7 @@ def test_db_content(env):
     for m in env.db.items("meter"):
         assert m["qmin"] < m["qexp"] < m["qmax"] and m["s"] > 0 and not m["verified"]
     pumps = env.db.items("pump")
-    assert {a["maker"] for a in pumps} == {"CNP", "Ридан"}
+    assert {a["maker"] for a in pumps} == {"CNP", "Ридан", "Wilo", "Антарус"} and not any(a["verified"] for a in pumps)
     for a in pumps:
         if a.get("qh"):
             assert len(a["qh"]) >= 3 and all(x[1] >= y[1] - 0.5 for x, y in zip(a["qh"], a["qh"][1:], strict=False)), a["model"]

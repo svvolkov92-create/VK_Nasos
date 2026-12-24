@@ -46,18 +46,15 @@ def read(f: F, v: Any, unit: str | None = None) -> Any:
             if s2.lower() in (str(t).lower(), str(o).lower()):
                 return o
         raise ValueError(f"«{s}» нет в списке: {', '.join(t for _, t in f.options)}")
-    try:
-        x = parse(s)
-    except ValueError:
-        raise ValueError(f"«{s}» — не число") from None
-    if f.kind == "int":
-        if x != int(x):
-            raise ValueError(f"«{s}» — нужно целое число")
-        return int(x)
     fam = UNITS[f.unit]
     u = (unit or "").strip() or next(iter(fam))
     if u not in fam:
         raise ValueError(f"единица «{u}» не подходит: {', '.join(k or 'без единицы' for k in fam)}")
+    x = parse(s, fam, u)
+    if f.kind == "int":
+        if x != int(x):
+            raise ValueError(f"«{s}» — нужно целое число")
+        return int(x)
     return x * fam[u]
 
 

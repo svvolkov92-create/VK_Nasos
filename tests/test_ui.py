@@ -124,44 +124,282 @@ def test_override_and_undo(env, win):
     assert not win.st.project.over
 
 
+def click(win, item, button=Qt.MouseButton.LeftButton):
+    """Щелчок мышью по элементу или по точке схемы."""
+    v = win.preview.view
+    win.app.processEvents()
+    c = v._rect(item).center() if hasattr(item, "block") else v._p(*item)
+    QTest.mouseClick(v, button, pos=(c * v.scale + v.off).toPoint())
+
+
 def test_pick_pump(env, win):
     two(env, win)
     win.go("select")
-    win.sel.go("zone1")
-    assert win.sel.shown[0].ok
-    win.sel.t.selectRow(1)
-    model = win.sel.shown[1].rec["model"]
-    win.sel.pick()
+    s = win.sel
+    s.go("zone1")
+    assert s.shown[0].ok and s.pos.item(s.pos.currentRow(), 0).text() == win.st.result.scheme.el("zone1.1.p").pos
+    s.t.selectRow(1)
+    model = s.shown[1].rec["model"]
+    s.pick()
     win.st.flush()
     assert win.st.result.positions["zone1"].by_user and win.st.result.scheme.el("zone1.1.p").model == model
-    assert not win.sel.pic.pixmap().isNull()
-    win.sel.auto()
+    assert not s.pic.pixmap().isNull()
+    s.auto()
     win.st.flush()
     assert not win.st.result.positions["zone1"].by_user
 
 
-def test_click_and_edit_scheme(env, win):
+def test_select_maker_and_filters(env, win):
     two(env, win)
-    v = win.preview.view
-    win.app.processEvents()
-    e = win.st.result.scheme.el("in1.f")
-    c = v._rect(e).center()
-    QTest.mouseClick(v, Qt.MouseButton.LeftButton, pos=QPointF(c * v.scale + v.off).toPoint())
-    assert win.sch.el and win.sch.el.key == "in1.f"
-    n = len(win.st.result.scheme.els)
-    win.sch.add()
+    win.go("select")
+    s = win.sel
+    s.set_maker(s.maker.findData("Wilo"))
     win.st.flush()
-    assert len(win.st.result.scheme.els) == n + 1
-    win.sch.pick(win.st.result.scheme.el("in1.f"))
-    win.sch.eds["model"].setText("ФМФ")
-    win.sch.eds["model"].editingFinished.emit()
-    win.sch.remove()
+    assert {win.st.result.positions[k].chosen.rec["maker"] for k in ("zone0", "zone1", "fire")} == {"Wilo"}
+    s.go("fire")
+    n = len(s.shown)
+    s.f_maker.setCurrentIndex(s.f_maker.findData("CNP"))
+    assert 0 < len(s.shown) < n and {o.rec["maker"] for o in s.shown} == {"CNP"}
+    s.only.setChecked(False)
+    assert any(not o.ok for o in s.shown)
+    s.flt.setCurrentIndex(s.flt.findData("arm"))
+    assert 0 < s.pos.rowCount() < len(win.st.result.scheme.spec)
+
+
+def test_select_armature(env, win):
+    two(env, win)
+    win.go("select")
+    s = win.sel
+    s.go("in1.chk")
+    i = next(i for i, o in enumerate(s.shown) if o.rec["model"] == "NRV EF DN40")
+    s.t.selectRow(i)
+    s.pick()
     win.st.flush()
-    assert win.st.result.scheme.el("in1.f") is None
+    e = win.st.result.scheme.el("in1.chk")
+    assert (e.maker, e.model, e.code) == ("Danfoss", "NRV EF DN40", "065B8228") and s.t.item(i, 0).text() == "●"
+    s.fill_empty()
+    win.st.flush()
+    assert win.st.result.scheme.el("zone0.1.v1").model and win.st.result.scheme.el("in1.chk").model == "NRV EF DN40"
+    # своя марка: вписать и запомнить в базе
+    s.go("in1.f")
+    s.eds["model"].setText("ФМФ-40")
+    s.eds["model"].editingFinished.emit()
+    win.st.flush()
+    s.to_base()
+    assert any(r["model"] == "ФМФ-40" and r["dn"] == 40 for r in win.st.db.items("filter"))
+
+
+def test_card_edits_scheme(env, win):
+    """Щелчок по элементу открывает карточку; правки в ней сразу видны на схеме."""
+    two(env, win)
+    win.go("tu")
+    card, r = win.preview.card, win.st.result
+    click(win, r.scheme.el("in1.f"))
+    assert card.isVisible() and card.key == "in1.f" and win.key == "tu"          # страница не сменилась
+    n = len(r.scheme.els)
+    card.add("KRAN")
+    win.st.flush()
+    assert len(win.st.result.scheme.els) == n + 1 and card.isVisible()
+    card.eds["model"].setText("ФМФ")
+    card.eds["model"].editingFinished.emit()
+    win.st.flush()
+    assert win.st.result.scheme.el("in1.f").model == "ФМФ"
+    card.remove()
+    win.st.flush()
+    assert win.st.result.scheme.el("in1.f") is None and not card.isVisible()
+    win.go("scheme")
     win.sch.list.setCurrentRow(0)
     win.sch.restore()
     win.st.flush()
     assert win.st.result.scheme.el("in1.f")
+
+
+def test_card_pump_quick_edit(env, win):
+    two(env, win)
+    win.go("ps")
+    card = win.preview.card
+    click(win, win.st.result.scheme.el("zone1.1.p"))
+    i = next(i for i, o in enumerate(card.opts) if o and o["maker"] == "Wilo")
+    card.choose(i)
+    win.st.flush()
+    assert win.st.result.positions["zone1"].by_user and win.st.result.scheme.el("zone1.1.p").maker == "Wilo"
+    card.choose(0)
+    e = card.form.rows["ps.n_work"][1]
+    type_in(e, "3")
+    win.st.flush()
+    assert not win.st.result.positions["zone1"].by_user and win.st.result.scheme.el("zone1.4.p")
+    assert field(win, "ps", "ps.n_work").value == 3                                # поле на странице то же
+    assert "Изменилось" in win.preview.toast.text() and win.preview.view.fresh
+    win.preview.escape()
+    assert not card.isVisible()
+
+
+def test_card_pipe(env, win):
+    two(env, win)
+    s = next(s for s in win.st.result.scheme.segs if s.mod == "zone0" and s.q and abs(s.pts[0][0] - s.pts[-1][0]) > 25 and s.pts[0][1] == s.pts[-1][1])
+    (x0, y), (x1, _) = s.pts[0], s.pts[-1]
+    win.preview.whole()
+    v = win.preview.view
+    x = next(x for x in range(int(x0) + 1, int(x1)) if v.at(v._p(x, y) * v.scale + v.off) is None)
+    click(win, (x, y))
+    assert win.preview.card.isVisible() and win.preview.card.head.text().startswith("Трубопровод В1") and v.pipe is not None
+
+
+def test_drag_module(env, win):
+    """Протяжка мышью: пока тянут — схема перекладывается, отпустили — сдвиг в проекте, одна правка в журнале."""
+    two(env, win)
+    win.set_mode("scheme")
+    pr, v = win.preview, win.preview.view
+    pr.b_move.setChecked(True)
+    pr.set_moving()
+    win.app.processEvents()
+    m = next(m for m in win.st.result.scheme.movs if m.id == "m:zone1")
+    x0 = win.st.result.scheme.el("zone1.1.p").x
+    a = (v._p(m.rect[0] + 1, m.rect[1] + 1) * v.scale + v.off).toPoint()
+    assert v.mov_at(QPointF(a)).id == "m:zone1"
+    n, scale = len(win.st.history), v.scale
+    QTest.mousePress(v, Qt.MouseButton.LeftButton, pos=a)
+    from PySide6.QtCore import QEvent, QPoint
+    from PySide6.QtGui import QMouseEvent
+    for k in (10, 25, 40):
+        q = QPointF(a + QPoint(k, 0))
+        win.app.sendEvent(v, QMouseEvent(QEvent.Type.MouseMove, q, v.mapToGlobal(q), Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+    assert win.st.result.scheme.el("zone1.1.p").x > x0 and len(win.st.history) == n
+    QTest.mouseRelease(v, Qt.MouseButton.LeftButton, pos=a + QPoint(40, 0))
+    dx = win.st.project.shifts["m:zone1"][0]
+    assert dx == pytest.approx(40 / scale, abs=1) and len(win.st.history) == n + 1
+    win.st.undo()
+    assert not win.st.project.shifts and win.st.result.scheme.el("zone1.1.p").x == x0
+    win.st.undo(False)
+    v.restored.emit("m:zone1")
+    assert not win.st.project.shifts
+    pr.escape()
+    assert not v.moving
+
+
+def test_view_tools(env, win):
+    two(env, win)
+    pr = win.preview
+    pr.b_stat.setChecked(True)
+    pr.draw_status()
+    assert pr.view.status["in1.chk"] == "none" and "нет марки" in pr.toast.text()
+    pr.layer("kip", False)
+    assert "kip" in pr.view.hidden and pr.view.at(pr.view._rect(win.st.result.scheme.el("in1.pg1")).center() * pr.view.scale + pr.view.off) is None
+    pr.layer("kip", True)
+    assert not pr.view.hidden
+    k = pr.view.scale
+    pr.view.focus_mod("fire")
+    assert pr.view.zone == "fire" and pr.view.scale > k
+    pr.escape()
+    assert pr.view.zone is None and pr.view.scale == pytest.approx(k)
+    pr.set_format("А1")
+    win.st.flush()
+    assert pr.pages[0].fmt == "А1"
+
+
+def test_modes_steps_and_progress(env, win):
+    two(env, win)
+    win.go("tu")
+    assert win.preview.isVisible() and win.data.isVisible()
+    win.set_mode("scheme")
+    assert not win.data.isVisible()
+    win.go("bld")
+    assert win.data.isVisible()                                                     # режим у каждой страницы свой
+    win.go("tu")
+    assert not win.data.isVisible()
+    win.set_mode("split")
+    win.go("obj")
+    win.step(1)
+    assert win.key == "bld"
+    assert win.nav.states["tu"][0] == "ok" and win.nav.stages[0].text(1) == "4/4"
+    win.st.project.set("tu.h_gar", None)
+    win.st.touch()
+    win.st.flush()
+    assert win.nav.states["tu"] == ("err", 1) and win.nav.stages[0].text(1) == "3/4"
+    assert any(p == "tu" for _, _, p in __import__("vkapp.nav", fromlist=["left"]).left(win.st.project, win.st.result))
+
+
+def test_search(env, win):
+    two(env, win)
+    items = win.commands()
+    fn = next(f for k, t, f in items if t == "Гарантированный напор, хоз.-питьевой")
+    fn()
+    assert win.key == "tu"
+    fn = next(f for k, t, f in items if t.startswith("Клапан обратный"))
+    fn()
+    assert win.key == "select" and win.sel.el().block == "KLAPAN_OBR"
+    from vkapp.dialogs import Search
+    d = Search(win, items)
+    d.edit.setText("гарант напор")
+    assert d.list.count() == 2
+    d.edit.setText("нет такого поля")
+    assert d.list.count() == 0
+    d.deleteLater()
+
+
+def test_history_dialog(env, win):
+    from vkapp.dialogs import History
+    two(env, win)
+    for v in (45, 50, 55):
+        win.st.project.set("tu.h_gar", float(v))
+        win.st.touch()
+    win.st.flush()
+    d = History(win.st, win)
+    assert d.list.count() == 4 and "50 м → 55 м" in d.list.item(0).text()
+    d.list.setCurrentRow(2)
+    d.back()
+    assert win.st.project.data["tu"]["h_gar"] == 45 and len(win.st.history) == 1 and len(win.st.future) == 2
+    d = History(win.st, win)
+    d.list.setCurrentRow(0)
+    d.back()
+    assert win.st.project.data["tu"]["h_gar"] == 55
+
+
+def test_settings(env, win):
+    from vkapp.dialogs import Settings
+    from vkapp.style import C
+    d = Settings(win.st, win)
+    d.c_theme.setCurrentIndex(d.c_theme.findData("dark"))
+    d.c_theme.activated.emit(d.c_theme.currentIndex())
+    assert C.dark and win.st.cfg["theme"] == "dark"
+    d.c_theme.setCurrentIndex(d.c_theme.findData("light"))
+    d.c_theme.activated.emit(d.c_theme.currentIndex())
+    assert not C.dark
+    d.defs["obj.gip"].w.setText("Иванов")
+    d.defs["obj.gip"].w.textEdited.emit("Иванов")
+    p = win.st.new_project()
+    assert p.data["obj"]["gip"] == "Иванов"
+    d.deleteLater()
+
+
+def test_home(env, win):
+    from vkapp.widgets import RowButton
+    win.go("home")
+    assert {b.full for b in win.home.findChildren(RowButton)} >= {"Без насосов", "Дом с двумя зонами"}
+    two(env, win)
+    win.app.processEvents()
+    assert any("Число струй" in b.full for b in win.home.findChildren(RowButton) if b.isVisible())
+
+
+def test_scheme_window(env, win):
+    two(env, win)
+    win.scheme_window()
+    o = win.other.preview
+    assert o.pages and o.view.pic is not None
+    win.st.project.set("ps.n_work", 1)
+    win.st.touch()
+    win.st.flush()
+    assert o.pages[0].scheme.el("zone0.3.p") is None
+
+
+def test_units_in_field(env, win):
+    two(env, win)
+    e = field(win, "tu", "tu.h_gar")
+    type_in(e, "4,5 бар")
+    win.st.flush()
+    assert win.st.project.data["tu"]["h_gar"] == pytest.approx(45.887, abs=1e-2)
+    e.w.editingFinished.emit()
+    assert e.w.text() == "45,887"
 
 
 def test_comments_then_issue(env, win, tmp_path, monkeypatch):

@@ -1,8 +1,10 @@
 """Папки программы: встроенные данные и рабочая база (своя или общая сетевая)."""
 from __future__ import annotations
 
+import logging
 import os
 import shutil
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -27,13 +29,23 @@ def user_dir() -> Path:
 
 
 def seed(folder: Path) -> list[str]:
-    """Наполняет папку базы недостающими файлами; существующие не трогает."""
+    """Наполняет папку базы недостающими файлами; существующие не трогает, в базу оборудования дописывает новые записи поставки."""
     folder.mkdir(parents=True, exist_ok=True)
     done = []
     for name in SHARED:
         if not (folder / name).exists():
             shutil.copyfile(data_dir() / name, folder / name)
             done.append(name)
+    from .equipdb import EquipDB
+    db = EquipDB(folder / "equipment.sqlite")
+    try:
+        n = db.update_from(data_dir() / "equipment.sqlite")
+        if n:
+            done.append(f"оборудование: добавлено записей {n}")
+    except sqlite3.OperationalError:                       # общая база только для чтения или занята: работаем с тем, что есть
+        logging.getLogger("vk").warning("каталог не обновлён", exc_info=True)
+    finally:
+        db.close()
     (folder / "fonts").mkdir(exist_ok=True)
     (folder / "templates").mkdir(exist_ok=True)
     for t in (data_dir() / "templates").glob("*.docx"):

@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import pumps as P
-from .result import Option, PumpGroup
+from .result import Option, Position, PumpGroup, Result
 from .units import M3H, fmt
 
 BIG = 2.0               # напор выше требуемого во столько раз — насос заведомо велик
@@ -65,8 +65,8 @@ def pump_option(rec: dict, g: PumpGroup, h_in_max: float) -> Option:
         pw = P.at([[q * M3H, w] for q, w in rec["qn"]], q1)
         eta = P.RHO * P.G * q1 * m["hp"] / (pw * 1000) if pw and m.get("hp") else None
     m["eta"] = eta
-    # порядок: есть кривая → в рекомендуемой зоне → наибольший КПД (если известен) → наименьшая мощность → запас
-    rank = (curve is None, round(off, 1), -(eta or 0), rec.get("n") or 1e9, m.get("margin", 9.0))
+    # порядок: есть кривая → она табличная → в рекомендуемой зоне → наибольший КПД (если известен) → наименьшая мощность → запас
+    rank = (curve is None, bool(rec.get("approx")), round(off, 1), -round(eta or 0, 2), rec.get("n") or 1e9, m.get("margin", 9.0))
     return Option(rec, not reasons, reasons, m, rank)
 
 
@@ -90,3 +90,107 @@ def meter_option(rec: dict, q_avg: float, q_max: float, q_fire: float, q_min: fl
     fire_ok = q_fire <= 0 or (dhf <= l2 and q_max + q_fire <= rec["qmax"] * M3H)
     m = {"dh": dh, "dh_fire": dhf, "lim": l1, "lim_fire": l2, "fire_ok": fire_ok, "low": low, "blind": blind, "thr": thr}
     return Option(rec, not reasons, reasons, m, (blind, low, not fire_ok, rec["dn"], dh))
+
+
+def verdict(o: Option, kind: str) -> str:
+    """Вывод по варианту одной строкой — для таблиц программы и протокола."""
+    if not o.ok:
+        return "; ".join(o.reasons)
+    m, r = o.metrics, o.rec
+    if kind == "meter":
+        return "; ".join(["подходит"] + (["пожарный расход — через обводную линию"] if not m["fire_ok"] else []) + (["мин. расход ниже Qmin"] if m["low"] else []))
+    out = ["подходит"]
+    if not r.get("qh"):
+        out = ["проверить по графику изготовителя"]
+    elif r.get("approx"):
+        out.append("кривая приближённая")
+    z = m.get("zone")
+    if z and not ZONE[0] <= z <= ZONE[1]:
+        out.append(f"вне зоны: {fmt(z * 100, 0)} % номинала")
+    if not r.get("pn"):
+        out.append("PN уточнить")
+    return "; ".join(out)
+
+
+# ---------------------------------------------------------------- арматура, баки, вставки: таблица из базы
+VTYPE = {"KRAN": "кран", "ZATVOR": "затвор", "ZADVIZHKA": "задвижка"}
+STATUS = {"ok": "подобрано", "pre": "предварительно", "bad": "не подходит", "old": "устарело", "none": "нет марки"}
+
+
+def candidates(items: list[dict], e: Any, all_dn: bool = False) -> list[Option]:
+    """Записи базы для элемента схемы e. Потери — по Kv и расходу участка."""
+    if e.kind == "pump":                                   # дренажный насос: его параметры — в опросном листе
+        return []
+    out = []
+    need_v = (e.params.get("v") or 0) * 1000
+    q = (e.params.get("q") or 0) / M3H
+    for r in items:
+        if e.kind == "tank":
+            if e.block != "BAK":
+                continue
+        elif e.dn and r.get("dn") != e.dn and not all_dn:
+            continue
+        why = []
+        if e.dn and r.get("dn") and r["dn"] != e.dn:
+            why.append(f"DN{r['dn']:g} вместо DN{e.dn:g}")
+        if e.pn and r.get("pn") and r["pn"] < e.pn:
+            why.append(f"PN{r['pn']:g} ниже PN{e.pn:g}")
+        if e.block in VTYPE and r.get("vtype") and r["vtype"] != VTYPE[e.block]:
+            why.append(f"это {r['vtype']}, на схеме {VTYPE[e.block]}")
+        if need_v and (r.get("v") or 0) < need_v:
+            why.append(f"объём меньше {fmt(need_v, 0)} л")
+        dh = (q / r["kv"]) ** 2 * 1e5 / (P.RHO * P.G) if r.get("kv") and q else r["s"] * (q / 3.6) ** 2 if r.get("s") and q else None
+        out.append(Option(r, not why, why, {"dh": dh}, (r.get("v") or 0, dh if dh is not None else 9.0, r.get("mass") or 1e6)))
+    out.sort(key=lambda o: (not o.ok, o.rank))
+    return out
+
+
+def element_edit(e: Any, rec: dict) -> dict[str, Any]:
+    """Что записать в правки элемента, когда выбрана запись базы. dn — чтобы заметить, что диаметр потом изменился."""
+    return {"title": e.name, "model": rec["model"], "maker": rec.get("maker") or "", "mass": rec.get("mass"), "code": rec.get("article") or "", "dn": e.dn}
+
+
+def fill_empty(elements: dict[str, dict], r: Result, items: Any) -> int:
+    """Ставит лучшую подходящую запись базы всем позициям без марки. Изготовитель — тот, что уже выбран для этого вида."""
+    s, n = r.scheme, 0
+    used = {e.kind: e.maker for e in s.els if e.maker and e.kind not in ("pump", "meter")}
+    for row in s.spec:
+        e = s.el(row.keys[0])
+        if row.model or e.kind in ("pump", "meter", "kip", "") or (e.kind == "tank" and not e.params.get("v")):
+            continue                                       # бак без расчётного объёма программа не выбирает
+        ok = [o for o in candidates(items(e.kind), e) if o.ok]
+        ok.sort(key=lambda o: o.rec.get("maker") != used.get(e.kind))
+        if ok:
+            used.setdefault(e.kind, ok[0].rec.get("maker"))
+            for k in row.keys:
+                elements.setdefault(k, {}).update(element_edit(s.el(k), ok[0].rec))
+            n += 1
+    return n
+
+
+def position_status(q: Position) -> str:
+    c = q.chosen
+    if c is None:
+        return "none"
+    if not c.ok:
+        return "bad"
+    return "ok" if c.rec.get("verified") and not c.rec.get("approx") and (q.kind != "pump" or c.rec.get("qh")) else "pre"
+
+
+def statuses(r: Result, base: dict[tuple[str, str], dict]) -> dict[str, str]:
+    """Статус подбора по позициям спецификации. base: (изготовитель, марка) → запись базы."""
+    out = {}
+    for row in r.scheme.spec:
+        e = r.scheme.el(row.keys[0])
+        q = r.positions.get(e.params.get("position", ""))
+        dn = e.params.get("picked_dn")
+        if q:
+            out[row.pos] = position_status(q)
+        elif not e.model:
+            out[row.pos] = "none"
+        elif dn and e.dn and dn != e.dn:
+            out[row.pos] = "old"
+        else:
+            rec = base.get((e.maker, e.model))
+            out[row.pos] = "pre" if rec and not rec["verified"] else "ok"
+    return out

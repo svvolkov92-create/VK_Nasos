@@ -2,36 +2,45 @@
 from __future__ import annotations
 
 import logging
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QSize, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
-from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QMainWindow, QMenu, QMessageBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 
 from vkcore import APP, VERSION, excelio, font, paths
 from vkcore.project import Project, ProjectError
-from vkcore.result import ERROR, WARN
+from vkcore.result import ERROR
+from vkcore.schema import visible
 
+from .dialogs import History, Search, Settings
+from .nav import ORDER, Nav
+from .pages_home import HomePage
 from .pages_in import ConsumersPage, G, ZonesPage
-from .pages_out import CalcPage, DocsPage, JournalPage, Preview, SchemePage, SelectPage
+from .pages_out import CalcPage, DocsPage, JournalPage, SchemePage
 from .pages_ref import DbPage, NormsPage, RulesPage
+from .pages_select import SelectPage
+from .preview import Preview, SchemeWindow, fill_makers
 from .state import State
-from .style import ERR, MUT, OK, WRN
-from .widgets import Form, Page, button, label, tool
+from .style import C, apply
+from .update import Checker
+from .widgets import Form, IconButton, Page, button, label, tool
 
 log = logging.getLogger("vk")
 EXT = "Проект ВК-Конструктора (*.vkproj)"
 SUBS = {"tu": "Напор из ТУ обязательно привяжите к отметке.", "inlet": "DN можно задать или поручить программе.", "fire": "Число струй программа сверяет с табл. 7.1 СП 10.13130, решение подтверждаете вы.", "gvs": "Теплообменник и тепловую схему считает раздел ТМ.",
         "ps": "Группа насосов ставится на каждую зону, которой не хватает напора сети.", "wt": "Технологию очистки программа не подбирает."}
-WIDE = {"select", "journal", "db", "norms", "rules"}            # этим страницам нужна ширина: схема скрывается
+REF = {"db", "norms", "rules"}                                  # справочники: схема им не нужна
+MODES = {"select": "data", "journal": "data", "calc": "split"}  # как открывать страницу в первый раз; остальные — «вместе»
 
 
 class Stack(QStackedWidget):
     """Ширину задаёт разделитель, а не самая широкая из скрытых страниц."""
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(430, 300)
+        return QSize(430, 200)
 
 
 class Window(QMainWindow):
@@ -42,6 +51,8 @@ class Window(QMainWindow):
         self.setWindowIcon(QIcon(str(paths.data_dir() / "icon.ico")))
         self.resize(1480, 900)
         self.setMinimumSize(QSize(1080, 640))
+        self.key = "home"
+        self.other: SchemeWindow | None = None
         root = QWidget()
         v = QVBoxLayout(root)
         v.setContentsMargins(0, 0, 0, 0)
@@ -49,35 +60,44 @@ class Window(QMainWindow):
         v.addWidget(self.top())
         row = QHBoxLayout()
         row.setSpacing(0)
-        self.nav = QListWidget()
-        self.nav.setObjectName("nav")
-        self.nav.setFixedWidth(206)
+        self.nav = Nav()
         row.addWidget(self.nav)
         self.sp = QSplitter()
+        self.data = QWidget()
+        d = QVBoxLayout(self.data)
+        d.setContentsMargins(0, 0, 0, 0)
+        d.setSpacing(0)
         self.stack = Stack()
+        d.addWidget(self.stack, 1)
+        d.addWidget(self.foot())
         self.preview = Preview(st)
-        self.sp.addWidget(self.stack)
+        self.sp.addWidget(self.data)
         self.sp.addWidget(self.preview)
-        self.sp.setSizes([570, 700])
         self.sp.setChildrenCollapsible(False)
         self.sp.setStretchFactor(0, 2)
         self.sp.setStretchFactor(1, 3)
+        self.place()
         row.addWidget(self.sp, 1)
         v.addLayout(row, 1)
         self.setCentralWidget(root)
-        self.pages: dict[str, tuple[int, QListWidgetItem]] = {}
+        self.pages: dict[str, int] = {}
+        self.titles: dict[str, str] = {}
         self.build_pages()
         self.stat = label("")
         self.statusBar().addWidget(self.stat, 1)
         self.statusBar().addPermanentWidget(label(f"{APP} {VERSION}", "sub"))
-        self.nav.currentItemChanged.connect(self.turn)
-        self.preview.view.picked.connect(self.picked)
-        self.preview.view.opened.connect(lambda e: self.go("scheme"))
+        self.nav.chosen.connect(self.turn)
+        self.preview.view.opened.connect(lambda e: self.to_select(e.key) if e.name else None)
+        self.preview.ask_select.connect(self.to_select)
+        self.preview.ask_window.connect(self.scheme_window)
+        self.sel.shown_el.connect(lambda k: self.preview.view.select(k, True))
         st.changed.connect(self.status)
         st.dirty_changed.connect(self.title)
-        for keys, fn in (("Ctrl+S", self.save), ("Ctrl+O", self.open), ("Ctrl+N", self.new), ("Ctrl+Z", lambda: st.undo()), ("Ctrl+Y", lambda: st.undo(False)), ("Ctrl+Shift+S", self.save_as)):
+        for keys, fn in (("Ctrl+S", self.save), ("Ctrl+O", self.open), ("Ctrl+N", self.new), ("Ctrl+Z", lambda: st.undo()), ("Ctrl+Y", lambda: st.undo(False)), ("Ctrl+Shift+S", self.save_as), ("Ctrl+K", self.search),
+                         ("Ctrl+H", self.history), ("Ctrl+,", self.settings), ("Ctrl+Shift+W", self.scheme_window), ("Esc", self.preview.escape)):
             QShortcut(QKeySequence(keys), self, activated=fn)
-        self.go("obj")
+        QApplication.styleHints().colorSchemeChanged.connect(lambda _: self.apply_style() if st.cfg.get("theme") == "system" else None)
+        self.go("home")
         st.recompute()
         self.title()
 
@@ -93,20 +113,45 @@ class Window(QMainWindow):
         h.addWidget(logo)
         self.m_file = QMenu(self)
         self.m_file.aboutToShow.connect(self.fill_file)
-        self.m_set = QMenu(self)
-        self.m_set.aboutToShow.connect(self.fill_set)
-        h.addWidget(tool("Файл", menu=self.m_file))
+        h.addWidget(tool("Файл ▾", menu=self.m_file))
         h.addWidget(button("Сохранить", self.save))
-        h.addWidget(tool("↶", lambda: self.st.undo(), tip="Отменить (Ctrl+Z)"))
-        h.addWidget(tool("↷", lambda: self.st.undo(False), tip="Повторить (Ctrl+Y)"))
+        h.addWidget(IconButton("undo", "Отменить (Ctrl+Z). Журнал правок — Ctrl+H", lambda: self.st.undo()))
+        h.addWidget(IconButton("redo", "Повторить (Ctrl+Y)", lambda: self.st.undo(False)))
         self.name = label("", "h2")
         h.addSpacing(8)
         h.addWidget(self.name, 1)
-        self.b_prev = button("Скрыть схему", self.toggle)
-        h.addWidget(self.b_prev)
-        h.addWidget(tool("Настройки", menu=self.m_set))
+        self.b_upd = button("", lambda: None, "chip")
+        self.b_upd.hide()
+        h.addWidget(self.b_upd)
+        h.addWidget(IconButton("find", "Найти поле, позицию или действие (Ctrl+K)", self.search))
+        h.addWidget(IconButton("gear", "Настройки (Ctrl+,)", self.settings))
+        self.modes = QButtonGroup(self)
+        seg = QHBoxLayout()
+        seg.setSpacing(0)
+        self.b_mode: dict[str, IconButton] = {}
+        for k, t in (("data", "Только данные"), ("split", "Данные и схема вместе"), ("scheme", "Только схема")):
+            b = IconButton(k, t, lambda k=k: self.set_mode(k), check=True)
+            self.modes.addButton(b)
+            seg.addWidget(b)
+            self.b_mode[k] = b
+        h.addLayout(seg)
         h.addWidget(button("Выпустить документы", lambda: self.go("docs"), "pri"))
         return f
+
+    def foot(self) -> QWidget:
+        """Полоса под страницей: чего не хватает и переход к соседним шагам."""
+        w = QWidget()
+        w.setObjectName("foot")
+        h = QHBoxLayout(w)
+        h.setContentsMargins(14, 6, 14, 6)
+        self.b_back = button("← Назад", lambda: self.step(-1))
+        self.b_next = button("Дальше →", lambda: self.step(1))
+        self.miss = label("", "sub")
+        h.addWidget(self.b_back)
+        h.addWidget(self.miss, 1)
+        h.addWidget(self.b_next)
+        self.footer = w
+        return w
 
     def build_pages(self) -> None:
         st = self.st
@@ -117,72 +162,166 @@ class Window(QMainWindow):
                 p.box.addWidget(Form(st, G[k], len(keys) > 1))
             p.box.addStretch(1)
             return p
+        self.home = HomePage(st)
         self.calc, self.sel, self.sch, self.jour, self.docs = CalcPage(st), SelectPage(st), SchemePage(st), JournalPage(st), DocsPage(st)
         self.db, self.norms, self.rules = DbPage(st), NormsPage(st), RulesPage(st)
         items: list[tuple[str, str, Any]] = [
-            ("", "Исходные данные", None), ("obj", "Объект", form("obj")), ("bld", "Здание", form("bld")), ("tu", "Технические условия", form("tu")), ("inlet", "Вводы", form("inlet")), ("zones", "Зоны", ZonesPage(st)), ("cons", "Потребители", ConsumersPage(st)),
+            ("home", "Обзор", self.home), ("obj", "Объект", form("obj")), ("bld", "Здание", form("bld")), ("tu", "Технические условия", form("tu")), ("inlet", "Вводы", form("inlet")), ("zones", "Зоны", ZonesPage(st)), ("cons", "Потребители", ConsumersPage(st)),
             ("gvs", "ГВС и циркуляция", form("gvs")), ("fire", "Пожаротушение", form("fire")), ("wt", "Водоподготовка", form("wt")), ("ps", "Насосная", form("ps")), ("room", "Помещение", form("room")), ("pref", "Предпочтения", form("pref")),
-            ("", "Результат", None), ("calc", "Расчёт", self.calc), ("select", "Подбор оборудования", self.sel), ("scheme", "Состав схемы", self.sch), ("journal", "Журнал проверок", self.jour), ("docs", "Документы", self.docs),
-            ("", "Справочники", None), ("db", "База оборудования", self.db), ("norms", "Нормы", self.norms), ("rules", "Правила схемы", self.rules)]
+            ("calc", "Расчёт", self.calc), ("select", "Подбор оборудования", self.sel), ("scheme", "Правки схемы", self.sch), ("journal", "Журнал проверок", self.jour), ("docs", "Документы", self.docs),
+            ("db", "База оборудования", self.db), ("norms", "Нормы", self.norms), ("rules", "Правила схемы", self.rules)]
         for key, title, w in items:
-            it = QListWidgetItem(title)
-            if w is None:
-                it.setFlags(Qt.ItemFlag.NoItemFlags)
-            else:
-                it.setData(Qt.ItemDataRole.UserRole, key)
-                self.pages[key] = (self.stack.addWidget(w), it)
-            self.nav.addItem(it)
-        self.sch.ask_select.connect(lambda k: (self.go("select"), self.sel.go(k)))
+            self.pages[key] = self.stack.addWidget(w)
+            self.titles[key] = title
+        self.nav.build(self.titles)
+        self.home.go.connect(self.go)
+        self.home.act.connect(lambda kind, f: self.example(f) if kind == "example" else self.open(f))
         self.jour.go.connect(self.go)
         self.docs.go.connect(self.go)
-        # списки изготовителей в «Предпочтениях» — из базы
-        assert st.db is not None
-        form_ = self.pages["pref"][0]
-        for key, kind in (("pref.pump", "pump"), ("pref.meter", "meter")):
-            cb = self.stack.widget(form_).findChild(Form).rows[key][1]
-            cb.quiet = True
-            for m in sorted({r["maker"] for r in st.db.items(kind) if r["maker"]}):
-                cb.w.addItem(m, m)
-            cb.quiet = False
+        fill_makers(st, self.stack.widget(self.pages["pref"]).findChild(Form))
 
+    # ---------------------------------------------------------------- страницы и режимы
     def go(self, key: str) -> None:
         if key in self.pages:
-            self.nav.setCurrentItem(self.pages[key][1])
+            self.nav.go(key)
 
-    def turn(self, it: QListWidgetItem | None) -> None:
-        if it and it.data(Qt.ItemDataRole.UserRole):
-            key = it.data(Qt.ItemDataRole.UserRole)
-            self.st.flush()
-            self.stack.setCurrentIndex(self.pages[key][0])
-            self.preview.setVisible(key not in WIDE and not self.st.cfg.get("hide_scheme"))
-            self.b_prev.setEnabled(key not in WIDE)
+    def turn(self, key: str) -> None:
+        self.st.flush()
+        self.key = key
+        self.stack.setCurrentIndex(self.pages[key])
+        self.show_mode()
+        i = ORDER.index(key) if key in ORDER else -1
+        self.footer.setVisible(key not in REF)
+        self.b_back.setEnabled(i > 0)
+        self.b_next.setVisible(i < len(ORDER) - 1)
+        self.b_next.setText(f"Дальше: {self.titles[ORDER[i + 1]]} →" if i < len(ORDER) - 1 else "")
+        self.hint()
 
-    def toggle(self) -> None:
-        self.st.cfg["hide_scheme"] = not self.st.cfg.get("hide_scheme")
+    def step(self, d: int) -> None:
+        i = ORDER.index(self.key) if self.key in ORDER else -1
+        if 0 <= i + d < len(ORDER):
+            self.go(ORDER[i + d])
+
+    def hint(self) -> None:
+        s, n = self.nav.states.get(self.key, ("", 0))
+        self.miss.setText(f"Мешает расчёту: {n}" if s == "err" else f"Требует внимания: {n}" if s == "warn" and n else "")
+
+    @property
+    def mode(self) -> str:
+        return "data" if self.key in REF else self.st.cfg.get("modes", {}).get(self.key, MODES.get(self.key, "split"))
+
+    def set_mode(self, m: str) -> None:
+        self.st.cfg.setdefault("modes", {})[self.key] = m
         self.st.save_cfg()
-        self.b_prev.setText("Показать схему" if self.st.cfg["hide_scheme"] else "Скрыть схему")
-        self.turn(self.nav.currentItem())
+        self.show_mode()
 
-    def picked(self, e: Any) -> None:
-        self.sch.pick(e)
-        if e:
-            self.go("scheme")
+    def show_mode(self) -> None:
+        m = self.mode
+        self.data.setVisible(m != "scheme")
+        self.preview.setVisible(m != "data")
+        for k, b in self.b_mode.items():
+            b.setChecked(k == m)
+            b.setEnabled(self.key not in REF or k == "data")
+
+    def place(self) -> None:
+        """Схема справа от данных или под ними."""
+        below = self.st.cfg.get("place") == "below"
+        self.sp.setOrientation(Qt.Orientation.Vertical if below else Qt.Orientation.Horizontal)
+        self.sp.setSizes([400, 420] if below else [560, 690])
+
+    def scheme_window(self) -> None:
+        if self.other is None:
+            self.other = SchemeWindow(self.st, self)
+            self.other.preview.ask_select.connect(self.to_select)
+            self.other.preview.view.opened.connect(lambda e: self.to_select(e.key) if e.name else None)
+        self.other.show()
+        self.other.raise_()
+        self.other.activateWindow()
+
+    def to_select(self, key: str) -> None:
+        self.go("select")
+        if self.mode == "scheme":
+            self.set_mode("data")
+        self.sel.go(key)
+
+    def apply_style(self) -> None:
+        app = QApplication.instance()
+        apply(app, self.st.cfg.get("theme", "light"), self.st.cfg.get("accent", "orange"))
+        for w in app.allWidgets():
+            if isinstance(w, IconButton):
+                w.paint_icon()
+        self.st.style += 1
+        self.st.changed.emit()
 
     def status(self) -> None:
         r = self.st.result
         e, w = r.count(ERROR), len(r.open_warnings(self.st.project.comments))
-        color = ERR if e else WRN if w else OK
+        color = C.ERR if e else C.WRN if w else C.OK
         self.stat.setText(f"<span style='color:{color}'>●</span> " + (f"Ошибок: {e}. " if e else "Ошибок нет. ") + (f"Предупреждений без комментария: {w}." if w else "Предупреждений без комментария нет.")
-                          + (f" <span style='color:{MUT}'>Счётчик {r.x['meter']['model']}; насосных групп: {len(r.groups)}.</span>" if r.ok else "")
-                          + ("" if self.preview.view.gost else f" <span style='color:{WRN}'>Нет шрифта GOST type B: Настройки → указать файл.</span>"))
-        self.pages["journal"][1].setText("Журнал проверок" + (f"  {e} ош." if e else f"  {r.count(WARN)}" if r.count(WARN) else ""))
+                          + (f" <span style='color:{C.MUT}'>Счётчик {r.x['meter']['model']}; насосных групп: {len(r.groups)}.</span>" if r.ok else "")
+                          + ("" if self.preview.view.gost else f" <span style='color:{C.WRN}'>Нет шрифта GOST type B: Настройки → База и шрифт.</span>"))
+        self.nav.refresh(self.st.project, r)
+        self.hint()
         self.title()
 
     def title(self) -> None:
         p = self.st.project
         t = " · ".join(a for a in (p.data["obj"]["code"], p.data["obj"]["name"]) if a) or "Новый проект"
         self.name.setText(t + ("  • не сохранено" if self.st.dirty else ""))
+        self.name.setToolTip(str(p.path or "Файл ещё не сохранён"))
         self.setWindowTitle(f"{p.path.name if p.path else t} — {APP}")
+
+    # ---------------------------------------------------------------- окна
+    def settings(self) -> None:
+        Settings(self.st, self).exec()
+
+    def history(self) -> None:
+        self.st.flush()
+        History(self.st, self).exec()
+
+    def search(self) -> None:
+        Search(self, self.commands()).exec()
+
+    def commands(self) -> list[tuple[str, str, Any]]:
+        """Всё, что можно найти по Ctrl+K."""
+        out: list[tuple[str, str, Any]] = [("страница", t, lambda k=k: self.go(k)) for k, t in self.titles.items()]
+        d = self.st.project.data
+        for k in self.pages:
+            for f in self.stack.widget(self.pages[k]).findChildren(Form):
+                out += [("поле, " + self.titles[k], a.title, lambda k=k, f=f, a=a: self.focus_field(k, f, a.key)) for a in f.group.fields if visible(a, d)]
+        s = self.st.result.scheme
+        if s:
+            out += [(f"поз. {r.pos}, {r.node}", r.name + (f" — {r.maker} {r.model}" if r.model else ""), lambda r=r: self.to_select(r.keys[0])) for r in s.spec]
+        return out + [("действие", t, fn) for t, fn in (("Выпустить документы", lambda: self.go("docs")), ("Сохранить", self.save), ("Сохранить как", self.save_as), ("Открыть проект", self.open), ("Новый проект", self.new), ("Настройки", self.settings),
+                                                        ("Журнал правок", self.history), ("Схема в отдельном окне", self.scheme_window), ("Весь лист", self.preview.whole), ("Выгрузить данные в Excel", self.xl_out), ("Загрузить данные из Excel", self.xl_in))]
+
+    def focus_field(self, page: str, form: Form, key: str) -> None:
+        self.go(page)
+        if self.mode == "scheme":
+            self.set_mode("split")
+        w = form.rows[key][1].w
+        w.setFocus()
+        if hasattr(w, "selectAll"):
+            w.selectAll()
+        area = self.stack.currentWidget().findChild(type(self.preview.card.area))
+        if area:
+            area.ensureWidgetVisible(w, 40, 80)
+
+    def auto_update(self) -> None:
+        """Не чаще раза в день и только если не выключено в настройках."""
+        today = date.today().isoformat()
+        if self.st.cfg.get("updates", True) and self.st.cfg.get("checked") != today:
+            self.checker = Checker(self)
+            self.checker.done.connect(lambda res, err: None if err else (self.st.cfg.__setitem__("checked", today), self.st.save_cfg(), self.offer(res)))
+            self.checker.start()
+
+    def offer(self, res: Any) -> None:
+        if res:
+            self.b_upd.setText(f"Есть версия {res['version']}")
+            self.b_upd.setToolTip("Скачать установщик с GitHub")
+            self.b_upd.clicked.disconnect()
+            self.b_upd.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(res["url"])))
+            self.b_upd.show()
 
     # ---------------------------------------------------------------- файл
     def fill_file(self) -> None:
@@ -205,20 +344,12 @@ class Window(QMainWindow):
         m.addAction("Выгрузить данные в Excel…", self.xl_out)
         m.addAction("Загрузить данные из Excel…", self.xl_in)
         m.addSeparator()
+        m.addAction("Журнал правок\tCtrl+H", self.history)
+        m.addAction("Схема в отдельном окне\tCtrl+Shift+W", self.scheme_window)
+        m.addAction("Настройки…\tCtrl+,", self.settings)
+        m.addSeparator()
         m.addAction("Руководство", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(paths.data_dir() / "guide.html"))))
         m.addAction("Выход", self.close)
-
-    def fill_set(self) -> None:
-        m = self.m_set
-        m.clear()
-        a = m.addAction("Режим администратора (правка базы, норм, правил)")
-        a.setCheckable(True)
-        a.setChecked(self.st.admin)
-        a.toggled.connect(self.set_admin)
-        m.addAction("Папка общей базы…", self.base)
-        m.addAction("Открыть папку базы и шаблонов", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.st.base))))
-        m.addAction("Чертёжный шрифт GOST type B: " + ("найден" if self.preview.view.gost else "указать файл…"), self.set_font)
-        m.addAction("Журнал программы", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(paths.user_dir() / "vk.log"))))
 
     def set_font(self) -> None:
         f, _ = QFileDialog.getOpenFileName(self, "Файл шрифта GOST type B", "", "Шрифт (*.ttf)")
@@ -230,7 +361,9 @@ class Window(QMainWindow):
             log.exception("шрифт")
             QMessageBox.critical(self, "Шрифт не установлен", str(e))
             return
-        self.preview.view.load_font()
+        for a in (self.preview, self.other.preview if self.other else None):
+            if a:
+                a.view.load_font()
         self.st.recompute()
 
     def set_admin(self, on: bool) -> None:
@@ -267,7 +400,7 @@ class Window(QMainWindow):
 
     def new(self) -> None:
         if self.leave():
-            self.st.replace(Project())
+            self.st.replace(self.st.new_project())
             self.go("obj")
 
     def based(self) -> None:
@@ -337,6 +470,8 @@ class Window(QMainWindow):
 
     def closeEvent(self, e: Any) -> None:
         if self.leave():
+            if self.other:
+                self.other.close()
             self.st.end_session()
             e.accept()
         else:
