@@ -14,13 +14,13 @@ from PySide6.QtWidgets import QWidget
 from vkcore import font
 from vkcore.dxf import sys_layer
 from vkcore.info import pipe, run_of
-from vkcore.scheme import El, Mov, Seg, Txt
+from vkcore.scheme import El, Line, Mov, Seg, Txt
 from vkcore.sheet import Page
 from vkcore.ugo import SYMS
 
 from .style import C
 
-COL = {"VK_V1": "#0f6fc6", "VK_V2": "#d0211c", "VK_T3": "#c2410c", "VK_T4": "#15803d", "VK_DRENAZH": "#7a756c"}
+COL = {"VK_V0": "#2323c8", "VK_V1": "#0f7fe0", "VK_V1_2": "#123a8c", "VK_V1_3": "#17a2d6", "VK_V1_4": "#0c8a8a", "VK_V2": "#d911c9", "VK_V2_2": "#a00f5a", "VK_V2_3": "#b23ad9", "VK_V2_4": "#7a2bb8", "VK_T3": "#d0211c", "VK_T4": "#15803d", "VK_DRENAZH": "#7a756c"}
 INK = "#1b1a18"
 ST = {"ok": "#2d7a33", "pre": "#d99a00", "old": "#d99a00", "bad": "#c4281c", "none": "#c4281c"}
 LAYERS = {"kip": "Приборы (КИП)", "callouts": "Выноски позиций", "labels": "Подписи"}
@@ -161,6 +161,10 @@ class SchemeView(QWidget):
             q.setBrush(Qt.BrushStyle.NoBrush)
             q.setPen(QPen(QColor(INK), 0.2))
             for ln in s.lines:
+                if ln.layer == "GRANITSA":
+                    self._dash(q, ln)
+                    continue
+                q.setPen(QPen(QColor(INK), 0.2))
                 if ln.layer != "VYNOSKA" or "callouts" not in self.hidden:
                     q.drawPolyline(QPolygonF([QPointF(*a) for a in ln.pts]))
             for t in s.txts:
@@ -168,7 +172,14 @@ class SchemeView(QWidget):
                 if kind not in self.hidden:
                     self._text(q, t)
             q.restore()
+        for pts, code in pg.pipes:
+            q.setPen(QPen(QColor(COL[sys_layer(code)]), 0.7))
+            q.drawPolyline(QPolygonF([QPointF(*a) for a in pts]))
+        for name, x, y, rot, attrs in pg.syms:
+            self._sym(q, name, x, y, rot, attrs)
         q.setBrush(Qt.BrushStyle.NoBrush)
+        for ln in pg.dashes:
+            self._dash(q, ln)
         for ln in pg.lines:
             q.setPen(QPen(QColor(INK), 0.25 if ln.layer.endswith("TONK") else 0.5))
             q.drawPolyline(QPolygonF([QPointF(*a) for a in ln.pts]))
@@ -176,6 +187,13 @@ class SchemeView(QWidget):
             self._text(q, t)
         q.end()
         return pic
+
+    def _dash(self, q: QPainter, ln: Line) -> None:
+        """Граница установки: короткий штрих, чтобы читался и на маленьком экране."""
+        pen = QPen(QColor("#7a756c"), 0.3)
+        pen.setDashPattern([10, 5])
+        q.setPen(pen)
+        q.drawPolyline(QPolygonF([QPointF(*a) for a in ln.pts]))
 
     def _sym(self, q: QPainter, name: str, x: float, y: float, rot: int, attrs: dict[str, str], ink: str = INK) -> None:
         s = SYMS[name]

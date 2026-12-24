@@ -11,6 +11,7 @@ from . import font
 from .project import Project, today
 from .result import Result
 from .scheme import Line, Mov, Scheme, SpecRow, Txt
+from .ugo import SYMS
 from .units import LS, M3H, M_PER_MPA, fmt
 
 FORMATS = [("А3", 420, 297), ("А2", 594, 420), ("А1", 841, 594), ("А2×3", 1261, 594), ("А0", 1189, 841), ("А1×3", 1783, 841), ("А0×2", 1682, 1189)]
@@ -31,6 +32,10 @@ class Page:
     shift: tuple[float, float] = (0.0, 0.0)            # сдвиг схемы на листе
     scheme: Scheme | None = None
     movs: list[Mov] = field(default_factory=list)      # таблицы листа, которые можно сдвинуть мышью (координаты листа)
+    tab: str = ""                                      # короткое имя листа для вкладки
+    syms: list[tuple[str, float, float, int, dict[str, str]]] = field(default_factory=list)      # обозначения вне схемы: блок, x, y, поворот, атрибуты
+    pipes: list[tuple[list[tuple[float, float]], str]] = field(default_factory=list)             # образцы труб: точки, система
+    dashes: list[Line] = field(default_factory=list)
 
     def line(self, a: tuple[float, float], b: tuple[float, float], thin: bool = False) -> None:
         self.lines.append(Line([a, b], T if thin else M))
@@ -121,11 +126,16 @@ def notes(p: Project, r: Result) -> list[str]:
     out = ["За отметку 0,000 принят уровень чистого пола первого этажа.",
            f"Гарантированный напор по ТУ № {d['tu']['number']} от {d['tu']['date']}: {fmt(d['tu']['h_gar'], 1)} м, при пожаре {fmt(d['tu']['h_gar_fire'], 1)} м.",
            "Число над манометром — расчётное давление в точке, МПа, при наибольшем расчётном расходе.",
-           "Обозначения: PG — манометр, PS — реле давления, PT — датчик давления, TE — датчик температуры."]
+           *([] if d["pref"]["legend"] else ["Обозначения: PG — манометр, PS — реле давления, PT — датчик давления, TE — датчик температуры."])]
+    way = ("на линиях вводов мимо счётчика", "Затворы") if x["common_meter"] else ("на обводной линии счётчика", "Задвижка")
     if x["bypass_electro"]:
-        out.append("Электрозатвор на обводной линии счётчика открывается одновременно с пуском пожарных насосов.")
+        out.append(f"{'Электрозатворы' if x['common_meter'] else 'Электрозатвор'} {way[0]} {'открываются' if x['common_meter'] else 'открывается'} одновременно с пуском пожарных насосов.")
     elif x["bypass"]:
-        out.append("Задвижка на обводной линии счётчика опломбирована в закрытом положении.")
+        out.append("Задвижки на линиях вводов мимо счётчика опломбированы в закрытом положении." if x["common_meter"] else "Задвижка на обводной линии счётчика опломбирована в закрытом положении.")
+    if x.get("fire_heads"):
+        out.append("Патрубки ГМ-80 вывести наружу на высоту 1,20±0,15 м от земли, не дальше 200 м от пожарного гидранта, со светоотражающим указателем.")
+    if any(g.fire for g in r.groups):
+        out.append("Положение затворов насосной В2 («открыто», «закрыто») вывести на пожарный пост.")
     if r.groups:
         out.append("Насосные агрегаты установить на виброизолирующие основания.")
     if x["reservoir"]:
@@ -152,12 +162,13 @@ def indicators(p: Project, r: Result) -> list[list[str]]:
         t = max((z.h_t for z in r.zones if z.h_t), default=None)
         rows.append(["в том числе Т3", fmt(t, 1), fmt(fl["hot"].q_day * 86400), fmt(fl["hot"].q_hr / M3H), fmt(fl["hot"].q_s / LS), "—", kw(["circ"])])
     if p.data["fire"]["on"]:
-        rows.append(["В2", fmt(x["h_fire"], 1), "—", "—", "—", fmt(x["q_pk"] / LS, 1), kw(["fire"])])
+        for f in x["fire_zones"]:
+            rows.append([f.code, fmt(f.h_req, 1), "—", "—", "—", fmt(x["q_pk"] / LS, 1), kw([f.key])])
     return rows
 
 
-def table(pg: Page, x: float, y: float, cols: list[tuple[str, float]], rows: list[list[str]], title: str, head: float = 15, rh: float = 8) -> float:
-    """Таблица с левым верхним углом (x, y). Возвращает нижнюю границу."""
+def table(pg: Page, x: float, y: float, cols: list[tuple[str, float]], rows: list[list[str]], title: str, head: float = 15, rh: float = 8, left: int = 0) -> float:
+    """Таблица с левым верхним углом (x, y). left — столбец с выравниванием влево. Возвращает нижнюю границу."""
     w = sum(c[1] for c in cols)
     pg.text(title, x + w / 2, y + 4, 3.5, "MC")
     yb = y - head - rh * len(rows)
@@ -170,7 +181,7 @@ def table(pg: Page, x: float, y: float, cols: list[tuple[str, float]], rows: lis
         pg.line((cx, y), (cx, yb))
         pg.cell(t, cx, y - head, cx + cw, y, (2.5,))
         for i, row in enumerate(rows):
-            pg.cell(row[k], cx, y - head - rh * (i + 1), cx + cw, y - head - rh * i, (2.5,), "L" if k == 0 else "C")
+            pg.cell(row[k], cx, y - head - rh * (i + 1), cx + cw, y - head - rh * i, (2.5,), "L" if k == left else "C")
         cx += cw
     pg.line((cx, y), (cx, yb))
     return yb
@@ -179,9 +190,70 @@ def table(pg: Page, x: float, y: float, cols: list[tuple[str, float]], rows: lis
 IND = [("Система", 40.0), ("Требуемый напор, м", 22.0), ("Сутки, м3/сут", 20.0), ("Час, м3/ч", 18.0), ("Секунда, л/с", 20.0), ("При пожаре, л/с", 20.0), ("Мощность, кВт", 22.0)]
 
 
-def arrange(w: float, h: float, tw: float, ih: float, nh: float, free: Callable[[Box], bool]) -> tuple[tuple[float, float], tuple[float, float]] | None:
-    """Места таблицы показателей и примечаний: примечания над основной надписью, а если там схема — в свободном месте листа.
-    None — формат мал."""
+SYS_NAMES = {"В0": "Водопровод до насосных установок", "В1": "Хозяйственно-питьевой водопровод", "В2": "Противопожарный водопровод", "Т3": "Горячая вода, подающий трубопровод", "Т4": "Горячая вода, циркуляционный трубопровод",
+             "К": "Напорная линия дренажного насоса"}
+Item = tuple[str, str, str, float]              # вид (pipe, sym, frame), блок или система, название, высота строки
+SPLIT = (1, 2, 3)                               # во сколько столбцов пробовать сложить таблицу обозначений
+LEG = (24.0, 76.0)
+TAGS = {"PS": "реле давления", "PT": "датчик давления", "TE": "датчик температуры"}
+
+
+def legend(p: Project, s: Scheme) -> list[Item]:
+    """Только то, что есть на схеме: системы, затем обозначения."""
+    out: list[Item] = []
+    codes = sorted({a.sysm for a in s.segs}, key=lambda c: (list(SYS_NAMES).index(c[:2].rstrip(".")) if c[:2].rstrip(".") in SYS_NAMES else 9, c))
+    for c in codes:
+        name = SYS_NAMES.get(c.split(".")[0], "Трубопровод")
+        out.append(("pipe", c, name + (f", зона {c.split('.')[1]}" if "." in c else ""), 7.0))
+    used = {e.block for e in s.els} | {m[0] for m in s.marks if m[0] == "VORONKA"}
+    for b, sym in SYMS.items():
+        hh = sym.box[3] - sym.box[1]
+        if b in used and hh <= 18 and sym.box[2] - sym.box[0] < LEG[0] - 2 and b != "PRIYAMOK":               # крупное оборудование подписано на самой схеме
+            tags = sorted({e.tag for e in s.els if e.block == b} & set(TAGS))
+            name = "Прибор: " + ", ".join(f"{t} — {TAGS[t]}" for t in tags) if b == "DATCHIK" and tags else sym.title + (" (PG)" if b == "MANOMETR" else "")
+            out.append(("sym", b, name, max(7.0, hh + 2.4)))
+    if any(ln.layer == "GRANITSA" for ln in s.lines):
+        out.append(("frame", "", "Граница комплектной насосной установки", 9.0))
+    return out
+
+
+def columns(items: list[Item], n: int) -> list[list[Item]]:
+    """Делит список на n столбцов примерно равной высоты."""
+    total, out, acc = sum(a[3] for a in items), [[]], 0.0
+    for a in items:
+        if len(out) < n and acc >= total / n * len(out) - 1e-6:
+            out.append([])
+        out[-1].append(a)
+        acc += a[3]
+    return out
+
+
+def draw_legend(pg: Page, x: float, y: float, cols: list[list[Item]]) -> None:
+    pg.text("Условные обозначения", x + sum(LEG) * len(cols) / 2, y + 4, 3.5, "MC")
+    for part in cols:
+        yy = y
+        pg.line((x, y), (x + sum(LEG), y))
+        for i, (kind, ref, name, hh) in enumerate(part):
+            ym = yy - hh / 2
+            if kind == "pipe":
+                pg.pipes.append(([(x + 2, ym - 1), (x + LEG[0] - 2, ym - 1)], ref))
+                pg.text(ref, x + LEG[0] / 2, ym + 1.6, 2.5, "MC")
+            elif kind == "frame":
+                pg.dashes.append(Line([(x + 3, ym - 2.5), (x + LEG[0] - 3, ym - 2.5), (x + LEG[0] - 3, ym + 2.5), (x + 3, ym + 2.5), (x + 3, ym - 2.5)], "GRANITSA"))
+            else:
+                b = SYMS[ref].box
+                pg.syms.append((ref, x + LEG[0] / 2 - (b[0] + b[2]) / 2, ym - (b[1] + b[3]) / 2, 0, {"TAG": {"MANOMETR": "PG"}.get(ref, "")}))
+            pg.cell(name, x + LEG[0], yy - hh, x + sum(LEG), yy, (2.5,), "L")
+            yy -= hh
+            pg.line((x, yy), (x + sum(LEG), yy), i < len(part) - 1)
+        for xx in (x, x + LEG[0], x + sum(LEG)):
+            pg.line((xx, y), (xx, yy))
+        x += sum(LEG)
+
+
+def arrange(w: float, h: float, tw: float, ih: float, nh: float, free: Callable[[Box], bool], legs: list[tuple[float, float]]) -> tuple[tuple[float, float], tuple[float, float], tuple[int, float, float] | None] | None:
+    """Места таблицы показателей, примечаний и условных обозначений: примечания над основной надписью, а если там схема — в свободном месте листа.
+    legs — размеры таблицы обозначений при разном числе столбцов; ей места может и не найтись. None — формат мал."""
     right = w - 5 - 184
     busy: list[Box] = [(right - 5, 5.0, w - 5, 66.0)]
 
@@ -200,10 +272,16 @@ def arrange(w: float, h: float, tw: float, ih: float, nh: float, free: Callable[
     over = (right - 5, 5.0, w - 5, 66 + nh)
     if free(over):
         busy[0] = over
-        t = spot(tw, ih)
-        return (t, (right, 58 + nh)) if t else None
-    t, n = spot(tw, ih), spot(182, nh)
-    return (t, n) if t and n else None
+        t, n = spot(tw, ih), (right, 58 + nh)
+    else:
+        t, n = spot(tw, ih), spot(182, nh)
+    if not t or not n:
+        return None
+    for i, (lw, lh) in enumerate(legs):
+        g = spot(lw, lh)
+        if g:
+            return t, n, (i, *g)
+    return t, n, None
 
 
 def moved(pg: Page, p: Project, key: str, title: str, box: tuple[float, float, float, float]) -> tuple[float, float]:
@@ -230,6 +308,10 @@ def compose(p: Project, r: Result, wanted: str = "") -> list[Page]:
 
     def free(box: tuple[float, float, float, float], dx: float, dy: float) -> bool:
         return all(a[2] + dx < box[0] or a[0] + dx > box[2] or a[3] + dy < box[1] or a[1] + dy > box[3] for a in rects)
+    items = legend(p, s) if p.data["pref"]["legend"] else []
+    splits = [columns(items, n) for n in SPLIT] if items else []
+    legs = [(sum(LEG) * len(c), max(sum(a[3] for a in t) for t in c)) for c in splits]
+    placed = False
     best: Page | None = None
     for name, w, h in FORMATS:
         if wanted != "auto" and name != wanted and best is None and FORMATS.index((name, w, h)) < [f[0] for f in FORMATS].index(wanted):
@@ -239,11 +321,11 @@ def compose(p: Project, r: Result, wanted: str = "") -> list[Page]:
             continue
         dx, dy = 25 - sx0, h - 10 - title_h - sy1
         tw = sum(c[1] for c in IND)
-        spots = arrange(w, h, tw, ih, nh, lambda box, dx=dx, dy=dy: free(box, dx, dy))
+        spots = arrange(w, h, tw, ih, nh, lambda box, dx=dx, dy=dy: free(box, dx, dy), legs)
         if spots is None:
             continue
-        (tx, top), (nx, ny) = spots
-        pg = Page("Принципиальная схема водомерного узла и насосных установок", name, w, h, scheme=s, shift=(dx, dy))
+        (tx, top), (nx, ny), lg = spots
+        pg = Page("Принципиальная схема водомерного узла и насосных установок", name, w, h, scheme=s, shift=(dx, dy), tab=f"Схема {name}")
         pg.text("Принципиальная схема водомерного узла и насосных установок", (20 + w - 5) / 2, h - 12, 5, "MC")
         sx, sy = moved(pg, p, "s:ind", "Основные показатели", (tx, top - ih + 10, tx + tw, top + 7))
         table(pg, tx + sx, top + sy, IND, ind, "Основные показатели")
@@ -251,14 +333,28 @@ def compose(p: Project, r: Result, wanted: str = "") -> list[Page]:
         pg.text("Примечания", nx + 91.5 + sx, ny + sy, 3.5, "MC")
         for i, ln in enumerate(ns):
             pg.text(ln, nx + sx, ny - 6 - 4.2 * i + sy)
+        if lg:
+            i, lx, ly = lg
+            sx, sy = moved(pg, p, "s:legend", "Условные обозначения", (lx, ly - legs[i][1], lx + legs[i][0], ly + 7))
+            draw_legend(pg, lx + sx, ly + sy, splits[i])
+            placed = True
         best = pg
         break
     if best is None:
         raise ValueError("схема не помещается ни на один формат — уменьшите число зон или насосов в группе")
     spec = spec_pages(p, s.spec)
     pages = [best, *spec]
+    if items and not placed:                          # на схеме места нет — отдельный лист, формат схемы не растёт
+        pg = Page("Условные обозначения", "А3", 420, 297, tab="Обозначения")
+        draw_legend(pg, 60, 270, splits[SPLIT.index(3)])
+        pages.append(pg)
+    if p.data["inlet"]["insert"]:
+        from . import insert
+        ins = insert.page(p, r)
+        if ins:
+            pages.append(ins)
     for i, pg in enumerate(pages, 1):
-        frame(pg, p, i, len(pages), small=i > 2)
+        frame(pg, p, i, len(pages), small=pg in spec[1:])
     return pages
 
 
@@ -287,7 +383,7 @@ def spec_pages(p: Project, rows: list[SpecRow]) -> list[Page]:
     pages: list[Page] = []
     title = "Спецификация оборудования, изделий и материалов"
     while data or not pages:
-        pg = Page(title, "А3", 420, 297)
+        pg = Page(title, "А3", 420, 297, tab=str(len(pages) + 1) if pages else "Спец. 1")
         bottom = 5 + (55 if not pages else 15)
         y = 292.0
         x = 20.0

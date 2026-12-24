@@ -10,14 +10,23 @@ from .units import LS, M3H, M_PER_MPA, RHO, G, fmt
 
 Row = tuple[str, str]
 # поля исходных данных, которые удобно править прямо на схеме
-QUICK = {"NASOS:zone": ["pref.pump", "ps.n_work", "ps.n_res", "ps.control"], "NASOS:fire": ["pref.pump", "ps.n_res_fire", "fire.reserve"], "NASOS:circ": ["gvs.q_ht", "gvs.h_sup", "gvs.h_circ"],
-         "NASOS:drain": ["room.pit_size"], "SCHETCHIK:meter": ["pref.meter"], "VODOPODG": ["wt.q", "wt.dh", "wt.bypass"], "BAK": ["ps.tank_v"], "REZERVUAR": ["ps.tank_level"], "inlet": ["inlet.count", "inlet.dn", "inlet.mat"],
+QUICK = {"NASOS:zone": ["pref.pump", "ps.n_work", "ps.n_res", "ps.control"], "NASOS:fire": ["pref.pump", "ps.n_res_fire", "fire.reserve", "fire.jockey"], "NASOS_J": ["fire.jockey"], "NASOS:circ": ["gvs.q_ht", "gvs.h_sup", "gvs.h_circ"],
+         "NASOS:drain": ["room.pit_size"], "SCHETCHIK:meter": ["pref.meter", "inlet.node"], "SCHETCHIK:wm": ["pref.meter"], "SCHETCHIK:gm": ["gvs.meter", "pref.meter"], "SCHETCHIK": ["gvs.meter"],
+         "GOLOVKA": ["fire.heads"], "UZEL_UPR": ["aupt.uu"], "VODOPODG": ["wt.q", "wt.dh", "wt.bypass"], "BAK": ["ps.tank_v"], "REZERVUAR": ["ps.tank_level"], "inlet": ["inlet.count", "inlet.node", "inlet.dn", "inlet.mat"], "line2": ["fire.lines", "fire.n_pk"], "around": ["ps.bypass"],
          "PRIYAMOK": ["room.pit_size"]}
 
 
 def quick(e: El) -> list[str]:
-    pos = str(e.params.get("position", ""))
-    return QUICK.get(f"{e.block}:{pos.rstrip('0123456789')}") or QUICK.get(e.block) or (QUICK["inlet"] if e.key.endswith(".v0") else [])
+    pos = str(e.params.get("position", "")).split(".")[-1]                 # zone0.wm → wm
+    named = QUICK.get(f"{e.block}:{pos.rstrip('0123456789')}") or QUICK.get(e.block)
+    if named:
+        return named
+    tail = e.key.split(".")[-1]
+    if tail in ("v0", "va", "vb"):
+        return QUICK["inlet"]
+    if tail in ("sv2", "ov2"):
+        return QUICK["line2"]
+    return QUICK["around"] if e.key.startswith("zone") and tail in ("bv", "bchk") else []
 
 
 def element(r: Result, e: El) -> list[Row]:
@@ -37,7 +46,7 @@ def element(r: Result, e: El) -> list[Row]:
             out.append(("Запас по напору", f"{fmt(ch.metrics['margin'] * 100, 0)} %"))
         if ch and ch.metrics.get("eta"):
             out.append(("КПД", f"{fmt(ch.metrics['eta'] * 100, 0)} %"))
-        out.append(("Двигатель", f"{fmt(g.p_motor, 2, True)} кВт, на валу {fmt(g.p_shaft / 1000)} кВт"))
+        out.append(("Двигатель", f"{fmt(g.p_motor, 2, True)} кВт" + (f", на валу {fmt(g.p_shaft / 1000)} кВт" if g.p_shaft else "")))
         if g.npsh_a is not None:
             out.append(("Кавитационный запас", f"{fmt(g.npsh_a, 1)} м" + (f", насосу нужно {fmt(g.npsh_r, 1)} м" if g.npsh_r else "")))
     elif q and q.kind == "meter" and ch:

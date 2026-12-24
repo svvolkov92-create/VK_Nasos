@@ -381,7 +381,7 @@ class Preview(QWidget):
                 self.pages = sheet.compose(self.st.project, r, self.fmt)
             except ValueError as e:
                 self.msg = str(e)
-        names = [("Схема " + a.fmt if a.scheme else f"Спец. {i}") for i, a in enumerate(self.pages)]
+        names = [a.tab for a in self.pages]
         cur = self.tabs.currentIndex()
         self.tabs.blockSignals(True)
         while self.tabs.count() > len(names):

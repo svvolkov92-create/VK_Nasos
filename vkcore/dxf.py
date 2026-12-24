@@ -16,13 +16,17 @@ from .ugo import ATTRS, SYMS
 STYLE = "VK_GOST"
 ALIGN = {"BL": A.BOTTOM_LEFT, "BC": A.BOTTOM_CENTER, "BR": A.BOTTOM_RIGHT, "ML": A.MIDDLE_LEFT, "MC": A.MIDDLE_CENTER, "MR": A.MIDDLE_RIGHT, "TL": A.TOP_LEFT, "TC": A.TOP_CENTER, "TR": A.TOP_RIGHT}
 # слой: цвет ACI, вес 0,01 мм, назначение. Имена и толщины можно заменить файлом layers.json рядом с базой
-LAYERS = {"VK_V1": (150, 70, "Трубопровод В1"), "VK_V2": (1, 70, "Трубопровод В2"), "VK_T3": (10, 70, "Трубопровод Т3"), "VK_T4": (3, 70, "Трубопровод Т4"), "VK_DRENAZH": (8, 50, "Дренаж и сброс"),
-          "VK_UGO": (7, 50, "Арматура и оборудование"), "VK_KIP": (7, 35, "Приборы"), "VK_TEXT": (7, 18, "Надписи"), "VK_VYNOSKA": (7, 18, "Выноски позиций"), "VK_RAMKA": (7, 50, "Рамка, таблицы"), "VK_RAMKA_TONK": (7, 25, "Тонкие линии рамки и таблиц")}
-SYS_LAYER = {"В1": "VK_V1", "В2": "VK_V2", "Т3": "VK_T3", "Т4": "VK_T4", "К": "VK_DRENAZH"}
+LAYERS = {"VK_V0": (5, 70, "Водопровод до насосов В0"), "VK_V1": (150, 70, "Трубопровод В1, зона 1"), "VK_V1_2": (164, 70, "Трубопровод В1, зона 2"), "VK_V1_3": (140, 70, "Трубопровод В1, зона 3"), "VK_V1_4": (132, 70, "Трубопровод В1, зона 4"),
+          "VK_V2": (6, 70, "Трубопровод В2, зона 1"), "VK_V2_2": (222, 70, "Трубопровод В2, зона 2"), "VK_V2_3": (210, 70, "Трубопровод В2, зона 3"), "VK_V2_4": (202, 70, "Трубопровод В2, зона 4"), "VK_T3": (1, 70, "Трубопровод Т3"), "VK_T4": (3, 70, "Трубопровод Т4"), "VK_DRENAZH": (8, 50, "Дренаж и сброс"),
+          "VK_UGO": (7, 50, "Арматура и оборудование"), "VK_KIP": (7, 35, "Приборы"), "VK_TEXT": (7, 18, "Надписи"), "VK_VYNOSKA": (7, 18, "Выноски позиций"), "VK_GRANITSA": (8, 25, "Границы установок"), "VK_RAMKA": (7, 50, "Рамка, таблицы"), "VK_RAMKA_TONK": (7, 25, "Тонкие линии рамки и таблиц")}
+SYS_LAYER = {"В0": "VK_V0", "В1": "VK_V1", "В2": "VK_V2", "Т3": "VK_T3", "Т4": "VK_T4", "К": "VK_DRENAZH"}
 
 
 def sys_layer(code: str) -> str:
-    return next((v for k, v in SYS_LAYER.items() if code.startswith(k)), "VK_V1")
+    """Слой по обозначению системы; у зон В1.2, В2.3 — свои слои и цвета."""
+    base = next((v for k, v in SYS_LAYER.items() if code.startswith(k)), "VK_V1")
+    n = int(code[3:]) % 4 or 4 if code[2:3] == "." and code[3:].isdigit() else 1
+    return base + (f"_{n}" if n > 1 else "")
 
 
 def write(pages: list[Page], path: Path, title: str = "", names: dict[str, dict] | None = None) -> None:
@@ -45,7 +49,7 @@ def write(pages: list[Page], path: Path, title: str = "", names: dict[str, dict]
     dx = 0.0
     for n, pg in enumerate(pages, 1):
         page(msp, pg, dx, lay)
-        ps = doc.layouts.new(f"{n} {'Схема' if pg.scheme else 'Спецификация'}")
+        ps = doc.layouts.new(f"{n} {pg.tab}")
         ps.page_setup(size=(pg.w, pg.h), margins=(0, 0, 0, 0), units="mm")
         ps.add_viewport(center=(pg.w / 2, pg.h / 2), size=(pg.w, pg.h), view_center_point=(dx + pg.w / 2, pg.h / 2), view_height=pg.h)
         dx += pg.w + 50
@@ -105,9 +109,16 @@ def page(msp: ezdxf.layouts.Modelspace, pg: Page, dx: float, lay: dict[str, str]
                 continue
             put(SYMS[name].name, x + ox, y + oy, rot, attrs, lay["VK_TEXT" if name == "OTMETKA" else "VK_UGO"])
         for ln in s.lines:
-            msp.add_lwpolyline([(x + ox, y + oy) for x, y in ln.pts], dxfattribs={"layer": lay["VK_" + ln.layer]})
+            dash = {"linetype": "VK_DASH", "ltscale": 1.5} if ln.layer == "GRANITSA" else {}
+            msp.add_lwpolyline([(x + ox, y + oy) for x, y in ln.pts], dxfattribs={"layer": lay["VK_" + ln.layer], **dash})
         for t in s.txts:
             text(msp, t, ox, oy, lay)
+    for pts, code in pg.pipes:
+        msp.add_lwpolyline([(x + dx, y) for x, y in pts], dxfattribs={"layer": lay[sys_layer(code)]})
+    for name, x, y, rot, attrs in pg.syms:
+        put(SYMS[name].name, x + dx, y, rot, attrs, lay["VK_UGO"])
+    for ln in pg.dashes:
+        msp.add_lwpolyline([(x + dx, y) for x, y in ln.pts], dxfattribs={"layer": lay["VK_" + ln.layer], "linetype": "VK_DASH", "ltscale": 1.5})
     for ln in pg.lines:
         msp.add_lwpolyline([(x + dx, y) for x, y in ln.pts], dxfattribs={"layer": lay["VK_" + ln.layer]})
     for t in pg.txts:

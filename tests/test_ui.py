@@ -242,7 +242,7 @@ def test_card_pipe(env, win):
     v = win.preview.view
     x = next(x for x in range(int(x0) + 1, int(x1)) if v.at(v._p(x, y) * v.scale + v.off) is None)
     click(win, (x, y))
-    assert win.preview.card.isVisible() and win.preview.card.head.text().startswith("Трубопровод В1") and v.pipe is not None
+    assert win.preview.card.isVisible() and win.preview.card.head.text().startswith("Трубопровод В") and v.pipe is not None
 
 
 def test_drag_module(env, win):
@@ -502,3 +502,20 @@ def test_works_without_gost_font(env, win, monkeypatch, tmp_path):
     bad.write_bytes(b"1")
     with pytest.raises(TTLibError):
         font.install(bad)
+
+
+def test_zone_fire_rows(env, win):
+    """Отметки ПК по зонам появляются в таблице зон, когда выбрана своя пожарная группа на зону."""
+    from PySide6.QtWidgets import QLabel
+    two(env, win)
+    win.go("zones")
+    page = win.stack.currentWidget()
+
+    def titles():
+        return {a.text() for a in page.findChildren(QLabel) if a.isVisibleTo(page)}
+    assert "Отметка диктующего ПК *" not in titles() and "Назначение" in titles()
+    win.st.project.set("fire.zoning", "zones")
+    win.st.touch()
+    win.st.recompute()
+    win.app.processEvents()
+    assert "Отметка диктующего ПК *" in titles()

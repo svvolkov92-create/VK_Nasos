@@ -10,6 +10,8 @@ import operator as op
 from pathlib import Path
 from typing import Any
 
+from .paths import data_dir
+
 _CMP = {ast.Lt: op.lt, ast.LtE: op.le, ast.Gt: op.gt, ast.GtE: op.ge, ast.Eq: op.eq, ast.NotEq: op.ne}
 _BIN = {ast.Add: op.add, ast.Sub: op.sub, ast.Mult: op.mul, ast.Div: op.truediv}
 
@@ -59,7 +61,11 @@ class Rules:
 
     @classmethod
     def load(cls, path: Path) -> Rules:
-        return cls(json.loads(path.read_text(encoding="utf-8")))
+        """Правила, появившиеся в новой версии, добавляются к своим; правила пользователя не меняются."""
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        ship = json.loads((data_dir() / "rules.json").read_text(encoding="utf-8"))
+        have = {r["action"] for r in rows}
+        return cls(rows + [r for r in ship if r["action"] not in have])
 
     def on(self, action: str, names: dict[str, Any], where: str = "") -> bool:
         """Срабатывает ли действие; сработавшие правила запоминаются для отчёта."""

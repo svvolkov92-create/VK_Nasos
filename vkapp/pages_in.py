@@ -8,7 +8,7 @@ from typing import Any
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
-from vkcore.schema import CONS, CONS_NORM, GROUPS, READY_ZONE, SEG, ZONE, F, new_zone
+from vkcore.schema import CONS, CONS_NORM, FIRE_ZONE, GROUPS, READY_ZONE, SEG, ZONE, F, fire_by_zones, new_zone
 from vkcore.units import fmt
 
 from .state import State
@@ -143,7 +143,7 @@ class ZonesPage(Page):
 
     def _mode(self) -> Any:
         d = self.st.project.data
-        return d["cons"]["mode"], d["gvs"]["scheme"], len(d["zones"])
+        return d["cons"]["mode"], d["gvs"]["scheme"], len(d["zones"]), fire_by_zones(d)
 
     def sync(self) -> None:
         if self.mode != self._mode():
@@ -152,19 +152,22 @@ class ZonesPage(Page):
     def rebuild(self) -> None:
         d = self.st.project.data
         self.mode = self._mode()
-        ready, closed = d["cons"]["mode"] == "ready", d["gvs"]["scheme"] == "closed"
+        ready, closed, fire = d["cons"]["mode"] == "ready", d["gvs"]["scheme"] == "closed", fire_by_zones(d)
         clear(self.grid)
         g = self.grid
         r = 0
         for f in ZONE:
-            if f.key in READY_ZONE and not ready or f.key == "h_h" and not closed:
+            if f.key in READY_ZONE and not ready or f.key == "h_h" and not closed or f.key in FIRE_ZONE and not fire:
                 continue
-            g.addWidget(label(f.title + (" *" if f.required else "")), r, 0)
+            must = f.required or f.key in ("z_pk", "h_pk_net")
+            t = label(f.title + (" *" if must else ""))
+            t.setToolTip(f.help)
+            g.addWidget(t, r, 0)
             for j, z in enumerate(d["zones"]):
                 e = Edit(replace(f, unit="len") if f.unit == "head" else f)        # в таблице зон — только метры: столбцы узкие
                 e.put(z.get(f.key))
                 e.setMinimumWidth(110)
-                need = f.required or f.key == "h_h" or (f.key == "q_s" and ready)
+                need = must or f.key == "h_h" or (f.key == "q_s" and ready)
                 if f.key in ("h_c", "h_h") and any(s["sys"] == ("c" if f.key == "h_c" else "h") for s in z["segments"]):
                     e.w.setEnabled(False)
                     e.w.setText("")
@@ -176,14 +179,15 @@ class ZonesPage(Page):
             r += 1
         for j, z in enumerate(d["zones"]):
             w = QWidget()
-            h = QHBoxLayout(w)
+            h = QVBoxLayout(w)                                 # друг под другом: столбец зоны уже, две зоны видны рядом со схемой
             h.setContentsMargins(0, 6, 0, 0)
-            h.addWidget(button(f"Участки сети ({len(z['segments'])})…", lambda z=z: self.segments(z)))
+            h.addWidget(button(f"Участки ({len(z['segments'])})…", lambda z=z: self.segments(z)))
             b = button("Удалить", lambda j=j: self.drop(j))
             b.setEnabled(len(d["zones"]) > 1)
             h.addWidget(b)
             g.addWidget(w, r, j + 1)
-        g.setColumnStretch(len(d["zones"]) + 1, 1)
+        for c in range(6):                                     # лишнее место — правее последней зоны, где бы она ни была раньше
+            g.setColumnStretch(c, int(c == len(d["zones"]) + 1))
         self.b_add.setEnabled(len(d["zones"]) < 4)
 
     def put(self, z: dict, k: str, v: Any, e: Edit, need: bool) -> None:

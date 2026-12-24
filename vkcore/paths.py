@@ -1,6 +1,7 @@
 """Папки программы: встроенные данные и рабочая база (своя или общая сетевая)."""
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import shutil
@@ -9,6 +10,7 @@ import sys
 from pathlib import Path
 
 SHARED = ("norms.json", "rules.json", "equipment.sqlite", "note.txt")
+OLD_NOTES = {"6bbfe18803f3e6cc385eed8cca90536d8f111f7279a5586d64ecd2237b54a5eb"}          # текст ПЗ прежних поставок (0.1–0.2)
 
 
 def data_dir() -> Path:
@@ -36,6 +38,13 @@ def seed(folder: Path) -> list[str]:
         if not (folder / name).exists():
             shutil.copyfile(data_dir() / name, folder / name)
             done.append(name)
+    note = folder / "note.txt"
+    if hashlib.sha256(note.read_bytes().replace(b"\r\n", b"\n")).hexdigest() in OLD_NOTES:     # пользователь текст не менял — берём новый
+        try:
+            shutil.copyfile(data_dir() / "note.txt", note)
+            done.append("note.txt обновлён")
+        except OSError:                                    # общая папка только для чтения
+            logging.getLogger("vk").warning("текст ПЗ не обновлён", exc_info=True)
     from .equipdb import EquipDB
     db = EquipDB(folder / "equipment.sqlite")
     try:

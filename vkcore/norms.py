@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .paths import data_dir
+
 
 class Norms:
     def __init__(self, data: dict[str, dict]):
@@ -13,7 +15,9 @@ class Norms:
 
     @classmethod
     def load(cls, path: Path) -> Norms:
-        return cls(json.loads(path.read_text(encoding="utf-8")))
+        """Нормы, появившиеся в новой версии, добавляются к своим; значения пользователя не меняются."""
+        ship = json.loads((data_dir() / "norms.json").read_text(encoding="utf-8"))
+        return cls({**ship, **json.loads(path.read_text(encoding="utf-8"))})
 
     def save(self, path: Path) -> None:
         tmp = path.with_suffix(".tmp")

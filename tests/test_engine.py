@@ -85,6 +85,7 @@ def test_turbine_fire_limit_is_five(env):
 def test_two_inlets(env):
     p = env.load("two")
     p.set("inlet.count", 2)
+    p.set("inlet.node", "each")
     r = env.run(p)
     assert r.scheme.el("jumper") and r.scheme.el("in2.m")
     assert next(s for s in r.scheme.spec if "in1.m" in s.keys).qty == 2

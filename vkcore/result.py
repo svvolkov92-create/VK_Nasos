@@ -95,6 +95,9 @@ class ZoneRes:
     pipe: Pipe | None = None
     pos: Position | None = None
     group: PumpGroup | None = None
+    com: bool = False              # нежилые помещения
+    dh_own: float = 0.0            # потери в своём счётчике зоны
+    dh_gvs: float = 0.0            # потери в счётчике на подпитке ГВС
 
 
 @dataclass
@@ -121,6 +124,25 @@ class PumpGroup:
     tank_v: float | None = None
     tank_w: float | None = None
     t: float = 10.0
+
+    @property
+    def fire(self) -> bool:
+        return self.key.startswith("fire")
+
+
+@dataclass
+class FireZone:
+    """Пожарный водопровод здания или одной зоны."""
+    key: str                       # ключ насосной группы: fire, fire0, fire1…
+    code: str                      # В2, В2.1…
+    title: str
+    z_pk: float
+    z_low: float | None
+    h_net: float
+    h_req: float = 0.0
+    pumped: bool = False
+    group: PumpGroup | None = None
+    jockey: PumpGroup | None = None
 
 
 @dataclass

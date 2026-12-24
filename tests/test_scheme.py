@@ -13,6 +13,16 @@ CASES = {
     "wt": ("two", {"wt.on": True, "wt.q": 12 / 3600, "wt.dh": 8.0, "wt.q_wash": 3 / 3600}),
     "open gvs": ("two", {"gvs.scheme": "open"}), "aupt": ("two", {"aupt.on": True, "aupt.q": 0.01, "aupt.h": 30.0}),
     "all": ("two", {"inlet.count": 2, "wt.on": True, "wt.q": 12 / 3600, "wt.dh": 3.0, "aupt.on": True, "aupt.q": 0.01, "aupt.h": 30.0, "ps.n_work": 3, "ps.control": "cascade"}),
+    "each": ("two", {"inlet.count": 2, "inlet.node": "each"}),
+    "station": ("two", {"inlet.count": 2, "fire.heads": True, "fire.jockey": True, "ps.bypass": True, "fire.n_pk": 36}),
+    "one line": ("two", {"fire.lines": "1", "fire.heads": True, "ps.unit": False}),
+    "fire zones": ("two", {"inlet.count": 2, "fire.zoning": "zones", "fire.jockey": True, "zone0": {"z_pk": 25.35, "z_pk_low": 1.35, "h_pk_net": 3.0}, "zone1": {"z_pk": 52.35, "z_pk_low": 28.35, "h_pk_net": 4.0}}),
+    "apt": ("two", {"inlet.count": 2, "fire.system": "aupt", "fire.heads": True, "aupt.on": True, "aupt.q": 0.012, "aupt.h": 60.0, "fire.jockey": True}),
+    "aupt uu off": ("two", {"aupt.on": True, "aupt.q": 0.01, "aupt.h": 30.0, "aupt.uu": False}),
+    "com": ("two", {"gvs.meter": "pick", "ps.bypass": True, "zone0": {"use": "com", "meter": True}}),
+    "com reservoir": ("two", {"tu.direct_ban": True, "inlet.count": 2, "zone1": {"use": "com", "meter": True}}),
+    "electro": ("two", {"inlet.count": 2, "aupt.on": True, "aupt.q": 0.03, "aupt.h": 30.0}),
+    "net heads": ("two", {"tu.h_gar_fire": 90.0, "fire.heads": True}),
     "no fire pumps": ("one", {"fire.on": True, "fire.jets": 1, "fire.z_pk": 4.35, "fire.h_net": 1.0, "fire.jet_h": 6.0}),
 }
 
@@ -22,7 +32,10 @@ def case(request, env):
     name, ch = CASES[request.param]
     p = env.load(name)
     for k, v in ch.items():
-        p.set(k, v)
+        if k.startswith("zone"):
+            p.data["zones"][int(k[4:])].update(v)
+        else:
+            p.set(k, v)
     r = env.run(p)
     assert r.ok, [c.title for c in r.journal if c.level == "ошибка"]
     return p, r
