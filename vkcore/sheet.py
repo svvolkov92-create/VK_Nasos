@@ -148,7 +148,7 @@ def notes(p: Project, r: Result) -> list[str]:
         out.append("Насосные агрегаты установить на виброизолирующие основания.")
     if x["reservoir"]:
         out.append("Объём резервуара определить отдельным расчётом.")
-    miss = [e.name for e in r.scheme.els if e.kind in ("pump", "meter") and not e.model and e.counted]
+    miss = [e.name for e in r.scheme.els if e.kind in ("pump", "drain", "meter") and not e.model and e.counted]
     if miss:
         out.append("Марки, которых нет в спецификации, определяются по опросным листам.")
     out.append("Схема выполнена без масштаба. Условные обозначения — по ГОСТ 21.205-2016, 21.206-2012, 21.208-2013.")

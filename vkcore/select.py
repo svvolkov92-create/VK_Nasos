@@ -118,14 +118,71 @@ def verdict(o: Option, kind: str) -> str:
 
 
 # ---------------------------------------------------------------- арматура, баки, вставки: таблица из базы
-VTYPE = {"KRAN": "кран", "ZATVOR": "затвор", "ZADVIZHKA": "задвижка", "ZATVOR_K": "затвор"}
+VTYPE = {"KRAN": "кран", "ZATVOR": "затвор", "ZADVIZHKA": "задвижка", "ZATVOR_K": "затвор", "SPUSKNIK": "кран"}
 STATUS = {"ok": "подобрано", "pre": "предварительно", "bad": "не подходит", "old": "устарело", "none": "нет марки"}
+
+
+M_BAR = 10.197
+
+
+def kip_options(items: list[dict], e: Any, all_dn: bool) -> list[Option]:
+    """Приборы: тип, пределы, для расходомера — диаметр и расход. Лучший — с наименьшим подходящим пределом."""
+    a, out = e.params, []
+    for r in items:
+        if r.get("itype") != a.get("itype") or (e.dn and r.get("dn") != e.dn and not all_dn):
+            continue
+        why, lo, hi = [], r.get("pmin"), r.get("pmax")
+        if e.dn and r.get("dn") != e.dn:
+            why.append(f"DN{r['dn']:g} вместо DN{e.dn:g}")
+        if a.get("range") and hi is not None and abs(hi - a["range"] * 10) > .01:
+            why.append(f"шкала {r.get('range')}, на схеме 0–{fmt(a['range'], 1)} МПа")
+        if lo is not None and hi is not None:
+            if a.get("at") and not lo <= a["at"] / M_BAR <= hi:
+                why.append(f"настройка {r.get('range')}, нужно {fmt(a['at'] / M_BAR, 1)} бар")
+            if a.get("below") is not None and lo >= max(a["below"], 0.0) / M_BAR:
+                why.append(f"настройка {r.get('range')}, на всасывании {fmt(a['below'] / M_BAR, 2)} бар")
+            if a.get("top") and a["top"] / M_BAR > hi:
+                why.append(f"предел {fmt(hi, 0)} бар, давление до {fmt(a['top'] / M_BAR, 1)}")
+        q = (a.get("q") or 0) / M3H
+        if q and r.get("qmax") and not (r.get("qmin") or 0) <= q <= r["qmax"]:
+            why.append(f"расход {fmt(q, 1)} м³/ч вне {r.get('range')}")
+        out.append(Option(r, not why, why, {}, (r.get("qmax") or hi or 0, r.get("mass") or 1e6)))
+    return sorted(out, key=lambda o: (not o.ok, o.rank))
+
+
+def drain_options(items: list[dict], e: Any, all_dn: bool) -> list[Option]:
+    """Дренажные насосы: по кривой, если подача и напор заданы на странице «Помещение»."""
+    q, h, out = (e.params.get("q") or 0) / M3H, e.params.get("h_need") or 0, []
+    for r in items:
+        why, m = [], {}
+        if q and h:
+            hp = P.at(r["qh"], q) if r.get("qh") else (r.get("h") if (r.get("q") or 0) >= q else None)
+            if hp is None:
+                why.append(f"подача мала, нужно {fmt(q, 1)} м³/ч")
+            elif hp < h:
+                why.append(f"напор {fmt(hp, 1)} м ниже требуемого {fmt(h, 1)}")
+            else:
+                m["margin"] = hp / h - 1
+        out.append(Option(r, not why, why, m, (not r.get("qh"), r.get("n") or 9.0)))
+    return sorted(out, key=lambda o: (not o.ok, o.rank))
+
+
+def fire_options(items: list[dict], e: Any, all_dn: bool) -> list[Option]:
+    out = []
+    for r in items:
+        if r.get("ftype") == e.params.get("ftype") and (r.get("dn") == e.dn or all_dn):
+            why = [f"DN{r['dn']:g} вместо DN{e.dn:g}"] if r.get("dn") != e.dn else []
+            out.append(Option(r, not why, why, {}, (r.get("mass") or 0,)))
+    return sorted(out, key=lambda o: (not o.ok, o.rank))
+
+
+NEW = {"kip": kip_options, "drain": drain_options, "fire": fire_options}
 
 
 def candidates(items: list[dict], e: Any, all_dn: bool = False) -> list[Option]:
     """Записи базы для элемента схемы e. Потери — по Kv и расходу участка."""
-    if e.kind == "pump":                                   # дренажный насос: его параметры — в опросном листе
-        return []
+    if e.kind in NEW:
+        return NEW[e.kind](items, e, all_dn)
     out = []
     need_v = (e.params.get("v") or 0) * 1000
     q = (e.params.get("q") or 0) / M3H
@@ -147,6 +204,8 @@ def candidates(items: list[dict], e: Any, all_dn: bool = False) -> list[Option]:
             why.append(f"настройка до {fmt(r['pmax'], 1, True)} бар, нужно {fmt(bar, 1)}")
         if need_v and (r.get("v") or 0) < need_v:
             why.append(f"объём меньше {fmt(need_v, 0)} л")
+        if q and r.get("qmax") and not (r.get("qmin") or 0) <= q <= r["qmax"]:
+            why.append(f"расход {fmt(q, 1)} м³/ч вне {fmt(r.get('qmin') or 0, 1, True)}–{fmt(r['qmax'], 0)}")
         dh = (q / r["kv"]) ** 2 * 1e5 / (P.RHO * P.G) if r.get("kv") and q else r["s"] * (q / 3.6) ** 2 if r.get("s") and q else None
         out.append(Option(r, not why, why, {"dh": dh}, (r.get("v") or 0, dh if dh is not None else 9.0, r.get("mass") or 1e6)))
     out.sort(key=lambda o: (not o.ok, o.rank))
@@ -164,8 +223,8 @@ def fill_empty(elements: dict[str, dict], r: Result, items: Any) -> int:
     used = {e.kind: e.maker for e in s.els if e.maker and e.kind not in ("pump", "meter")}
     for row in s.spec:
         e = s.el(row.keys[0])
-        if row.model or e.kind in ("pump", "meter", "kip", "") or (e.kind == "tank" and not e.params.get("v")):
-            continue                                       # бак без расчётного объёма программа не выбирает
+        if e.model or e.kind in ("pump", "meter", "") or (e.kind == "tank" and not e.params.get("v")) or (e.kind == "drain" and not (e.params.get("q") and e.params.get("h_need"))):
+            continue                                       # бак без расчётного объёма и дренажный насос без подачи программа не выбирает
         ok = [o for o in candidates(items(e.kind), e) if o.ok]
         ok.sort(key=lambda o: o.rec.get("maker") != used.get(e.kind))
         if ok:
@@ -177,6 +236,7 @@ def fill_empty(elements: dict[str, dict], r: Result, items: Any) -> int:
 
 
 # ---------------------------------------------------------------- группы: одна серия сразу на все одинаковые изделия
+ITYPE = {"реле давления": "Реле давления", "датчик давления": "Датчики давления", "датчик температуры": "Датчики температуры"}
 FAMILY = {"KRAN": "Краны шаровые", "ZATVOR": "Затворы дисковые", "ZATVOR_K": "Затворы с концевыми выключателями", "ZATVOR_M": "Затворы с электроприводом", "ZADVIZHKA": "Задвижки", "KLAPAN_OBR": "Клапаны обратные", "FILTR": "Фильтры", "VSTAVKA": "Вставки гибкие", "REG_DAVL": "Регуляторы давления", "SPUSKNIK": "Краны контрольные",
           "MANOMETR": "Манометры", "DATCHIK": "Реле и датчики", "BAK": "Баки мембранные", "SCHETCHIK": "Счётчики по заданиям других разделов", "NASOS": "Дренажные насосы", "RASHOD": "Расходомеры", "UZEL_UPR": "Узлы управления", "GOLOVKA": "Головки ГМ-80", "REZERVUAR": "Резервуар", "VODOPODG": "Водоподготовка"}
 
@@ -200,7 +260,7 @@ class Family:
 
 def series_of(model: str) -> str:
     """Серия — марка без диаметра или объёма: «NRV EF DN40» → «NRV EF», «WAV-100» → «WAV»."""
-    return re.sub(r"\s*DN\s*\d+(?:[.,]\d+)?|(?<=[A-Za-zА-Яа-я])-\d+$", "", model).strip()
+    return re.sub(r"\s*DN\s*\d+(?:[.,]\d+)?|(?<=[A-Za-zА-Яа-я])-\d+$|(?<=16)-\d+$|\s+0–[\d,]+ (?:МПа|бар)$|(?<=С)\d+(?=/1,6)|-\d+(?=»)|(?<=РС)\d+-\d+$|(?<=ДИ)[\d,]+(?=-171)", "", model).strip()
 
 
 def families(r: Result) -> list[Family]:
@@ -208,7 +268,8 @@ def families(r: Result) -> list[Family]:
     out: dict[str, Family] = {}
     for e in r.scheme.els:
         if e.counted and str(e.params.get("position", "")) not in r.positions:
-            out.setdefault(e.block, Family(e.block, FAMILY.get(e.block, e.name.split(" DN")[0]), [], [])).els.append(e)
+            itype = e.params.get("itype") if e.block == "DATCHIK" else None          # реле и датчики — разные группы
+            out.setdefault(e.block + (itype or ""), Family(e.block, ITYPE.get(itype or "") or FAMILY.get(e.block, e.name.split(" DN")[0]), [], [])).els.append(e)
     for f in out.values():
         f.marks = list(dict.fromkeys(f"{e.maker} {series_of(e.model)}".strip() for e in f.els if e.model))
     return sorted(out.values(), key=lambda f: -len(f.els))
@@ -217,13 +278,13 @@ def families(r: Result) -> list[Family]:
 def series(f: Family, items: Any) -> list[tuple[str, str, int]]:
     """(изготовитель, серия, скольким изделиям группы подходит) из базы. Сначала те, что закрывают больше."""
     kind = f.els[0].kind
-    if kind in ("", "kip", "pump", "wt"):
+    if kind in ("", "pump", "wt"):
         return []
     n: dict[tuple[str, str], int] = {}
     memo: dict[tuple, set[tuple[str, str]]] = {}
     rows = items(kind)
     for e in f.els:
-        k = (e.dn, e.pn, e.params.get("set"), e.params.get("v"))
+        k = (e.dn, e.pn, *(e.params.get(a) for a in ("set", "v", "q", "h_need", "range", "at", "below", "top", "itype", "ftype")))
         if k not in memo:
             memo[k] = {(o.rec.get("maker") or "", series_of(o.rec["model"])) for o in candidates(rows, e) if o.ok} if kind != "tank" or e.params.get("v") else set()
         for s in memo[k]:

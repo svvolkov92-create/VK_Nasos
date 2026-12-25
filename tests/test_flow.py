@@ -17,7 +17,7 @@ def balance(rs):
     out = {}
     for r in rs:
         for p, s in ((r.a, -1), (r.b, 1)):
-            k = tuple(round(v, 2) for v in p)
+            k = next((k for k in out if max(abs(x - y) for x, y in zip(k, p, strict=True)) < 0.012), tuple(p))
             out[k] = out.get(k, 0.0) + s * r.q
     return {k: v for k, v in out.items() if abs(v) > 1e-7}
 

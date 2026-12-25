@@ -174,7 +174,7 @@ class Card(QFrame):
 
     def build_edit(self, v: QVBoxLayout, e: El) -> None:
         known = str(e.params.get("position", "")) in self.st.result.positions
-        if known or e.kind in ("valve", "evalve", "check", "filter", "flex", "prv", "tank"):
+        if known or e.kind in ("valve", "evalve", "check", "filter", "flex", "prv", "tank", "kip", "drain", "fire"):
             v.addWidget(label("Оборудование", "h2"))
             self.combo = Combo()
             self.combo.activated.connect(self.choose)

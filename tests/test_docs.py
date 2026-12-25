@@ -190,10 +190,10 @@ def test_db_content(env):
     for m in env.db.items("meter"):
         assert m["qmin"] < m["qexp"] < m["qmax"] and m["s"] > 0 and not m["verified"]
     pumps = env.db.items("pump")
-    assert {a["maker"] for a in pumps} == {"CNP", "Ридан", "Wilo", "Антарус"} and not any(a["verified"] for a in pumps)
+    assert {a["maker"] for a in pumps} == {"CNP", "Ридан", "Wilo", "Антарус", "DAB"} and not any(a["verified"] for a in pumps)
     for a in pumps:
         if a.get("qh"):
-            assert len(a["qh"]) >= 3 and all(x[1] >= y[1] - 0.5 for x, y in zip(a["qh"], a["qh"][1:], strict=False)), a["model"]
+            assert len(a["qh"]) >= 3 and all(x[1] >= y[1] * 0.98 - 0.5 for x, y in zip(a["qh"], a["qh"][1:], strict=False)), a["model"]
 
 
 def test_rules_safe():

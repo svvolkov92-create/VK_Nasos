@@ -185,7 +185,7 @@ class SelectPage(Page):
 
     # ---------------------------------------------------------------- верхняя таблица
     def kind(self, e: El) -> str:
-        return "pumps" if e.kind in ("pump", "meter") else "kip" if e.kind in ("kip", "") else "arm"
+        return "pumps" if e.kind in ("pump", "drain", "meter") else "kip" if e.kind in ("kip", "fire", "") else "arm"
 
     def refresh(self) -> None:
         assert self.st.db is not None
@@ -285,12 +285,17 @@ class SelectPage(Page):
             n = q.need
             self.need.setText(f"Требуется на группу: {fmt(n['q'] / M3H, 1)} м³/ч ({fmt(n['q'] * 1e3)} л/с), {fmt(n['h'], 1)} м. На один насос: {fmt(n['q'] / n['n_work'] / M3H, 1)} м³/ч" if q.kind == "pump" else
                               f"Среднечасовой {fmt(n['q_avg'] / M3H)} м³/ч, секундный {fmt(n['q_max'] * 1e3)} л/с, при пожаре {fmt(n['q_fire'] * 1e3)} л/с, минимальный {fmt(n['q_min'] / M3H, 3)} м³/ч")
+        elif e.kind == "drain":
+            ok = e.params.get("q") and e.params.get("h_need")
+            self.need.setText(f"Требуется {fmt(e.params['q'] / M3H, 1)} м³/ч, {fmt(e.params['h_need'], 1)} м" if ok else "Подача и напор не заданы, поэтому показаны все насосы. Впишите их на странице «Помещение» — программа отберёт подходящие.")
+        elif e.kind == "kip" and any(e.params.get(k) for k in ("at", "below", "top")):
+            self.need.setText("; ".join(f"{t} {fmt(e.params[k] / select.M_BAR, 1)} бар" for k, t in (("at", "Настройка"), ("below", "Настройка ниже"), ("top", "Наибольшее давление")) if e.params.get(k)))
         elif e.params.get("q"):
             self.need.setText(f"Расход участка {fmt(e.params['q'] * 1e3)} л/с" + (f", DN{e.dn:g}, PN{e.pn:g}" if e.dn and e.pn else ""))
         self.b_auto.setVisible(q is not None)
         self.b_auto.setEnabled(q is not None and q.by_user)
         self.hand.setVisible(q is None)
-        self.b_base.setVisible(self.st.admin and e.kind not in ("", "kip"))
+        self.b_base.setVisible(self.st.admin and e.kind != "")
         for k, w in self.eds.items():
             if not w.hasFocus():
                 v = getattr(e, k)
@@ -322,7 +327,7 @@ class SelectPage(Page):
         q = self.st.result.positions.get(str(e.params.get("position", "")))
         if q:
             return q.options
-        return select.candidates(self.st.db.items(e.kind), e) if e.kind and e.kind != "kip" else []
+        return select.candidates(self.st.db.items(e.kind), e) if e.kind else []
 
     def variants(self) -> None:
         e = self.el()
@@ -336,7 +341,8 @@ class SelectPage(Page):
         now = (ch.rec.get("maker"), ch.rec["model"]) if ch else (e.maker, e.model)
         if ch and not m0 and not any((o.rec.get("maker"), o.rec["model"]) == now for o in self.shown):
             self.shown.insert(0, ch)
-        head = {"pump": PUMP, "meter": METER}.get(kind, OTHER)
+        head = {"pump": PUMP, "meter": METER}.get(kind) or [{"kip": "Предел", "drain": "Мощность"}.get(e.kind, t) if t == "Габариты" else t for t in OTHER]
+        blind = e.kind == "drain" and not (e.params.get("q") and e.params.get("h_need"))
         self.t.setHorizontalHeaderLabels(head)
         for i, w in enumerate(W[kind if kind in W else ""][:-1]):
             self.t.setColumnWidth(i, w)
@@ -348,7 +354,7 @@ class SelectPage(Page):
                 cur = i
             mark = r["model"] + ("" if r.get("verified") else " *")
             a = ["●" if sel else "", r.get("maker"), mark, fmt(r.get("dn"), 0) if r.get("dn") else "—"]
-            mass = fmt(r.get("mass"), 1, True) if r.get("mass") else "—"
+            mass = fmt(r.get("mass"), 1 if (r.get("mass") or 0) >= 1 else 2, True) if r.get("mass") else "—"
             if kind == "pump":
                 pt = m.get("point")
                 a += [(f"{fmt(m['ratio'] * 100, 0)} % оборотов" if m.get("ratio") else f"{fmt(pt[0] / M3H, 1)} м³/ч; {fmt(pt[1], 1)} м") if pt else (f"номинал {fmt(r.get('q'), 1)}; {fmt(r.get('h'), 1)}" if not r.get("qh") else "—"),
@@ -356,7 +362,7 @@ class SelectPage(Page):
             elif kind == "meter":
                 a += [f"{fmt(m['dh'])} м", f"{fmt(m['dh_fire'])} м", fmt(r["qmin"], 2, True), fmt(r["qmax"], 0), mass, select.verdict(o, kind)]
             else:
-                a += [fmt(r.get("pn"), 0) if r.get("pn") else "—", f"{fmt(m['dh'])} м" if m.get("dh") is not None else "—", r.get("conn") or "—", r.get("size") or "—", mass, "; ".join(o.reasons) or "подходит"]
+                a += [fmt(r.get("pn"), 0) if r.get("pn") else "—", f"{fmt(m['dh'])} м" if m.get("dh") is not None else "—", r.get("conn") or "—", r.get("range") or (f"{fmt(r['n'], 2, True)} кВт" if r.get("n") and e.kind == "drain" else r.get("size")) or "—", mass, "; ".join(o.reasons) or ("нет подачи и напора для проверки" if blind else "подходит")]
             rows.append(a)
             colors[i] = C.OK if sel else C.INK if o.ok else C.OFF
         self.t.fill(rows, colors, list(range(len(rows))), keep=False)
@@ -432,7 +438,7 @@ class SelectPage(Page):
             return
         try:
             self.st.db.put(e.kind, {"maker": e.maker, "model": e.model, "name": e.name.split(" DN")[0], "dn": e.dn, "pn": e.pn, "mass": e.mass, "article": e.code, "source": "внёс инженер", "vtype": select.VTYPE.get(e.block, ""),
-                                    "v": round(e.params["v"] * 1000) if e.params.get("v") else None})
+                                    "v": round(e.params["v"] * 1000) if e.params.get("v") else None, "itype": e.params.get("itype"), "ftype": e.params.get("ftype")})
         except (EquipError, OSError) as ex:
             QMessageBox.critical(self, "База", str(ex))
             return

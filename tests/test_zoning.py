@@ -90,7 +90,7 @@ def test_families(env):
     fs = {f.block: f for f in select.families(r)}
     assert len(fs["KRAN"].els) == 29 and fs["MANOMETR"].title == "Манометры" and "SCHETCHIK" in fs
     ss = select.series(fs["KLAPAN_OBR"], env.db.items)
-    assert ss[0][2] == max(s[2] for s in ss) and all(m == "Danfoss" for m, _, _ in ss)
+    assert ss[0][2] == max(s[2] for s in ss) and {m for m, _, _ in ss} == {"Danfoss", "DN.ru", "Ридан"}
     n = select.put_series(p.elements, fs["KLAPAN_OBR"], ss[0][0], ss[0][1], env.db.items)
     assert n == ss[0][2]
     r = env.run(p)
@@ -104,7 +104,7 @@ def test_families(env):
     p.elements[f.els[0].key]["note"] = "у стены"
     assert select.clear_family(p.elements, f) == len(f.els) and list(p.elements) == [f.els[0].key]
     assert not any(e.model for e in next(f for f in select.families(env.run(p)) if f.block == "KLAPAN_OBR").els)
-    assert select.series(next(f for f in select.families(r) if f.block == "MANOMETR"), env.db.items) == []
+    assert select.series(next(f for f in select.families(r) if f.block == "MANOMETR"), env.db.items)[0][:2] == ("Росма", "ТМ-510Р")
 
 
 @pytest.mark.parametrize("name", ["two", "one"])

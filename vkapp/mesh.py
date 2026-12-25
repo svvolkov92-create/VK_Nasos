@@ -162,7 +162,8 @@ def strainer(m: Mesh, t: Thing) -> None:
     p, x0, x1 = ends(m, t, col)
     f = sizes.flange(t.dn) / 2
     m.rod((x0, 0, 0), (x1, 0, 0), p * 1.3, None, col)
-    a, d = (t.ln * 0.4, 0.0, 0.0), min(f + 0.04, t.ln * 0.42) * 0.85
+    d = min(f + 0.04, t.ln * 0.42) * 0.85
+    a = (t.ln / 2 - d * 0.6, 0.0, 0.0)
     b = (a[0] + d, 0.0, -d)
     m.rod(a, b, p * 1.15, None, col)
     m.rod(b, (b[0] + 0.012, 0, b[2] - 0.012), p * 1.45, None, IRON, 12)

@@ -268,10 +268,12 @@ class Builder:
         top = (h or 0) / M_PER_MPA * 1.5                      # рабочее давление — до 2/3 шкалы
         rng = next((a for a in (0.6, 1.0, 1.6, 2.5) if a >= top), 2.5)
         return El(key, "MANOMETR", node, f"Манометр показывающий 0–{fmt(rng, 1)} МПа, кл. 1,5, с краном трёхходовым", sysm, kind="kip", tag="PG",
-                  doc="ГОСТ 2405-88", params={"h": h, "range": rng})
+                  doc="ГОСТ 2405-88", params={"h": h, "range": rng, "itype": "манометр"})
 
-    def sensor(self, key: str, node: str, sysm: str, tag: str, name: str) -> El:
-        return El(key, "DATCHIK", node, name, sysm, kind="kip", tag=tag)
+    def sensor(self, key: str, node: str, sysm: str, tag: str, name: str, **want: float | None) -> El:
+        """want, напор в метрах: at — на что настроить реле, below — настройка ниже этого, top — наибольшее давление датчика."""
+        itype = {"PS": "реле давления", "PT": "датчик давления", "TE": "датчик температуры"}[tag]
+        return El(key, "DATCHIK", node, name, sysm, kind="kip", tag=tag, params={"itype": itype, **{k: v for k, v in want.items() if v is not None}})
 
     # ------------------------------------------------------------ узлы
     def build(self) -> Scheme:
@@ -796,7 +798,7 @@ class Builder:
         if src:
             run.el(self.simple(key + ".f", "FILTR", node, "Фильтр сетчатый", insys, g.suction.dn, kind="filter"))
         if dry:
-            run.tap(self.sensor(key + ".ps", node, insys, "PS", "Реле давления, защита от сухого хода"))
+            run.tap(self.sensor(key + ".ps", node, insys, "PS", "Реле давления, защита от сухого хода", below=h_in))
         run.tap(self.gauge(key + ".pgs", node, insys, h_in))
         run.go(3)
         xs, n = run.x, g.n_work + g.n_res
@@ -874,7 +876,7 @@ class Builder:
         br.el(El(k + ".p", "NASOS_J", node, f"Жокей-насос, Q={fmt(g.q / M3H, 1)} м³/ч, H={fmt(g.h, 1)} м, N={fmt(g.p_motor, 2, True) if g.p_motor else '—'} кВт", g.sysm, rec.get("dn") or dn, rec.get("pn"), rec.get("model", ""), rec.get("maker", ""),
                  rec.get("doc") or "", mass=rec.get("mass"), kind="pump", params={"position": g.key, "q": g.q, "h": g.h, "n": g.p_motor}), then=g.sysm)
         br.el(self.simple(k + ".chk", "KLAPAN_OBR", node, "Клапан обратный", g.sysm, dn, kind="check"))
-        br.tap(self.sensor(k + ".ps", node, g.sysm, "PS", "Реле давления, включение насосов"))
+        br.tap(self.sensor(k + ".ps", node, g.sysm, "PS", "Реле давления, включение насосов", at=(h_in or 0) + g.h))
         br.tap(El(k + ".tank", "BAK", node, f"Бак мембранный, {fmt((g.tank_v or 0) * 1000, 0)} л", g.sysm, kind="tank", params={"v": g.tank_v}))
         br.el(self.valve(k + ".v2", node, g.sysm, dn))
         return br
@@ -895,9 +897,9 @@ class Builder:
         out.tap(El(key + ".tank", "BAK", node, f"Бак мембранный, {v}", code, kind="tank", params={"v": g.tank_v}))
         out.go(5)
         if g.vfd:
-            out.tap(self.sensor(key + ".pt", node, code, "PT", "Датчик давления 4–20 мА для частотного регулирования"))
+            out.tap(self.sensor(key + ".pt", node, code, "PT", "Датчик давления 4–20 мА для частотного регулирования", top=max(h_in + g.dead, zr.h_out)))
         else:
-            out.tap(self.sensor(key + ".ps2", node, code, "PS", "Реле давления, включение насосов"))
+            out.tap(self.sensor(key + ".ps2", node, code, "PS", "Реле давления, включение насосов", at=zr.h_out))
         if self.d["ps"]["unit"]:
             self.frame(xs - 2.4, yl - 10.9, out.x + 1, y + 19.6)
         out.el(self.valve(key + ".ov", node, code, g.pressure.dn))
@@ -972,7 +974,7 @@ class Builder:
         xs, yl = self.unit
         xd, node, dn = out.x, g.title, g.pressure.dn
         out.go(2)
-        out.tap(self.sensor(k + ".ps", node, code, "PS", "Реле давления, контроль выхода насоса на режим"))
+        out.tap(self.sensor(k + ".ps", node, code, "PS", "Реле давления, контроль выхода насоса на режим", at=h_in + g.h))
         if d["ps"]["unit"]:
             self.frame(xs - 2.4, yl - 10.9, out.x + 1, y + 19.6)
         right = 0.0
@@ -984,7 +986,7 @@ class Builder:
             self.pipe([(xt, y), (xt, y - 16)], code, dt, None, None, probe)
             t = Run(self, xt, y - 16, code, dt, None, node, k + ".test", None, probe)
             t.el(self.valve(k + ".tv", node, code, dt, "линия проверки расхода"))
-            t.el(self.simple(k + ".tm", "RASHOD", node, "Расходомер для проверки проектного расхода", code, dt, kind="kip"))
+            t.el(self.simple(k + ".tm", "RASHOD", node, "Расходомер для проверки проектного расхода", code, dt, kind="kip", params={"itype": "расходомер", "q": g.q}))
             t.go(4)
             self.pipe([(t.x, t.y), (t.x, t.y - 3)], code, dt, None, None, probe)
             self.s.marks.append(("VORONKA", t.x, t.y - 3, 0, {}))
@@ -1007,7 +1009,7 @@ class Builder:
                     r.go(6)
                     r.tap(gauge)
             if uu:
-                r.el(self.simple(key, "UZEL_UPR", node, "Узел управления спринклерный водозаполненный", code, dn))
+                r.el(self.simple(key, "UZEL_UPR", node, "Узел управления спринклерный водозаполненный", code, dn, kind="fire", params={"ftype": "узел управления"}))
                 r.el(self.ctrl(key + "v", node, code, dn))
         control(out, k + ".uu1")
         dest = self.fire_dest(f)
@@ -1046,7 +1048,7 @@ class Builder:
         for i in range(n):
             yh = y - 13 * (i + 1)
             p = Run(self, x0, yh, code, 80, None, node, f"{k}.gm{i + 1}", None, "вода от пожарной машины")
-            p.el(self.simple(f"{k}.gm{i + 1}", "GOLOVKA", node, "Головка соединительная ГМ-80 с заглушкой", code, 80), pad=0)
+            p.el(self.simple(f"{k}.gm{i + 1}", "GOLOVKA", node, "Головка соединительная ГМ-80 с заглушкой", code, 80, kind="fire", params={"ftype": "головка"}), pad=0)
             p.el(El(f"{k}.gw{i + 1}", "STENA", node, "", code, counted=False), pad=0)
             p.label("DN80", "к пожарной машине", 28)
             p.el(self.valve(f"{k}.gv{i + 1}", node, code, 80, "опломбировать открытым"))
@@ -1067,7 +1069,7 @@ class Builder:
         run.el(El("aupt.v1", "ZADVIZHKA", node, f"Задвижка DN{pp.dn:g} PN{self.pn:g}", "В2", pp.dn, self.pn, kind="valve", note="опломбировать открытой"))
         run.el(self.simple("aupt.chk", "KLAPAN_OBR", node, "Клапан обратный", "В2", pp.dn, kind="check"))
         if d["aupt"]["uu"]:
-            run.el(self.simple("aupt.uu", "UZEL_UPR", node, "Узел управления спринклерный водозаполненный", "В2", pp.dn))
+            run.el(self.simple("aupt.uu", "UZEL_UPR", node, "Узел управления спринклерный водозаполненный", "В2", pp.dn, kind="fire", params={"ftype": "узел управления"}))
             run.el(self.valve("aupt.v2", node, "В2", pp.dn))
         run.tap(self.gauge("aupt.pg", node, "В2", x.get("h_aupt")))
         self.text(f"АУПТ: требуется q={fmt(d['aupt']['q'] / LS, 1)} л/с, H={fmt(d['aupt']['h'], 1)} м. Место подключения подтверждает инженер", xc + 6, y + 21, HT)
@@ -1102,7 +1104,7 @@ class Builder:
         return self.tail(run, code, pp.dn, q, "Т3 к потребителям" if code == "Т3" else "Т4 в тепловую сеть")
 
     def drain(self, xc: float, y: float) -> float:
-        node = "Дренаж"
+        node, ro = "Дренаж", self.d["room"]
         run = Run(self, xc + 6, y, "К", 50, None, node, "drain")
         size = self.d["room"]["pit_size"]
         self.text("Приямок" + (f" {size}" if size else ""), xc + 6, y + 6, HT)
@@ -1112,7 +1114,8 @@ class Builder:
         low.to(run.x)
         for r, k in ((run, ""), (low, "2")):               # рабочий и резервный: СП 30.13330.2020, п. 20.14 в редакции изм. № 4
             r.go(3)
-            r.el(El(f"drain.p{k}", "NASOS", node, "Насос дренажный погружной с поплавковым выключателем", "К", 50, None, kind="pump", note="1 раб. + 1 рез., подача и напор — по опросному листу", params={"position": "drain"}))
+            r.el(El(f"drain.p{k}", "NASOS", node, "Насос дренажный погружной с поплавковым выключателем", "К", 50, None, kind="drain", note="1 раб. + 1 рез." + ("" if ro["drain_q"] and ro["drain_h"] else ", подача и напор — по опросному листу"),
+                    params={"position": "drain", "q": ro["drain_q"], "h_need": ro["drain_h"]}))
             r.el(self.simple(f"drain.chk{k}", "KLAPAN_OBR", node, "Клапан обратный", "К", 50, kind="check"))
             r.el(self.valve(f"drain.v{k}", node, "К", 50))
         xt = max(run.x, low.x) + 5                          # место для выноски крана
@@ -1139,7 +1142,7 @@ class Builder:
         for e in self.s.els:
             if e.counted and e.node not in nodes:
                 nodes.append(e.node)
-        kind = {"pump": 0, "meter": 0, "wt": 0, "tank": 1, "evalve": 2, "prv": 2, "valve": 3, "check": 4, "filter": 4, "": 5, "kip": 6}
+        kind = {"pump": 0, "drain": 0, "meter": 0, "wt": 0, "tank": 1, "evalve": 2, "prv": 2, "valve": 3, "check": 4, "filter": 4, "fire": 5, "": 5, "kip": 6}
         by_key = {e.key: e for e in self.s.els}
         ordered = sorted(rows.values(), key=lambda t: (nodes.index(t.node), kind.get(by_key[t.keys[0]].kind, 5)))
         for i, row in enumerate(ordered, 1):

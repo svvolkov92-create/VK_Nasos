@@ -12,7 +12,7 @@ from .units import LS, M3H, M_PER_MPA, RHO, G, fmt
 Row = tuple[str, str]
 # поля исходных данных, которые удобно править прямо на схеме
 QUICK = {"NASOS:zone": ["pref.pump", "ps.n_work", "ps.n_res", "ps.control"], "NASOS:fire": ["pref.pump", "ps.n_res_fire", "fire.reserve", "fire.jockey"], "NASOS_J": ["fire.jockey"], "NASOS:circ": ["gvs.q_ht", "gvs.h_sup", "gvs.h_circ"],
-         "NASOS:drain": ["room.pit_size"], "SCHETCHIK:meter": ["pref.meter", "inlet.node"], "SCHETCHIK:wm": ["pref.meter"], "SCHETCHIK:gm": ["gvs.meter", "pref.meter"], "SCHETCHIK": ["gvs.meter"],
+         "NASOS:drain": ["room.drain_q", "room.drain_h", "room.pit_size"], "SCHETCHIK:meter": ["pref.meter", "inlet.node"], "SCHETCHIK:wm": ["pref.meter"], "SCHETCHIK:gm": ["gvs.meter", "pref.meter"], "SCHETCHIK": ["gvs.meter"],
          "GOLOVKA": ["fire.heads"], "UZEL_UPR": ["aupt.uu"], "VODOPODG": ["wt.q", "wt.dh", "wt.bypass"], "BAK": ["ps.tank_v"], "REZERVUAR": ["ps.tank_level"], "inlet": ["inlet.count", "inlet.node", "inlet.dn", "inlet.mat"], "line2": ["fire.lines", "fire.n_pk"], "around": ["ps.bypass"],
          "PRIYAMOK": ["room.pit_size"]}
 
@@ -75,7 +75,7 @@ def affects(s: Any, key: str, d: dict[str, Any]) -> tuple[list[str], str]:
         out = ["fire"] if key == "tu.h_gar_fire" and "fire" in mods else like("inlet")
     elif g == "wt":
         out = like("wt") or like("inlet")
-    elif key in ("room.pit", "room.pit_size"):
+    elif key in ("room.pit", "room.pit_size", "room.drain_q", "room.drain_h"):
         out = like("drain")
     else:
         return [], ""
@@ -118,6 +118,11 @@ def element(r: Result, e: El) -> list[Row]:
     if e.params.get("set"):
         a, dh = e.params, e.params["dh"]
         out += [("Настройка", f"{fmt(a['set'] / M_PER_MPA)} МПа ({fmt(a['set'], 1)} м)"), ("До регулятора", f"{fmt(a['before'] / M_PER_MPA)} МПа ({fmt(a['before'], 1)} м)"), ("Потери в открытом", f"{fmt(dh, 1)} м" if dh is not None else "нет Kv в базе")]
+    if e.params.get("h_need"):
+        out.append(("Нужный напор", f"{fmt(e.params['h_need'], 1)} м"))
+    for k, t in (("at", "Настройка"), ("below", "Настройка ниже"), ("top", "Наибольшее давление")):
+        if e.params.get(k):
+            out.append((t, f"{fmt(e.params[k] / M_PER_MPA)} МПа ({fmt(e.params[k], 1)} м)"))
     if e.params.get("v"):
         out.append(("Нужный объём", f"{fmt(e.params['v'] * 1000, 0)} л"))
     return out

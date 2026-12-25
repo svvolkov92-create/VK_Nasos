@@ -701,6 +701,8 @@ def test_families_page(env, win):
     assert row("ZATVOR_K").f.done == 0
     win.app.processEvents()
     a = row("MANOMETR")
+    assert a.pick.count() == 2 and not a.maker.isVisible()                 # манометры теперь есть в базе
+    a.pick.setCurrentIndex(1)
     assert a.maker.isVisible()
     a.maker.setText("Завод")
     a.model.setText("ТМ-510")

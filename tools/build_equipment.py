@@ -5,11 +5,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from tools.catalog3 import fill  # noqa: E402
 from vkcore.equipdb import KINDS, EquipDB  # noqa: E402
 from vkcore.pumps import at  # noqa: E402
 
 path = ROOT / "data/equipment.sqlite"
-CATALOG = 2                                  # выпуск каталога: записи новее, чем в базе у пользователя, добавляются при обновлении
+CATALOG = 3                                  # выпуск каталога: записи новее, чем в базе у пользователя, добавляются при обновлении
 path.unlink(missing_ok=True)
 db = EquipDB(path)
 for s in json.loads((ROOT / "tools/pumps_source.json").read_text("utf-8"))["series"]:
@@ -133,6 +134,13 @@ for v, mass, d, h, g in [(8, 1.55, 200, 311, "3/4"), (12, 2.1, 280, 307, "3/4"),
                          (1500, 240, 960, 2380, "2"), (2000, 375, 1100, 2520, "2")]:
     db.put("tank", dict(maker="Wester", model=f"WAV-{v}", name=f"Бак мембранный для водоснабжения, {v} л", pn=10, conn=f'G {g}"', size=f"D={d}, H={h} мм", mass=mass, v=v, p0=4 if v >= 750 else 1.5,
                         source="Каталог баков Wester, 2015", url="https://podolsk.dn.ru/storage/certificates/wester/baki/baki-wester-2015-katalog.pdf", date="2015"), False)
+db.mark_since(old, 2)
+db.con.commit()
+old = db.con.execute("SELECT MAX(id) FROM equipment").fetchone()[0]
+
+# ---------------------------------------------------------------- выпуск 3: приборы, дренажные насосы, вторые изготовители
+fill(db)
+db.con.commit()
 db.mark_since(old, CATALOG)
 db.con.commit()
 print({k: len(db.items(k)) for k in KINDS})
