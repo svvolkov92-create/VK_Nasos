@@ -73,6 +73,16 @@ class Loss:
     def total(self) -> float:
         return sum(v for _, v in self.parts)
 
+    @property
+    def used(self) -> float:
+        """То, что идёт в расчёт."""
+        return up(self.total)
+
+
+def up(v: float) -> float:
+    """Потери в запас: вверх до 0,1 м. Заодно расчёт не дрожит от сантиметров на плане."""
+    return ceil(v * 10 - 1e-6) / 10
+
 
 # ------------------------------------------------------------------------------ прокладка
 def hits(p: tuple[float, float], q: tuple[float, float], rs: list[Rect]) -> int:

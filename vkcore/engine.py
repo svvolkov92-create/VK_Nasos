@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 from itertools import combinations
-from math import ceil
 from typing import Any
 
 from . import flows as FL
@@ -1073,7 +1072,7 @@ def compute(src: Project, norms: Norms, db: EquipDB, rules: Rules) -> Result:
         pl = room.make(p, c.r, norms, db.items) if c.r.scheme and (known or ro["sheet"]) else None
         if pl is None or data["ps"]["h_int"] is not None or not known or not c.r.ok:
             break
-        new = {key: ceil(v * 10 - 1e-6) / 10 for key, lo in pl.loss.items() for key, v in ((key, lo.total), (key + ":in", lo.suction))}
+        new = {key: piping.up(v) for key, lo in pl.loss.items() for key, v in ((key, lo.total), (key + ":in", lo.suction))}
         if new == hints:
             break
         hints = new if k < 3 else {key: max(new.get(key, 0.0), hints.get(key, 0.0)) for key in {*new, *hints}}

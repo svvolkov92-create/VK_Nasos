@@ -1142,3 +1142,19 @@ def test_room_materials_follow_the_mouse(env, win):
     v.supports = False
     kinds = {pg.pl.parts[int(f[3][2:])].kind for f in v.faces() if f[3].startswith("m:")}
     assert kinds and not kinds & {"hanger", "bracket", "stand", "clip"}
+
+
+def test_room_shows_the_losses_the_calculation_uses(env, win):
+    """Одно число на плане и в расчёте."""
+    from PySide6.QtWidgets import QLabel
+
+    from vkcore.units import fmt
+    two(env, win)
+    win.st.project.set("ps.h_int", None)
+    win.st.recompute()
+    win.go("room")
+    win.app.processEvents()
+    pg, used = win.stack.currentWidget(), win.st.result.x["hint"]
+    text = " ".join(q.text() for q in pg.stuff.findChildren(QLabel))
+    for k in ("zone0", "zone1", "fire"):
+        assert used[k] == pg.pl.loss[k].used and f"{pg.pl.unit(k).name}: {fmt(used[k], 1, True)} м" in text

@@ -287,6 +287,7 @@ class RoomPage(Page):
             row.addWidget(q, 1)
             row.addWidget(button("Поставить здесь", lambda key=key: self.away(key, False), "link"), alignment=Qt.AlignmentFlag.AlignTop)
             self.tv.addLayout(row)
+
     def show_stuff(self) -> None:
         """Потери и материалы по плану: меняются вместе с местом агрегатов."""
         clear(self.mv)
@@ -300,8 +301,8 @@ class RoomPage(Page):
         for u in pl.units:
             lo = pl.loss.get(u.key)
             if lo:
-                q = label(f"{u.name}: {fmt(lo.total, 1, True)} м", "", True)
-                q.setToolTip("\n".join(f"{t} — {fmt(v, 2, True)} м" for t, v in lo.parts))
+                q = label(f"{u.name}: {fmt(lo.used, 1, True)} м", "", True)
+                q.setToolTip("\n".join(f"{t} — {fmt(v, 2, True)} м" for t, v in lo.parts) + f"\nВсего {fmt(lo.total, 2, True)} м, в расчёте — вверх до 0,1 м")
                 self.mv.addWidget(q)
         self.mv.addWidget(label(f"В расчёте — ваше число: {fmt(own, 1, True)} м. Очистите поле на странице «Насосная», и напор насосов пойдёт по плану." if own is not None else "Входят в напор насосов." if known else "В расчёт пойдут, когда вы зададите размеры помещения.", "sub", True))
         t = label("Материалы", "h2")
