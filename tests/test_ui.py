@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6.QtWidgets")
 from PySide6.QtCore import QPointF, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QMessageBox, QWidget  # noqa: E402
 
 import main  # noqa: E402
 from vkapp.widgets import Form  # noqa: E402
@@ -1192,3 +1192,56 @@ def test_room_shows_a_collision_made_by_size(env, win):
     assert any(q.text().startswith("Коллизии:") for q in pg.faults.findChildren(QLabel))
     win.go("docs")
     assert any(c.code == "room:clash" for c in win.st.result.journal)
+
+
+def test_room_flow_switch(env, win):
+    """Стрелки потока: включены сразу, движение и сами стрелки выключаются, на другой странице таймер стоит."""
+    pg = room_page(env, win)
+    v = pg.view
+    assert v.flow == "norm" and v.paths and v.beat.isActive()
+    assert not any(r.own == "fire" for r, _ in v.paths)          # без пожара пожарные насосы стоят
+    pg.b_mode["fire"].click()
+    v.repaint()
+    assert any(r.own == "fire" for r, _ in v.paths)
+    a = QWidget.grab(v).toImage()
+    v.clock += 0.2
+    assert QWidget.grab(v).toImage() != a                        # стрелки сдвинулись
+    pg.b_move.click()
+    assert not v.beat.isActive() and v.paths and win.st.cfg["room_motion"] is False
+    pg.b_move.click()
+    win.go("home")
+    win.app.processEvents()
+    assert not v.beat.isActive()
+    win.go("room")
+    win.app.processEvents()
+    assert v.beat.isActive()
+    pg.b_measure.click()
+    assert not v.beat.isActive()                                  # при измерении картинка не мельтешит
+    pg.b_measure.click()
+    pg.b_flow.click()
+    v.repaint()
+    assert not v.beat.isActive() and not v.paths and pg.stream.isHidden() and win.st.cfg["room_flow"] is False
+
+
+def test_room_flow_hint_and_picture(env, win):
+    """Подсказка трубы — система, расход, скорость; пока вид поворачивают, рисуется упрощённый."""
+    pg = room_page(env, win)
+    v = pg.view
+    pg.set_view("3d")
+    v.repaint()
+    fine = len(v.drawn)
+    i = next(i for i, r in enumerate(v.runs) if not r.own and r.q > 0)
+    assert "л/с" in v.part(f"r:{i}") and any(own.startswith("r:") for _, own, _, _ in v.drawn)
+    v.cost = 999.0
+    v.stir("turn")
+    v.update()
+    v.repaint()
+    assert len(v.drawn) < fine / 2 and not v.paths
+    v.settle.stop()
+    v.rest()
+    v.repaint()
+    assert len(v.drawn) == fine and v.paths
+    shot = v.shot
+    v.touch()
+    v.repaint()
+    assert v.shot is shot                                         # подпись или размер тела не перерисовывают

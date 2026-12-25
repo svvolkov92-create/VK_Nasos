@@ -42,6 +42,30 @@ class Solid:
     b: P3
     r: float = 0.0
     tone: str = "steel"
+    rough: bool = False                    # вместо него в подробном виде рисуется деталь (Thing)
+
+
+@dataclass
+class Thing:
+    """Деталь для подробного вида: вид, начало на оси, направление оси, длина. В проверке коллизий вместо неё — тела solids."""
+    kind: str                              # ball | disk | gate | check | filter | flex | meter | prv | evalve | gauge | sensor | pump | inline | wet | tank | panel | res | wt
+    a: P3
+    way: str                               # x — вдоль агрегата, y — от стены, z — вверх
+    ln: float
+    dn: float = 50.0
+    conn: str = "flange"
+    title: str = ""
+    size: tuple[float, ...] = ()           # для насоса — ось, низ двигателя, высота, диаметр двигателя, ширина; для остальных — габарит
+
+
+@dataclass
+class Stream:
+    """Кусок пути воды внутри агрегата, по ходу воды. q и qf — расход в обычном режиме и при пожаре."""
+    a: P3
+    b: P3
+    dn: float
+    q: float
+    qf: float
 
 
 @dataclass
@@ -70,6 +94,8 @@ class Unit:
     ports: dict[str, P3] = field(default_factory=dict)
     keys: list[str] = field(default_factory=list)          # элементы схемы
     size: str = ""                         # для списка: из чего сложился размер
+    things: list[Thing] = field(default_factory=list)      # то же подробно, для показа
+    streams: list[Stream] = field(default_factory=list)    # куда внутри него идёт вода
     items: list[Item] = field(default_factory=list)        # фитинги, крепёж и рама самого агрегата
     tubes: dict[float, float] = field(default_factory=dict)      # трубы внутри него: DN → м
     drop: tuple[float, float] | None = None                # потери в обвязке насосов до и после насоса, м
@@ -377,7 +403,7 @@ def pitch(dn: float, w: float, pack: bool, n: int, r: Rules) -> list[float]:
 
 def fitting(e: Any, a: float, ln: float, x: float, z: float) -> list[Solid]:
     """Арматура на трубе вдоль оси v (от стены): начало a, длина ln."""
-    return [Solid((x + dx, a + dy, z + dz), (x + dx2, a + dy2, z + dz2), rr, tone) for (dx, dy, dz), (dx2, dy2, dz2), rr, tone in shape(e, ln)]
+    return [Solid((x + dx, a + dy, z + dz), (x + dx2, a + dy2, z + dz2), rr, tone, True) for (dx, dy, dz), (dx2, dy2, dz2), rr, tone in shape(e, ln)]
 
 
 def shape(e: Any, ln: float) -> Iterator[tuple[P3, P3, float, str]]:
@@ -398,7 +424,10 @@ def shape(e: Any, ln: float) -> Iterator[tuple[P3, P3, float, str]]:
     else:
         yield (0, 0, 0), (0, ln, 0), f, "valve"
         yield (0, ln / 2, 0), (0, ln / 2, f + 0.08), 0.012, "valve"
-        yield (0, ln / 2 - 0.02, f + 0.08), (0, ln / 2 + min(0.16, f + 0.05), f + 0.08), 0.014, "handle"
+        if e.block.startswith("ZADV"):                       # маховик
+            yield (0, ln / 2, f + 0.07), (0, ln / 2, f + 0.088), min(f * 0.8, 0.13), "handle"
+        else:
+            yield (0, ln / 2 - 0.02, f + 0.08), (0, ln / 2 + min(0.16, f + 0.05), f + 0.08), 0.014, "handle"
 
 
 def frame(x0: float, x1: float, b: float) -> list[Solid]:
@@ -482,31 +511,43 @@ class Maker:
         u.solids += [Solid((0.0, v0, z), (xs[-1] + tail, v0, z), g.suction.dn / 1000 / 2 + 0.004, "in"), Solid((xs[0] - tail, v1, z), (ln, v1, z), g.pressure.dn / 1000 / 2 + 0.004, "out")]
         for e, x0 in ((sv, es), (ov, ln - right)):
             if e:
-                u.solids += [Solid((a[1] + x0, v0 if e is sv else v1, a[2] + z), (c[1] + x0, v0 if e is sv else v1, c[2] + z), rr, t) for a, c, rr, t in shape(e, self.len(e))]
+                u.solids += [Solid((a[1] + x0, v0 if e is sv else v1, a[2] + z), (c[1] + x0, v0 if e is sv else v1, c[2] + z), rr, t, True) for a, c, rr, t in shape(e, self.len(e))]
+                u.things.append(self.thing(e, (x0, v0 if e is sv else v1, z), "x", self.len(e)))
         top = 0.0
-        for x, c, (gb, _) in zip(xs, chain, gabs, strict=True):
+        for x, c, (gb, _), (k, _) in zip(xs, chain, gabs, rows, strict=True):
             zz = base + gb.axis
             slack = depth - 2 * joint - sum(v + joint for _, v in c)
             y = v0 + joint
-            u.solids.append(Solid((x, v0, zz), (x, v1, zz), g.branch.dn / 1000 / 2 + 0.003, "out"))
+            mid = v0 + joint + slack + sum(v + joint for e, v in c[:next((i for i, (e, _) in enumerate(c) if e.kind == "pump"), 0)])
+            u.solids += [Solid((x, a, zz), (x, b_, zz), g.branch.dn / 1000 / 2 + 0.003, t) for a, b_, t in ((v0, mid, "in"), (mid, v1, "out"))]
             for e, v in c:
                 u.keys.append(e.key)
                 if e.kind == "pump":
                     y += slack
                     ym, rb = y + v / 2, max(gb.d * 0.36, 0.05)
                     foot = min(gb.w, gb.l) * 0.42
-                    u.solids += [Solid((x - foot, ym - foot, base - 0.03), (x + foot, ym + foot, base), 0.0, "frame"), Solid((x, ym, base), (x, ym, base + max(gb.motor, gb.axis * 1.4)), rb, "pump"),
-                                 Solid((x, y, zz), (x, y + v, zz), sizes.flange(g.branch.dn) / 2 * 0.8, "pump"), Solid((x, ym, base + gb.motor), (x, ym, base + gb.h), gb.d / 2, "motor")]
+                    how = "wet" if not gb.motor else "stage" if gb.motor > 2.4 * gb.axis and gb.d < 1.15 * gb.w else "inline"
+                    u.things.append(Thing(how, (x, y, zz), "y", v, g.branch.dn, "flange", e.name + (f", {e.maker} {e.model}" if e.model else ""), (gb.axis, gb.motor, gb.h, gb.d, gb.w)))
+                    u.solids += [Solid((x - foot, ym - foot, base - 0.03), (x + foot, ym + foot, base), 0.0, "frame"), Solid((x, ym, base), (x, ym, base + max(gb.motor, gb.axis * 1.4)), rb, "pump", True),
+                                 Solid((x, y, zz), (x, y + v, zz), sizes.flange(g.branch.dn) / 2 * 0.8, "pump", True), Solid((x, ym, base + gb.motor), (x, ym, base + gb.h), gb.d / 2, "motor", True)]
                     if gb.w > gb.d * 1.15:
-                        u.solids.append(Solid((x + gb.d * 0.35, ym - 0.05, base + gb.motor + (gb.h - gb.motor) * 0.35), (x + min(gb.w / 2, gb.d / 2 + 0.09), ym + 0.05, base + gb.motor + (gb.h - gb.motor) * 0.75), 0.0, "motor"))
+                        u.solids.append(Solid((x + gb.d * 0.35, ym - 0.05, base + gb.motor + (gb.h - gb.motor) * 0.35), (x + min(gb.w / 2, gb.d / 2 + 0.09), ym + 0.05, base + gb.motor + (gb.h - gb.motor) * 0.75), 0.0, "motor", True))
                 else:
                     u.solids += fitting(e, y, v, x, zz)
+                    u.things.append(self.thing(e, (x, y, zz), "y", v))
                 y += v + joint
+                for t in self.taps(k, e, c):                 # манометры и датчики — в стыке за арматурой
+                    self.dial(u, t, (x, y - joint / 2, zz), g.branch.dn)
             top = max(top, base + gb.h)
         u.h = top
         u.motor = base + min(gb.motor for gb, _ in gabs) if main.motor else None
         u.carry = (min(main.w, main.l), main.h)
         u.ports = {"in": (0.0, v0, z), "in2": (xs[-1] + tail, v0, z), "out": (ln, v1, z), "out2": (xs[0] - tail, v1, z)}
+        q1, qf1 = (0.0, g.q / g.n_work) if g.fire else (g.q / g.n_work, g.q / g.n_work)
+        for i in range(g.n_work):                            # вода идёт через рабочие насосы: расход коллектора убывает и нарастает
+            x0, x1, rest = 0.0 if i == 0 else xs[i - 1], ln if i == g.n_work - 1 else xs[i + 1], g.n_work - i
+            u.streams += [Stream((x0, v0, z), (xs[i], v0, z), g.suction.dn, q1 * rest, qf1 * rest), Stream((xs[i], v0, z), (xs[i], v1, z), g.branch.dn, q1, qf1),
+                          Stream((xs[i], v1, z), (x1, v1, z), g.pressure.dn, q1 * (i + 1), qf1 * (i + 1))]
         n1, mass = len(rows), piping.CHANNEL * (2 * (fx1 - fx0) + 3 * (b - 0.04))
         u.items = [Item("frame", f"Рама под {u.name[0].lower() + u.name[1:]}, {fmt((fx1 - fx0) * 1000, 0)}×{fmt((b - 0.04) * 1000, 0)} мм, швеллер 8П", "ГОСТ 8240-97", 1, "шт.", round(mass, 1), "в поставке комплектной установки" if pack else ""), Item("anchor", "Анкер М12 в пол", "", 6)]
         if not pack:                                         # у комплектной установки фитинги и коллекторы — из поставки
@@ -571,7 +612,8 @@ class Maker:
             for e, v in s:
                 if e:
                     u.keys.append(e.key)
-                    u.solids += [Solid((x + a[1], yc, zz + a[2]), (x + c[1], yc, zz + c[2]), rr, t) for a, c, rr, t in shape(e, v)]
+                    u.solids += [Solid((x + a[1], yc, zz + a[2]), (x + c[1], yc, zz + c[2]), rr, t, True) for a, c, rr, t in shape(e, v)]
+                    u.things.append(self.thing(e, (x, yc, zz), "x", v))
                 x += v + joint
         u.h = max(max(s.a[2], s.b[2]) + s.r for s in u.solids) - z
         legs = max(2, ceil(ln / 2.0) + 1) if ln > 2.5 else 2                 # стойки рамы: не реже чем через 2 м
@@ -594,14 +636,51 @@ class Maker:
                 u.items += self.fit("tee", dm, 0.0, 2) + self.fit("elbow", dm, 0.0, 2)
                 u.tubes[dm] += 2 * abs(lv[min(k, len(lv) - 1)] - z)
         u.ports = {"in": (0.0, yc, z), "out": (ln, yc, z)}
+        u.streams = self.through(spans, lv, ln, pad, yc, dm) if key == "node" else []
         u.size = f"{len(els)} шт. арматуры, DN {fmt(dm, 0)}"
         return u
+
+    def thing(self, e: Any, a: P3, way: str, ln: float) -> Thing:
+        """Деталь для подробного вида по элементу схемы."""
+        kind = e.kind if e.kind in ("check", "filter", "flex", "meter", "prv", "evalve") else "disk" if e.block.startswith("ZATVOR") else "gate" if e.block.startswith("ZADV") else "sensor" if e.kind == "kip" else "ball"
+        return Thing(kind, a, way, ln, e.dn or 50, self.conn(e), f"{e.name} DN {fmt(e.dn or 50, 0)}" + (f", {e.maker} {e.model}" if e.model else ""))
+
+    def taps(self, k: str, e: Any, row: list[tuple[Any, float]]) -> list[Any]:
+        """Приборы ветви, которые на схеме стоят сразу за элементом e."""
+        nxt = min((a.x for a, _ in row if a.x > e.x), default=1e9)
+        return [a for a in self.s.els if a.key.startswith(k + ".") and a.block in ("MANOMETR", "DATCHIK") and e.x < a.x <= nxt]
+
+    def dial(self, u: Unit, e: Any, p: P3, dn: float) -> None:
+        """Манометр или датчик на бобышке."""
+        h = sizes.flange(dn) / 2 + 0.07
+        gauge = e.block == "MANOMETR"
+        u.things.append(Thing("gauge" if gauge else "sensor", p, "z", h, dn, "", e.name))
+        u.solids += [Solid(p, (p[0], p[1], p[2] + h), 0.008, "steel", True), Solid((p[0], p[1] - 0.012, p[2] + h + 0.035), (p[0], p[1] + 0.012, p[2] + h + 0.035), 0.036, "steel", True)]
+
+    def through(self, spans: list[Any], lv: list[float], ln: float, pad: float, yc: float, dm: float) -> list[Stream]:
+        """Путь воды в узле учёта: через счётчики, а при пожаре с электрозатвором — мимо."""
+        x = self.r.x
+        q, qf = x.get("q_in") or 0.0, (x.get("q_in") or 0.0) + (x.get("q_fire") or 0.0)
+        met = [k for k, s in enumerate(spans) if any(e and e.kind == "meter" for e, _ in s)] or [0]
+        past = [k for k in range(len(spans)) if k not in met] if x.get("bypass_electro") else []
+        fire = past or met
+        x0, x1, z = pad / 2, ln - pad / 2, lv[0]
+        out = [Stream((0.0, yc, z), (x0, yc, z), dm, q, qf), Stream((x1, yc, z), (ln, yc, z), dm, q, qf)]
+        for k in dict.fromkeys([*met, *fire[:1]]):
+            zz = lv[min(k, len(lv) - 1)]
+            a, b = q / len(met) if k in met else 0.0, (0.0 if k not in fire else qf if past else qf / len(met))
+            dn = next((e.dn for e, _ in spans[k] if e and e.kind == "meter"), None) or dm
+            if zz != z:
+                out += [Stream((x0, yc, z), (x0, yc, zz), dm, a, b), Stream((x1, yc, zz), (x1, yc, z), dm, a, b)]
+            out.append(Stream((x0, yc, zz), (x1, yc, zz), dn, a, b))
+        return out
 
     def box(self, key: str, name: str, kind: str, dims: tuple[float, float, float], tone: str, src: str, z: float = 0.0) -> Unit:
         ln, b, h = dims
         u = Unit(key, name, kind, ln, b, h, src, True, z=z)
         u.ports = {"in": (0.0, b / 2, min(1.0, h * 0.7) + z), "out": (ln, b / 2, 0.25 + z)}
-        u.solids = [Solid((0.0, 0.0, z), (ln, b, z + h), 0.0, tone)]
+        u.solids = [Solid((0.0, 0.0, z), (ln, b, z + h), 0.0, tone, True)]
+        u.things = [Thing(kind, (0.0, 0.0, z), "z", h, title=name, size=(ln, b, h))]
         if kind == "panel":
             u.items = [Item("anchor", "Анкер М8 в стену", "", 4)]
         return u
@@ -610,7 +689,8 @@ class Maker:
         rec = self.rec("tank", model)
         d, h, exact = sizes.tank(rec, v)
         u = Unit(key, name, "tank", d, d, h, "размеры из базы оборудования" if exact else "размеров нет: приняты по объёму", not exact, carry=(d, h), mass=rec.get("mass"))
-        u.solids = [Solid((d / 2, d / 2, 0.12), (d / 2, d / 2, h), d / 2, "tank"), Solid((d / 2, d / 2, 0.0), (d / 2, d / 2, 0.12), d / 4, "frame")]
+        u.solids = [Solid((d / 2, d / 2, 0.12), (d / 2, d / 2, h), d / 2, "tank", True), Solid((d / 2, d / 2, 0.0), (d / 2, d / 2, 0.12), d / 4, "frame", True)]
+        u.things = [Thing("tank", (d / 2, d / 2, 0.0), "z", h, title=f"{name}, {fmt(v * 1000, 0)} л" + (f", {model}" if model else ""), size=(d, d, h))]
         u.ports = {"in": (d / 2, d / 2, 0.12)}
         if d >= 0.4:
             u.items = [Item("anchor", "Анкер М10 в пол", "", 3)]
@@ -1039,7 +1119,9 @@ def adjust(u: Unit, a: dict[str, Any]) -> None:
 
         def f(q: P3) -> P3:
             return q[0] * kl, q[1] * kb, q[2] if z else q[2] * kh
-        u.solids = [Solid(f(s.a), f(s.b), s.r * min(kl, kb, 1.0) if u.kind != "tank" else s.r * kl, s.tone) for s in u.solids]
+        u.solids = [replace(s, a=f(s.a), b=f(s.b), r=s.r * min(kl, kb, 1.0) if u.kind != "tank" else s.r * kl) for s in u.solids]
+        u.streams = [replace(s, a=f(s.a), b=f(s.b)) for s in u.streams]
+        u.things = [replace(t, a=f(t.a), ln=t.ln * {"x": kl, "y": kb, "z": kh if u.kind not in ("pumps", "node") else 1.0}[t.way], size=(t.size[0] * kl, t.size[1] * kb, t.size[2] * kh) if t.kind in ("tank", "panel", "res", "wt", "box") else t.size) for t in u.things]
         u.ports = {k: f(q) for k, q in u.ports.items()}
         u.l, u.b, u.h, u.src, u.guess = ln, b, h, "размеры заданы вручную", False
         if u.carry[0]:

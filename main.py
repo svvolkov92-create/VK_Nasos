@@ -102,11 +102,19 @@ def selftest(out: Path, shot: Path | None) -> int:
         page = w.stack.currentWidget()
         page.set_view("3d")
         app.processEvents()
-        t = time.perf_counter()
-        for _ in range(10):
-            page.view.yaw += 9
-            page.view.repaint()
-        lines.append(f"OK помещение: агрегатов {len(page.pl.units)}, замечаний {len(page.pl.problems)}, кадр 3D {(time.perf_counter() - t) * 100:.0f} мс")
+        v, ms = page.view, []
+        for how in ("", "turn", "tick"):                     # подробный вид, поворот, бегущие стрелки
+            t = time.perf_counter()
+            for _ in range(10):
+                if how != "tick":
+                    v.busy, v.cost, v.yaw = how, 999.0, v.yaw + 9
+                    v.update()
+                v.clock += 0.04
+                v.repaint()
+            ms.append((time.perf_counter() - t) * 100)
+            v.rest()
+            v.repaint()
+        lines.append(f"OK помещение: агрегатов {len(page.pl.units)}, замечаний {len(page.pl.problems)}, 3D подробно {ms[0]:.0f} мс, поворот {ms[1]:.0f} мс, стрелки {ms[2]:.1f} мс")
         page.set_view("plan")
         if shot:
             w.grab().save(str(shot))

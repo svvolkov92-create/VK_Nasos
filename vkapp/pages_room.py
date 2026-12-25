@@ -184,6 +184,8 @@ class RoomPage(Page):
         self.b_hang.setChecked(True)
         self.b_hang.toggled.connect(self.show_supports)
         bar.addWidget(self.b_hang)
+        self.b_flow = IconButton("flow", "Направление воды", check=True)
+        bar.addWidget(self.b_flow)
         bar.addWidget(IconButton("fit", "Показать всё", self.view.whole))
         bar.addWidget(IconButton("copy", "Скопировать картинку", self.copy))
         bar.addStretch(1)
@@ -191,6 +193,7 @@ class RoomPage(Page):
         self.b_again.setToolTip("Программа сама подберёт места с нужными проходами. Отменить — Ctrl+Z")
         bar.addWidget(self.b_again)
         v.addLayout(bar)
+        v.addWidget(self.flow_bar())
         v.addWidget(self.view, 1)
         self.hint = label("", "sub", True)
         v.addWidget(self.hint)
@@ -206,7 +209,48 @@ class RoomPage(Page):
         self.set_view(self.st.cfg.get("room_view", "plan"))
         return w
 
+    def flow_bar(self) -> QWidget:
+        """Направление воды: режим и движение. Видна, пока стрелки включены."""
+        cfg = self.st.cfg
+        self.stream = QWidget()
+        h = QHBoxLayout(self.stream)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
+        h.addWidget(label("Поток воды:", "sub"))
+        h.addSpacing(8)
+        grp = QButtonGroup(self)
+        self.b_mode: dict[str, QPushButton] = {}
+        for k, t in (("norm", "Обычный режим"), ("fire", "При пожаре")):
+            b = QPushButton(t)
+            b.setObjectName("seg")
+            b.setCheckable(True)
+            b.clicked.connect(self.show_flow)
+            grp.addButton(b)
+            h.addWidget(b)
+            self.b_mode[k] = b
+        self.b_mode["norm"].setChecked(True)
+        h.addSpacing(8)
+        self.b_move = IconButton("play", "Движение стрелок", check=True)
+        h.addWidget(self.b_move)
+        h.addSpacing(8)
+        h.addWidget(label("Наведите на трубу — расход и скорость.", "sub"))
+        h.addStretch(1)
+        self.b_flow.setChecked(cfg.get("room_flow", True))
+        self.b_move.setChecked(cfg.get("room_motion", True))
+        self.b_flow.toggled.connect(self.show_flow)
+        self.b_move.toggled.connect(self.show_flow)
+        self.show_flow()
+        return self.stream
+
     # ---------------------------------------------------------------- вид
+    def show_flow(self) -> None:
+        on, move, cfg = self.b_flow.isChecked(), self.b_move.isChecked(), self.st.cfg
+        self.stream.setVisible(on)
+        self.view.set_flow(("fire" if self.b_mode["fire"].isChecked() else "norm") if on else "", move)
+        if (cfg.get("room_flow", True), cfg.get("room_motion", True)) != (on, move):
+            cfg["room_flow"], cfg["room_motion"] = on, move
+            self.st.save_cfg()
+
     def set_view(self, k: str) -> None:
         self.b_view[k].setChecked(True)
         self.view.set_flat(k == "plan")
@@ -245,6 +289,12 @@ class RoomPage(Page):
         self.rules = room.Rules(st.norms, self.pl.deep) if self.pl else None
         self.view.show_plan(self.pl, self.rules)
         self.view.loose = not self.frozen()
+        fire = bool(self.pl and any(ln.qf > ln.q + 1e-9 for ln in self.pl.links))
+        for b in self.b_mode.values():                       # без пожаротушения режим один
+            b.setVisible(fire)
+        if not fire and self.b_mode["fire"].isChecked():
+            self.b_mode["norm"].setChecked(True)
+            self.show_flow()
         pl = self.pl
         self.base = {c.text for c in pl.clash} if pl else set()
         self.own.setVisible(bool(pl and pl.auto_size))
