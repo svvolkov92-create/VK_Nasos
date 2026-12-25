@@ -3023,6 +3023,273 @@
   "kind": "number",
   "verified": false
  },
+ "hang_steel": {
+  "title": "Расстояние между опорами стальных труб: DN, без изоляции, в изоляции",
+  "value": [
+   [
+    15,
+    2.5,
+    1.5
+   ],
+   [
+    20,
+    3,
+    2
+   ],
+   [
+    25,
+    3.5,
+    2
+   ],
+   [
+    32,
+    4,
+    2.5
+   ],
+   [
+    40,
+    4.5,
+    3
+   ],
+   [
+    50,
+    5,
+    3
+   ],
+   [
+    80,
+    6,
+    4
+   ],
+   [
+    100,
+    6,
+    4.5
+   ],
+   [
+    125,
+    7,
+    5
+   ],
+   [
+    150,
+    8,
+    6
+   ]
+  ],
+  "unit": "мм; м",
+  "doc": "СП 73.13330.2016",
+  "clause": "п. 6.1.8, табл. 2",
+  "edition": "",
+  "note": "Для DN больше 150 — как для 150.",
+  "kind": "table",
+  "verified": false
+ },
+ "hang_plastic": {
+  "title": "Расстояние между опорами полимерных труб: наружный диаметр, м при 20 °C",
+  "value": [
+   [
+    16,
+    0.5
+   ],
+   [
+    20,
+    0.6
+   ],
+   [
+    25,
+    0.75
+   ],
+   [
+    32,
+    0.9
+   ],
+   [
+    40,
+    1.05
+   ],
+   [
+    50,
+    1.2
+   ],
+   [
+    63,
+    1.4
+   ],
+   [
+    75,
+    1.5
+   ],
+   [
+    90,
+    1.6
+   ]
+  ],
+  "unit": "мм; м",
+  "doc": "СП 40-101-96",
+  "clause": "п. 2.14, табл. 2.1",
+  "edition": "",
+  "note": "Таблица — для полипропилена. Для полиэтилена взята она же.",
+  "kind": "table",
+  "verified": false
+ },
+ "hang_riser": {
+  "title": "Крепление вертикальных участков, не реже чем через",
+  "value": 3.0,
+  "unit": "м",
+  "doc": "СП 73.13330.2016",
+  "clause": "п. 6.1.9",
+  "edition": "",
+  "note": "",
+  "kind": "number",
+  "verified": false
+ },
+ "zeta_elbow": {
+  "title": "ζ отвода 90°: DN, значение",
+  "value": [
+   [
+    15,
+    0.8
+   ],
+   [
+    20,
+    0.6
+   ],
+   [
+    25,
+    0.5
+   ],
+   [
+    32,
+    0.5
+   ],
+   [
+    40,
+    0.4
+   ],
+   [
+    50,
+    0.3
+   ]
+  ],
+  "unit": "мм; —",
+  "doc": "Справочные данные",
+  "clause": "—",
+  "edition": "",
+  "note": "",
+  "kind": "table",
+  "verified": false
+ },
+ "zeta_pass": {
+  "title": "ζ тройника на проход",
+  "value": 0.5,
+  "unit": "—",
+  "doc": "Справочные данные",
+  "clause": "—",
+  "edition": "",
+  "note": "",
+  "kind": "number",
+  "verified": false
+ },
+ "zeta_branch": {
+  "title": "ζ тройника на ответвление",
+  "value": 1.5,
+  "unit": "—",
+  "doc": "Справочные данные",
+  "clause": "—",
+  "edition": "",
+  "note": "",
+  "kind": "number",
+  "verified": false
+ },
+ "zeta_reducer": {
+  "title": "ζ перехода",
+  "value": 0.25,
+  "unit": "—",
+  "doc": "Справочные данные",
+  "clause": "—",
+  "edition": "",
+  "note": "",
+  "kind": "number",
+  "verified": false
+ },
+ "zeta_ball": {
+  "title": "ζ шарового крана",
+  "value": 0.2,
+  "unit": "—",
+  "doc": "Справочные данные",
+  "clause": "—",
+  "edition": "",
+  "note": "Применяется, если у марки в базе нет Kv.",
+  "kind": "number",
+  "verified": false
+ },
+ "zeta_disk": {
+  "title": "ζ дискового затвора",
+  "value": 0.85,
+  "unit": "—",
+  "doc": "Справочные данные",
+  "clause": "—",
+  "edition": "",
+  "note": "Применяется, если у марки в базе нет Kv.",
+  "kind": "number",
+  "verified": false
+ },
+ "zeta_gate": {
+  "title": "ζ задвижки",
+  "value": 0.5,
+  "unit": "—",
+  "doc": "Справочные данные",
+  "clause": "—",
+  "edition": "",
+  "note": "Применяется, если у марки в базе нет Kv.",
+  "kind": "number",
+  "verified": false
+ },
+ "zeta_check": {
+  "title": "ζ обратного клапана без Kv",
+  "value": 4.0,
+  "unit": "—",
+  "doc": "Справочные данные",
+  "clause": "—",
+  "edition": "",
+  "note": "Применяется, если у марки в базе нет Kv.",
+  "kind": "number",
+  "verified": false
+ },
+ "zeta_flex": {
+  "title": "ζ гибкой вставки",
+  "value": 0.3,
+  "unit": "—",
+  "doc": "Справочные данные",
+  "clause": "—",
+  "edition": "",
+  "note": "",
+  "kind": "number",
+  "verified": false
+ },
+ "zeta_filter": {
+  "title": "ζ фильтра без Kv",
+  "value": 6.0,
+  "unit": "—",
+  "doc": "Справочные данные",
+  "clause": "—",
+  "edition": "",
+  "note": "Применяется, если у марки в базе нет Kv.",
+  "kind": "number",
+  "verified": false
+ },
+ "h_int_default": {
+  "title": "Потери в обвязке, пока размеры помещения не заданы",
+  "value": 2.0,
+  "unit": "м",
+  "doc": "Допущение",
+  "clause": "—",
+  "edition": "",
+  "note": "",
+  "kind": "number",
+  "verified": false
+ },
  "sources": {
   "title": "Откуда взяты числа",
   "value": 0,

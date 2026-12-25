@@ -358,7 +358,7 @@ def compose(p: Project, r: Result, wanted: str = "", rest: list[Page] | None = N
     if rest is not None:
         frame(best, p, 1, len(rest) + 1)
         return [best, *rest]
-    spec = spec_pages(p, s.spec)
+    spec = spec_pages(s.spec, extras(p, r))
     pages = [best, *spec]
     if items and not placed:                          # на схеме места нет — отдельный лист, формат схемы не растёт
         pg = Page("Условные обозначения", "А3", 420, 297, tab="Обозначения")
@@ -369,7 +369,7 @@ def compose(p: Project, r: Result, wanted: str = "", rest: list[Page] | None = N
         ins = insert.page(p, r)
         if ins:
             pages.append(ins)
-    if r.x.get("room"):
+    if r.x.get("room") and p.data["room"]["sheet"]:
         from . import room_sheet
         pages.append(room_sheet.page(r.x["room"]))
     for i, pg in enumerate(pages, 1):
@@ -378,6 +378,13 @@ def compose(p: Project, r: Result, wanted: str = "", rest: list[Page] | None = N
 
 
 SPEC_COLS = [("Позиция", 20), ("Наименование и техническая характеристика", 130), ("Тип, марка, обозначение документа", 60), ("Код продукции", 35), ("Поставщик", 45), ("Ед. изм.", 20), ("Кол.", 20), ("Масса ед., кг", 25), ("Примечание", 40)]
+
+
+def extras(p: Project, r: Result) -> list[dict]:
+    """Материалы помимо схемы: трубы, фитинги, крепления и рамы по плану помещения, затем вписанное вручную."""
+    ro, pl = p.data["room"], r.x.get("room")
+    rows = [{"name": a.name, "doc": a.doc, "len": a.qty, "unit": a.unit, "m1": a.mass, "note": a.note, "plan": True} for a in pl.bom] if pl and ro["bom"] and ro["l"] and ro["w"] else []
+    return rows + p.pipes
 
 
 def spec_rows(rows: list[SpecRow], extra: list[dict]) -> list[list[str]]:
@@ -389,16 +396,19 @@ def spec_rows(rows: list[SpecRow], extra: list[dict]) -> list[list[str]]:
             node = a.node
         out.append([a.pos, a.name, a.model, a.code, a.maker, a.unit, fmt(a.qty, 0), fmt(a.mass, 2, True) if a.mass else "", a.note])
     if extra:
-        out.append(["", "Трубы обвязки", "", "", "", "", "", "", ""])
         n = len(rows)
+        plan = any(t.get("plan") for t in extra)
+        out.append(["", "Трубы, фитинги и крепления в помещении" if plan else "Трубы обвязки", "", "", "", "", "", "", ""])
         for i, t in enumerate(extra, 1):
-            out.append([str(n + i), t["name"], t.get("doc", ""), "", t.get("maker", ""), "м", fmt(t["len"], 1, True), fmt(t.get("m1"), 2, True) if t.get("m1") else "", t.get("note", "")])
+            if plan and not t.get("plan") and extra[i - 2].get("plan"):
+                out.append(["", "Трубы, вписанные вручную", "", "", "", "", "", "", ""])
+            out.append([str(n + i), t["name"], t.get("doc", ""), "", t.get("maker", ""), t.get("unit", "м"), fmt(t["len"], 1, True), fmt(t.get("m1"), 2, True) if t.get("m1") else "", t.get("note", "")])
     return out
 
 
-def spec_pages(p: Project, rows: list[SpecRow]) -> list[Page]:
+def spec_pages(rows: list[SpecRow], extra: list[dict]) -> list[Page]:
     """Спецификация по форме 1 ГОСТ 21.110-2013 на листах А3."""
-    data = spec_rows(rows, p.pipes)
+    data = spec_rows(rows, extra)
     pages: list[Page] = []
     title = "Спецификация оборудования, изделий и материалов"
     while data or not pages:

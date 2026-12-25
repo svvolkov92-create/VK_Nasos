@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from itertools import combinations
+from math import ceil
 from typing import Any
 
 from . import flows as FL
@@ -27,7 +28,8 @@ SYS = {"c": "В1", "h": "Т3"}
 
 
 class Calc:
-    def __init__(self, p: Project, norms: Norms, db: EquipDB, rules: Rules):
+    def __init__(self, p: Project, norms: Norms, db: EquipDB, rules: Rules, hints: dict[str, float] | None = None):
+        self.hints = hints or {}                       # потери в обвязке по плану помещения: группа или зона → м
         self.p, self.d, self.n, self.db, self.rules = p, p.data, norms, db, rules
         self.r = Result(data=p.data)
         norms.used.clear()
@@ -49,6 +51,13 @@ class Calc:
         v = self.p.over[key] if manual else value
         self.r.vals.append(Val(key, section, title, fam, v, value, manual, nd))
         return v if v is not None else 0.0
+
+    def hint(self, key: str) -> float:
+        """Потери в обвязке насосной: своё число, иначе по плану помещения, без плана — допущение."""
+        own = self.d["ps"]["h_int"]
+        v = own if own is not None else self.hints.get(key, self.n.v("h_int_default"))
+        self.r.x.setdefault("hint", {})[key] = v
+        return v
 
     # ---------------------------------------------------------------- проверка ввода
     def validate(self, gaps: list[Gap]) -> None:
@@ -502,13 +511,13 @@ class Calc:
     def zone_heads(self) -> None:
         """Требуемые напоры зон и ВПВ: каким зонам нужны насосы."""
         d, x, r = self.d, self.r.x, self.r
-        tu, ps, up = d["tu"], d["ps"], x["up"]
+        tu, up = d["tu"], x["up"]
         closed = d["gvs"]["scheme"] == "closed"
         for zr, z in zip(r.zones, d["zones"], strict=True):
             zr.z_dev, zr.h_free, zr.reserve = z["z"], z["h_free"], z["reserve"]
             nm = f"Зона {z['n']}"
             zr.h_net = self.net_loss(z, "c")
-            hint = ps["h_int"] or 0
+            hint = self.hint(f"zone{zr.idx}")
             common = up + hint + zr.dh_own
             zr.dh_common = common - x["cut"]                 # срезанное регулятором — не потери: с расходом не меняется
             rd = x["dh_prv"] + x["cut"]
@@ -532,7 +541,7 @@ class Calc:
 
     def fire_heads(self) -> None:
         """Требуемый напор ВПВ: для здания или для каждой зоны, если у зон свои пожарные насосы."""
-        d, x, tu, ps = self.d, self.r.x, self.d["tu"], self.d["ps"]
+        d, x, tu = self.d, self.r.x, self.d["tu"]
         x.update(fire_pumped=False, fire_zones=[], fire_lines=1, fire_heads=0, fire_test=False)
         fr = d["fire"]
         if not fr["on"]:
@@ -542,12 +551,14 @@ class Calc:
         else:
             fz = [FireZone("fire", "В2", "", fr["z_pk"], fr["z_low"], fr["h_net"])]
         x["fire_zones"] = fz
-        lost, rd = x["up_f"] + (ps["h_int"] or 0), x["dh_prv_f"] + x["cut_f"]
+        rd = x["dh_prv_f"] + x["cut_f"]
         for f in fz:
+            hint = self.hint(f.key)
+            lost = x["up_f"] + hint
             sfx = "" if f.key == "fire" else ":" + f.key
             f.h_req = self.val("h_fire" + sfx, "Пожаротушение", f"Требуемый напор {f.code}", "head", (f.z_pk - tu["z_ref"]) + lost + f.h_net + x["h_pk"])
             self.step("Требуемые напоры", f"{f.code}: требуемый напор при пожаре", "H_тр = (z_ПК − z_ТУ) + Δh_ввод + Δh_сч" + (" + Δh_рд" if rd else "") + " + Δh_обв + Δh_сеть + H_ПК",
-                      f"({elev(f.z_pk)} − ({elev(tu['z_ref'])})) + {fmt(x['dh_in_f'])} + {fmt(x['dh_m_f'])}{f' + {fmt(rd)}' if rd else ''} + {fmt(x['dh_node'] + (ps['h_int'] or 0))} + {fmt(f.h_net)} + {fmt(x['h_pk'])}",
+                      f"({elev(f.z_pk)} − ({elev(tu['z_ref'])})) + {fmt(x['dh_in_f'])} + {fmt(x['dh_m_f'])}{f' + {fmt(rd)}' if rd else ''} + {fmt(x['dh_node'] + hint)} + {fmt(f.h_net)} + {fmt(x['h_pk'])}",
                       f"{fmt(f.h_req)} м", self.n.ref("pk_table"), "Водоподготовка при пожаре не учтена: поток идёт по её обводной линии." if x["wt"] else "")
             if fr["system"] == "aupt":
                 ha = d["aupt"]["h"] + (x["z_axis"] - tu["z_ref"]) + lost
@@ -674,6 +685,7 @@ class Calc:
         d, x = self.d, self.r.x
         assert g.branch is not None
         h_in = (d["ps"]["tank_level"] or 0) if x["reservoir"] else x["h_in_fire" if g.fire else "h_in_min"]
+        h_in -= self.hints.get(g.key + ":in", 0.0)           # всасывающая сторона обвязки
         v = HY.velocity(q1, g.branch.d)
         pv = HY.vapor_pressure(g.t)
         g.npsh_a = P.npsh_available(P_ATM, h_in, pv, v)
@@ -755,7 +767,7 @@ class Calc:
         self.step("Насосные установки", f"{f.code}: напор насосов", "H_нас = H_тр" + (" + Δh_рд" if rd else "") + " − H_гар + H_зап", f"{fmt(f.h_req)}{f' + {fmt(rd)}' if rd else ''} − {fmt(up + (z0 - tu['z_ref']) + gar)} + {fmt(fr['reserve'] or 0, 1)}", f"{fmt(h)} м", "ТЗ, п. 4.4",
                   {"joint": "Объединённая система: подача равна сумме хозяйственно-питьевого и пожарного расходов.", "aupt": "Совмещённая система: подача равна сумме расходов ВПВ и АУПТ."}.get(fr["system"], ""))
         self.reserve_check(f.key, f.code, fr["reserve"], h, "fire")
-        dyn = f.h_net + x["up_f"] - x["cut_f"] + rd + (d["ps"]["h_int"] or 0)
+        dyn = f.h_net + x["up_f"] - x["cut_f"] + rd + self.hint(f.key)
         g = PumpGroup(f.key, f.code, f"Насосная установка {'АПТ и ВПВ' if fr['system'] == 'aupt' else 'ВПВ'} {f.code}", q, max(h, 0.1), 1, d["ps"]["n_res_fire"], P.System(max(h, 0.1) - dyn, dyn / q ** 2), False, t=d["gvs"]["t_cold"] or 5)
         f.group = g
         x.setdefault("fire_group", g)
@@ -802,6 +814,21 @@ class Calc:
         self.step("Мембранный бак", f"{nm}: объём бака", "W = q_sp/(4n); V = W·B/(1 − A)", f"q_sp = {fmt(g.q / g.n_work / M3H, 1)} м³/ч; n = {fmt(n, 0)}; A = {fmt(p_min, 1)}/{fmt(p_max, 1)} = {fmt(p_min / p_max, 3)}; B = {fmt(b, 1)}",
                   f"W = {fmt(g.tank_w * 1000, 0)} л; V = {fmt(v * 1000, 0)} л", self.n.ref("tank_b"))
 
+    def plan(self, pl: Any, text: Any) -> None:
+        """Что расчёт взял из плана помещения и что плану мешает."""
+        d, x = self.d, self.r.x
+        known = bool(d["room"]["l"] and d["room"]["w"])
+        if known and d["ps"]["h_int"] is None:
+            for g in [a.group for a in self.r.zones if a.group] + [f.group for f in x["fire_zones"] if f.group]:
+                lo = pl.loss.get(g.key)
+                if lo:
+                    self.step("Обвязка насосной", f"{g.sysm}: потери по плану помещения", "Δh_обв = Σ(λ·l/d + Σζ)·v²/2g + Σ(Q/Kv)²", text(lo) + f" = {fmt(lo.total)}", f"{fmt(x['hint'][g.key], 1)} м", "", "; ".join(t for t, _ in lo.parts) + ". Округлено вверх до 0,1 м.")
+        bad = [a for a in pl.problems if a.level == "norm"]
+        if bad and (known or d["room"]["sheet"]):
+            self.check(WARN, "room:pass", f"План размещения: нарушено проходов — {len(bad)}", bad[0].text, "", bad[0].ref, "Передвиньте агрегаты на плане или измените размеры помещения.", "room")
+        if known and d["room"]["bom"] and self.p.pipes:
+            self.check(WARN, "room:pipes", "Трубы посчитаны по плану и ещё вписаны вручную", f"вручную: {len(self.p.pipes)}", "", "", "Удалите ручные строки на странице «Документы» или снимите галочку «Трубы, фитинги и крепления по плану».", "room")
+
     # ---------------------------------------------------------------- 4.10 давления, 4.7 ПК, 4.8 циркуляция
     def pressures(self) -> None:
         d, x, r = self.d, self.r.x, self.r
@@ -841,7 +868,7 @@ class Calc:
         d, x = self.d, self.r.x
         za, sec, g = x["z_axis"], "Регуляторы давления", zr.group if zr.pumped else None
         out = low + z["z_low"] - za                             # напор на выходе без расхода, на оси насосов
-        need = (zr.h_out - zr.reserve if g else zr.h_req + d["tu"]["z_ref"] - x["up"] - zr.dh_own - (d["ps"]["h_int"] or 0) - za) + za - z["z_low"]
+        need = (zr.h_out - zr.reserve if g else zr.h_req + d["tu"]["z_ref"] - x["up"] - zr.dh_own - self.hint(f"zone{zr.idx}") - za) + za - z["z_low"]
         code = "В1" if len(d["zones"]) == 1 else f"В1.{zr.n}"
         # с частотным приводом насосы сами держат заданный напор — общий регулятор за ними ничего не даст
         zr.prv = not (g and g.vfd) and self.rules.on("zone_prv", {**x["names"], "h_low": low, "h_low_need": need, "h_max_device": lim}, f"зона {zr.n}")
@@ -895,7 +922,7 @@ class Calc:
                 continue
             base = f.z_low if base is None else base
             g = f.group
-            src = d["tu"]["h_gar_fire"] + d["tu"]["z_ref"] - x["up_f"] - (f.prv_dh or 0) - (d["ps"]["h_int"] or 0)
+            src = d["tu"]["h_gar_fire"] + d["tu"]["z_ref"] - x["up_f"] - (f.prv_dh or 0) - self.hint(f.key)
             if x["reservoir"] and g:
                 src = x["z_axis"] + (d["ps"]["tank_level"] or 0)
             line = src + (g.point[1] if g and g.point else g.h if g else 0.0)     # напорная линия после насосов, отметка
@@ -1030,10 +1057,36 @@ class Stop(Exception):
 
 
 def compute(src: Project, norms: Norms, db: EquipDB, rules: Rules) -> Result:
-    """Расчёт и схема строятся при любых данных: пустое заменяется условным, испорченное правило пропускается."""
+    """Расчёт и схема строятся при любых данных: пустое заменяется условным, испорченное правило пропускается.
+
+    Потери в обвязке зависят от плана, план — от габаритов насосов, насосы — от потерь. Поэтому, когда помещение задано, расчёт
+    повторяется, пока потери (с округлением вверх до 0,1 м) не перестанут меняться; если не сошлось — берётся больший вариант.
+    """
+    from . import piping, room
     data, gaps = complete(src.data, norms)
     p = src.on(data)
-    c = Calc(p, norms, db, rules)
+    ro = data["room"]
+    known = bool(ro["l"] and ro["w"])
+    hints: dict[str, float] = {}
+    for k in range(6):
+        c = once(p, gaps, norms, db, rules, hints)
+        pl = room.make(p, c.r, norms, db.items) if c.r.scheme and (known or ro["sheet"]) else None
+        if pl is None or data["ps"]["h_int"] is not None or not known or not c.r.ok:
+            break
+        new = {key: ceil(v * 10 - 1e-6) / 10 for key, lo in pl.loss.items() for key, v in ((key, lo.total), (key + ":in", lo.suction))}
+        if new == hints:
+            break
+        hints = new if k < 3 else {key: max(new.get(key, 0.0), hints.get(key, 0.0)) for key in {*new, *hints}}
+    if pl is not None:
+        c.r.x["room"] = pl
+        c.plan(pl, piping.text)
+    if c.r.ok and not known and data["ps"]["h_int"] is None and c.r.groups:
+        c.check(INFO, "room:size", "Потери в обвязке насосной приняты условно: размеры помещения не заданы", fmt(norms.data["h_int_default"]["value"], 1) + " м", "", "", "Задайте длину и ширину помещения: программа посчитает потери, трубы и фитинги по плану.", "room")
+    return finish(c, src, norms, rules)
+
+
+def once(p: Project, gaps: list[Gap], norms: Norms, db: EquipDB, rules: Rules, hints: dict[str, float]) -> Calc:
+    c = Calc(p, norms, db, rules, hints)
     try:
         c.validate(gaps)
         c.flows()
@@ -1059,15 +1112,13 @@ def compute(src: Project, norms: Norms, db: EquipDB, rules: Rules) -> Result:
             bad = overlaps(c.r.scheme)
             if bad:
                 c.check(WARN, "layout:overlap", f"После сдвига мышью на схеме есть наложения: {len(bad)}", "; ".join(f"{a} ↔ {b}" for a, b in bad[:2]), "", "", "Отодвиньте подписи или верните их на место двойным щелчком в режиме «Двигать».", "scheme")
-        if p.data["room"]["sheet"]:
-            from . import room
-            pl = c.r.x["room"] = room.make(p, c.r, norms, db.items)
-            bad = [a for a in pl.problems if a.level == "norm"] if pl else []
-            if bad:
-                c.check(WARN, "room:pass", f"План размещения: нарушено проходов — {len(bad)}", bad[0].text, "", bad[0].ref, "Передвиньте агрегаты на плане или измените размеры помещения.", "room")
         old = [q for q, t in c.r.x["status"].items() if t == "old"]
         if old:
             c.check(WARN, "spec:old", f"Подбор арматуры устарел: изменился диаметр, позиций {len(old)}", "поз. " + ", ".join(old), "", "", "Выберите марку заново на странице «Подбор оборудования».", "select")
+    return c
+
+
+def finish(c: Calc, src: Project, norms: Norms, rules: Rules) -> Result:
     for title, why in rules.broken.items():
         c.check(ERROR, "rules:" + title, f"Правило «{title}» не прочитано", why, "правило пропущено", "ТЗ, п. 6.2", "Исправьте условие в справочнике правил.", "rules")
     c.r.rules = list({(a["title"], a["result"], a["where"]): a for a in rules.applied}.values())

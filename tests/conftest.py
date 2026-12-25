@@ -21,8 +21,12 @@ class Env:
         self.db = EquipDB(ROOT / "data/equipment.sqlite")
         self.root = ROOT
 
-    def load(self, name):
-        return Project.load(ROOT / "examples" / EX[name])
+    def load(self, name, plan=False):
+        """Пример. Ручной счёт в тестах сделан при потерях в обвязке 2 м; plan — потери берутся с плана помещения."""
+        p = Project.load(ROOT / "examples" / EX[name])
+        if not plan:
+            p.set("ps.h_int", 2.0)
+        return p
 
     def run(self, p):
         return compute(p, self.norms, self.db, self.rules)

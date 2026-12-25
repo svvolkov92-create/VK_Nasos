@@ -22,12 +22,12 @@ class Why:
     manual: str = ""                                     # ручная замена: что было по расчёту
 
 
-def lost(r: Result, fire: bool) -> list[Part]:
+def lost(r: Result, fire: bool, key: str) -> list[Part]:
     """Потери от сети до насосов."""
     x, f = r.x, "_f" if fire else ""
     rd = x["dh_prv" + f] + x["cut" + f]
     out = [("Ввод", x["dh_in" + f], "inlet#inlet.length"), ("Счётчик", x["dh_m" + f], "select"), ("Фильтр и арматура узла учёта", x["dh_node"], "inlet#inlet.h_node"),
-           ("Водоподготовка", 0.0 if fire else x["dh_wt"], "wt#wt.dh"), ("Регулятор после узла учёта", rd, "inlet#inlet.prv"), ("Обвязка насосной", r.data["ps"]["h_int"] or 0.0, "ps#ps.h_int")]
+           ("Водоподготовка", 0.0 if fire else x["dh_wt"], "wt#wt.dh"), ("Регулятор после узла учёта", rd, "inlet#inlet.prv"), ("Обвязка насосной", x["hint"].get(key, 0.0), "ps#ps.h_int" if r.data["ps"]["h_int"] is not None or not x.get("room") else "room")]
     return [p for p in out if p[1]]
 
 
@@ -40,7 +40,7 @@ def zone(r: Result, z: ZoneRes, hot: bool) -> list[Part]:
         out += [("Теплообменник ГВС", d["gvs"]["dh_hx"], "gvs#gvs.dh_hx"), ("Счётчик на подпитке ГВС", z.dh_gvs, "select")]
     else:
         total = z.h_c
-    rest = [*lost(r, False), ("Счётчик зоны", z.dh_own, "select")]
+    rest = [*lost(r, False, f"zone{z.idx}"), ("Счётчик зоны", z.dh_own, "select")]
     net = total - sum(p[1] for p in out + rest)
     out.append(("Сеть горячей воды до прибора" if hot else "Сеть до прибора", net, f"zones#zone{i}.{'h_h' if hot else 'h_c'}"))
     return [p for p in [*out, *rest] if abs(p[1]) > 1e-9]
@@ -103,7 +103,7 @@ def why(r: Result, key: str) -> Why | None:
         i = f.key[4:]
         page = f"zones#zone{i}." if i else "fire#fire."
         if head == "h_fire":
-            w.parts = [p for p in [(f"Подъём до верхнего ПК, {elev(f.z_pk)}", f.z_pk - d["tu"]["z_ref"], page + "z_pk"), ("Напор у пожарного крана", x["h_pk"], "fire#fire.dn"), ("Сеть до крана", f.h_net, page + ("h_pk_net" if i else "h_net")), *lost(r, True)] if p[1]]
+            w.parts = [p for p in [(f"Подъём до верхнего ПК, {elev(f.z_pk)}", f.z_pk - d["tu"]["z_ref"], page + "z_pk"), ("Напор у пожарного крана", x["h_pk"], "fire#fire.dn"), ("Сеть до крана", f.h_net, page + ("h_pk_net" if i else "h_net")), *lost(r, True, f.key)] if p[1]]
             w.note = f"Сеть при пожаре даёт {fmt(d['tu']['h_gar_fire'], 1)} м."
         else:
             res = d["fire"]["reserve"] or 0.0

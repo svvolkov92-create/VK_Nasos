@@ -19,8 +19,10 @@ from vkcore.units import fmt
 from .style import C
 from .view import COL
 
-TONES = {"pump": "#5d88b8", "motor": "#3f6c4a", "steel": "#9aa1a8", "valve": "#7d858d", "handle": "#c4522f", "rubber": "#3a3a3c", "meter": "#c9a227", "frame": "#8b8478", "tank": "#b6493a", "panel": "#c9cdd1", "box": "#8fa7bd", "in": "#2323c8", "out": "#0f7fe0"}
+TONES = {"pump": "#5d88b8", "motor": "#3f6c4a", "steel": "#9aa1a8", "valve": "#7d858d", "handle": "#c4522f", "rubber": "#3a3a3c", "meter": "#c9a227", "frame": "#8b8478", "tank": "#b6493a", "panel": "#c9cdd1", "box": "#8fa7bd", "in": "#2323c8", "out": "#0f7fe0", "hanger": "#6d6a63"}
 LIGHT = (-0.35, -0.55, 0.76)
+FITTING = "#4a5fd0"
+SUPPORTS = ("hanger", "bracket", "stand", "clip")
 SNAP = 0.05                                    # шаг перетаскивания, м
 STICK = 0.12                                   # ближе этого агрегат сам встаёт к стене
 VIEWS = {"iso": (-30.0, 32.0), "front": (0.0, 0.0), "side": (90.0, 0.0), "top": (0.0, 90.0)}
@@ -97,6 +99,7 @@ class RoomView(QWidget):
         self.sel = ""
         self.hover = ""
         self.pipes = True
+        self.supports = True
         self.measure = False
         self.points: list[P3] = []             # начатое измерение
         self.sizes: list[tuple[P3, P3]] = []
@@ -205,6 +208,11 @@ class RoomView(QWidget):
                 col, rr = pipe_color(r.sysm), max(r.dn / 2000 + 0.004, 0.018)
                 for p, q in zip(r.pts, r.pts[1:], strict=False):
                     out += tube(p, q, rr, col, "")
+        for i, d in enumerate(pl.parts):
+            if self.flat or not (self.supports if d.kind in SUPPORTS else self.pipes):
+                continue
+            for p, q, r, tone in d.solids:
+                out += tube(p, q, r, TONES[tone] if tone in TONES else FITTING, f"m:{i}")
         for o in pl.openings:
             a, b = pl.point(o, -0.25), pl.point(o, 0.06)
             out += tube(a, b, max(o.dn / 2000 + 0.025, 0.05), pipe_color(o.sysm), o.key)
@@ -329,6 +337,13 @@ class RoomView(QWidget):
                     q.setPen(QPen(QColor(pipe_color(r.sysm)), 2.2, Qt.PenStyle.DashLine if a[2] > 1.7 else Qt.PenStyle.SolidLine))
                     q.drawLine(self.scr(a), self.scr(b))
         bad = self.bad()
+        q.setPen(QPen(QColor(C.MUT), 1.2))
+        q.setBrush(QColor(C.SF))
+        for d in self.pl.parts if self.supports else []:      # опоры и подвесы: треугольник на трубе
+            if d.kind in SUPPORTS:
+                p, r = d.solids[0][0], d.solids[0][1]
+                c = self.scr(((p[0] + r[0]) / 2, (p[1] + r[1]) / 2, 0.0))
+                q.drawPolygon(QPolygonF([c + QPointF(0, -4), c + QPointF(4, 3.5), c + QPointF(-4, 3.5)]))
         for u in self.pl.units:
             if not u.placed:
                 continue
@@ -475,6 +490,11 @@ class RoomView(QWidget):
                     return "pit"
         return ""
 
+    def part(self, key: str) -> str:
+        """Название детали под курсором."""
+        i = int(key[2:]) if key.startswith("m:") else -1
+        return self.pl.parts[i].title if self.pl and 0 <= i < len(self.pl.parts) else ""
+
     def snap(self, pos: QPointF) -> tuple[P3, bool]:
         """Точка измерения: вершина рядом с курсором, иначе — точка на грани под ним, в плане — на ближайшем контуре."""
         pl = self.pl
@@ -541,6 +561,8 @@ class RoomView(QWidget):
         if self.measure and e.button() == Qt.MouseButton.LeftButton:
             return
         self.grab = self.at(e.position()) if e.button() == Qt.MouseButton.LeftButton else ""
+        if self.part(self.grab):                              # фитинг сам по себе не двигается: он следует за трубой
+            self.grab = ""
         self.sel = self.grab if e.button() == Qt.MouseButton.LeftButton else self.sel
         self.picked.emit(self.sel)
         if self.grab:
@@ -568,9 +590,10 @@ class RoomView(QWidget):
                 h = self.at(pos)
                 if h != self.hover:
                     self.hover = h
-                    self.setCursor(Qt.CursorShape.OpenHandCursor if h else Qt.CursorShape.ArrowCursor)
+                    part = self.part(h)
+                    self.setCursor(Qt.CursorShape.OpenHandCursor if h and not part else Qt.CursorShape.ArrowCursor)
                     u, o = self.pl.unit(h), self.pl.opening(h)
-                    self.setToolTip(u.name + (f"\n{u.size}" if u.size else "") if u else o.name if o else "")
+                    self.setToolTip(part or (u.name + (f"\n{u.size}" if u.size else "") if u else o.name if o else ""))
                     self.update()
             return
         if not self.moved and (pos - self.press).manhattanLength() < 4:
@@ -607,6 +630,8 @@ class RoomView(QWidget):
                 return v if fine else room.BACK if abs(v - room.BACK) < STICK else far if abs(far - v) < STICK else v
             x, y = stick(x, pl.l - w - room.BACK), stick(y, pl.w - h - room.BACK)
             u.x, u.y, u.manual = round(min(max(x, -w / 2), pl.l - w / 2), 3), round(min(max(y, -h / 2), pl.w - h / 2), 3), True
+            if not fine:
+                room.align(pl, u, 0.06)
         room.refresh(pl, self.rules)
         self.moving.emit()
 

@@ -73,8 +73,14 @@ class RoomPage(Page):
         self.tv.setContentsMargins(6, 10, 6, 10)
         self.tv.setSpacing(0)
         v.addWidget(self.things)
+        self.stuff = QFrame()
+        self.stuff.setObjectName("card")
+        self.mv = QVBoxLayout(self.stuff)
+        self.mv.setContentsMargins(14, 10, 14, 10)
+        self.mv.setSpacing(3)
+        v.addWidget(self.stuff)
         fs = G["room"].fields
-        for at, title, part in ((0, "Размеры помещения", fs[:3]), (5, "Дверь, приямок, лист", fs[3:])):
+        for at, title, part in ((0, "Размеры помещения", fs[:3]), (6, "Дверь, приямок, документы", fs[3:])):
             card = QFrame()
             card.setObjectName("card")
             cv = QVBoxLayout(card)
@@ -165,10 +171,14 @@ class RoomPage(Page):
         bar.addWidget(self.b_measure)
         self.b_erase = IconButton("erase", "Стереть размеры", self.view.clear_sizes)
         bar.addWidget(self.b_erase)
-        self.b_pipes = IconButton("pipes", "Трубы между агрегатами", check=True)
+        self.b_pipes = IconButton("pipes", "Трубы и фитинги", check=True)
         self.b_pipes.setChecked(True)
         self.b_pipes.toggled.connect(self.show_pipes)
         bar.addWidget(self.b_pipes)
+        self.b_hang = IconButton("hang", "Опоры и подвесы", check=True)
+        self.b_hang.setChecked(True)
+        self.b_hang.toggled.connect(self.show_supports)
+        bar.addWidget(self.b_hang)
         bar.addWidget(IconButton("fit", "Показать всё", self.view.whole))
         bar.addWidget(IconButton("copy", "Скопировать картинку", self.copy))
         bar.addStretch(1)
@@ -209,6 +219,10 @@ class RoomPage(Page):
         self.view.pipes = on
         self.view.update()
 
+    def show_supports(self, on: bool) -> None:
+        self.view.supports = on
+        self.view.update()
+
     def copy(self) -> None:
         QGuiApplication.clipboard().setPixmap(self.view.grab())
         self.hint.setText("Картинка в буфере обмена — вставьте её в письмо или документ.")
@@ -218,7 +232,7 @@ class RoomPage(Page):
         """Проект изменился: план заново. Места, заданные вручную, остаются."""
         st = self.st
         assert st.db is not None
-        self.pl = room.make(st.project, st.result, st.norms, st.db.items)
+        self.pl = st.result.x.get("room") or room.make(st.project, st.result, st.norms, st.db.items)
         self.rules = room.Rules(st.norms, self.pl.deep) if self.pl else None
         self.view.show_plan(self.pl, self.rules)
         pl = self.pl
@@ -227,11 +241,13 @@ class RoomPage(Page):
             self.own_text.setText(f"Размеры не заданы. Программа взяла наименьшее помещение, куда всё встаёт с проходами: {fmt(pl.l, 1, True)} × {fmt(pl.w, 1, True)} м.")
         self.show_list()
         self.show_faults()
+        self.show_stuff()
         self.show_item()
 
     def on_move(self) -> None:
-        """Во время протяжки обновляется только то, что зависит от места."""
+        """Во время протяжки обновляется только то, что зависит от места: проходы, материалы, потери."""
         self.show_faults()
+        self.show_stuff()
         self.show_item()
 
     def show_faults(self) -> None:
@@ -271,12 +287,31 @@ class RoomPage(Page):
             row.addWidget(q, 1)
             row.addWidget(button("Поставить здесь", lambda key=key: self.away(key, False), "link"), alignment=Qt.AlignmentFlag.AlignTop)
             self.tv.addLayout(row)
-        ps = pl.pipes()
-        if ps:
-            q = label("Трубы в помещении, ориентировочно: " + "; ".join(f"{s} DN{fmt(dn, 0)} — {fmt(v, 1, True)} м" for (s, dn), v in sorted(ps.items())), "sub", True)
-            q.setToolTip("По прямым линиям между агрегатами под потолком. Рабочую трассу и опоры назначает инженер.")
-            q.setContentsMargins(10, 8, 6, 0)
-            self.tv.addWidget(q)
+    def show_stuff(self) -> None:
+        """Потери и материалы по плану: меняются вместе с местом агрегатов."""
+        clear(self.mv)
+        pl = self.pl
+        self.stuff.setVisible(bool(pl and pl.bom))
+        if not pl or not pl.bom:
+            return
+        d = self.st.result.data
+        own, known = d["ps"]["h_int"], bool(d["room"]["l"] and d["room"]["w"])
+        self.mv.addWidget(label("Потери в обвязке", "h2"))
+        for u in pl.units:
+            lo = pl.loss.get(u.key)
+            if lo:
+                q = label(f"{u.name}: {fmt(lo.total, 1, True)} м", "", True)
+                q.setToolTip("\n".join(f"{t} — {fmt(v, 2, True)} м" for t, v in lo.parts))
+                self.mv.addWidget(q)
+        self.mv.addWidget(label(f"В расчёте — ваше число: {fmt(own, 1, True)} м. Очистите поле на странице «Насосная», и напор насосов пойдёт по плану." if own is not None else "Входят в напор насосов." if known else "В расчёт пойдут, когда вы зададите размеры помещения.", "sub", True))
+        t = label("Материалы", "h2")
+        t.setContentsMargins(0, 8, 0, 0)
+        self.mv.addWidget(t)
+        rows = "".join(f"<tr><td style='padding:2px 8px 2px 0'>{a.name}" + (f"<br><span style='color:{C.MUT}'>{a.note}</span>" if a.note.startswith("в поставке") else "") + f"</td><td align='right' style='white-space:nowrap; padding:2px 0'>{fmt(a.qty, 1, True)} {a.unit}</td></tr>" for a in pl.bom)
+        q = label(f"<table width='100%' cellspacing='0'>{rows}</table>", "", True)          # одна надпись: список обновляется на каждый шаг мыши
+        q.setTextFormat(Qt.TextFormat.RichText)
+        self.mv.addWidget(q)
+        self.mv.addWidget(label("Попадают в спецификацию." if known and d["room"]["bom"] else "В спецификацию не идут: " + ("снята галочка ниже." if known else "не заданы размеры помещения."), "sub", True))
 
     def show_item(self) -> None:
         pl, key = self.pl, self.view.sel

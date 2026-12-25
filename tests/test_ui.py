@@ -1117,3 +1117,28 @@ def test_room_suggests_its_size(env, win):
     pg.accept()
     d = win.st.project.data["room"]
     assert d["l"] == pg.pl.l and d["w"] == pg.pl.w and d["h"] and not pg.own.isVisible()
+
+
+def test_room_materials_follow_the_mouse(env, win):
+    """Пока агрегат тянут, меняются метры труб и потери; отпустили — напор насосов посчитан заново."""
+    pg = room_page(env, win)
+    win.st.project.set("ps.h_int", None)
+    win.st.recompute()
+    v, u = pg.view, pg.pl.unit("fire")
+    texts = lambda: " ".join(q.text() for q in pg.stuff.findChildren(type(pg.hint)))
+    win.app.processEvents()
+    before, head = texts(), next(g for g in win.st.result.groups if g.key == "fire").h
+    assert "Отвод 90°" in before and "Подвес" in before and "Рама" in before and "Входят в напор насосов" in before
+    seen = []
+    v.moving.connect(lambda: seen.append(texts()))
+    c = ((u.rect[0] + u.rect[2]) / 2 + 0.25, (u.rect[1] + u.rect[3]) / 2, 0.0)
+    pull(v, v.scr(c), v.scr((c[0] + 2.5, c[1] + 0.5, 0.0)))
+    assert seen and seen[-1] != before
+    assert next(g for g in win.st.result.groups if g.key == "fire").h != head
+    pg.set_view("3d")
+    win.app.processEvents()
+    v.repaint()
+    assert any(f[1].startswith("m:") for f in v.drawn) and "DN" in v.part("m:0")
+    v.supports = False
+    kinds = {pg.pl.parts[int(f[3][2:])].kind for f in v.faces() if f[3].startswith("m:")}
+    assert kinds and not kinds & {"hanger", "bracket", "stand", "clip"}

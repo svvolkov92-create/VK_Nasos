@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
-from math import floor, hypot
+from dataclasses import dataclass, field, replace
+from math import ceil, floor, hypot
+from statistics import median
 from typing import Any
 
-from . import sizes
+from . import hydraulics as HY
+from . import piping, sizes
+from .piping import Item, Loss, Part, Tree, joints, names
 from .project import Project
 from .result import PumpGroup, Result
 from .ugo import SYMS
@@ -65,6 +68,9 @@ class Unit:
     ports: dict[str, P3] = field(default_factory=dict)
     keys: list[str] = field(default_factory=list)          # элементы схемы
     size: str = ""                         # для списка: из чего сложился размер
+    items: list[Item] = field(default_factory=list)        # фитинги, крепёж и рама самого агрегата
+    tubes: dict[float, float] = field(default_factory=dict)      # трубы внутри него: DN → м
+    drop: tuple[float, float] | None = None                # потери в обвязке насосов до и после насоса, м
 
     @property
     def placed(self) -> bool:
@@ -86,6 +92,14 @@ class Unit:
         u, v = (self.l - p[0] if self.flip else p[0]), p[1]
         x, y = {0: (u, v), 90: (self.b - v, u), 180: (self.l - u, self.b - v), 270: (v, self.l - u)}[self.rot]
         return self.x + x, self.y + y, p[2]
+
+    def arm(self, port: str) -> tuple[int, int, int] | None:
+        """Направление от патрубка внутрь агрегата; None — труба подходит с любой стороны."""
+        if self.kind not in ("pumps", "node"):
+            return None
+        p = self.ports[port]
+        a, b = self.world(p), self.world((p[0] + (0.1 if p[0] < self.l / 2 else -0.1), p[1], p[2]))
+        return piping.way(a, b)
 
     def ahead(self, d: float) -> Rect:
         """Полоса шириной d перед лицевой стороной."""
@@ -137,6 +151,9 @@ class Link:
     sysm: str
     dn: float
     name: str
+    q: float = 0.0                         # расход в обычном режиме и при пожаре
+    qf: float = 0.0
+    trunk: float = 0.0                     # диаметр куска, общего с другими линиями
 
 
 @dataclass
@@ -155,6 +172,12 @@ class Plan:
     auto_size: bool = False                # размеры помещения подобраны программой
     deep: bool = False
     pit: Unit | None = None
+    trees: list[Tree] = field(default_factory=list)
+    parts: list[Part] = field(default_factory=list)        # фитинги и крепления на своих местах
+    bom: list[Item] = field(default_factory=list)          # материалы: трубы, фитинги, крепления, рамы
+    clash: list[tuple[str, str, P3]] = field(default_factory=list)          # трубы, которые проходят друг сквозь друга
+    loss: dict[str, Loss] = field(default_factory=dict)    # потери в обвязке по насосным группам и зонам
+    fitter: Callable[[Plan], piping.Fitter] | None = None
 
     def unit(self, key: str) -> Unit | None:
         return next((u for u in [*self.units, *([self.pit] if self.pit else [])] if u.key == key), None)
@@ -169,21 +192,13 @@ class Plan:
         return self.l if wall in "SN" else self.w
 
     def pipes(self) -> dict[tuple[str, float], float]:
-        """Длина труб между агрегатами по системам и диаметрам, м. Общий кусок нескольких линий считается один раз, по большему диаметру."""
-        lines: dict[tuple[Any, ...], list[tuple[float, float, float]]] = {}
-        for r in self.routes:
-            for p, q in zip(r.pts, r.pts[1:], strict=False):
-                for k in range(3):
-                    if abs(p[k] - q[k]) > 0.005:
-                        rest = tuple(round(p[j], 2) for j in range(3) if j != k)
-                        lines.setdefault((r.sysm, k, *rest), []).append((min(p[k], q[k]), max(p[k], q[k]), r.dn))
+        """Длина труб между агрегатами по системам и диаметрам, м."""
         out: dict[tuple[str, float], float] = {}
-        for (sysm, *_), parts in lines.items():
-            cuts = sorted({v for a, b, _ in parts for v in (a, b)})
-            for a, b in zip(cuts, cuts[1:], strict=False):
-                dn = max((d for x, y, d in parts if x <= a + EPS and y >= b - EPS), default=0.0)
-                if dn:
-                    out[sysm, dn] = out.get((sysm, dn), 0.0) + b - a
+        for t in self.trees:
+            for n in t.nodes:
+                if n.up >= 0:
+                    k = t.sysm, piping.dn_of(self, n)
+                    out[k] = out.get(k, 0.0) + sum(abs(a - b) for a, b in zip(n.p, t.nodes[n.up].p, strict=True))
         return out
 
 
@@ -222,6 +237,7 @@ class Rules:
     """Проходы из справочника норм."""
 
     def __init__(self, norms: Any, deep: bool):
+        self.norms = norms
         self.n = {k: norms.data[k]["value"] for k in norms.data if k.startswith("room_")}
         self.refs = {k: norms.ref(k) for k in self.n}
         self.wall_key = "room_wall_deep" if deep else "room_wall"
@@ -340,6 +356,8 @@ class Rules:
             for q in pl.openings[a + 1:]:
                 if o.wall == q.wall and hypot(o.at - q.at, o.z - q.z) < (o.dn + q.dn) / 2000 + 0.05:
                     add(f"{o.name} и {q.name}: гильзы в стене накладываются", [o.key, q.key], level="tip")
+        for a, b in sorted({(a, b) for a, b, _ in pl.clash}):
+            add(f"Трубы {a} и {b} проходят друг сквозь друга: сдвиньте вывод или агрегат" if a != b else f"Две линии {a} проходят друг сквозь друга: сдвиньте вывод или агрегат", [pl.units[0].key] if pl.units else [], level="tip")
         for key in pl.unplaced:
             u = pl.unit(key)
             assert u is not None
@@ -388,15 +406,43 @@ def shape(e: Any, ln: float) -> Iterator[tuple[P3, P3, float, str]]:
         yield (0, ln / 2 - 0.02, f + 0.08), (0, ln / 2 + min(0.16, f + 0.05), f + 0.08), 0.014, "handle"
 
 
+def frame(x0: float, x1: float, b: float) -> list[Solid]:
+    """Рама из швеллера: две продольные балки и три поперечины."""
+    t, h = 0.05, 0.08
+    out = [Solid((x0, y, 0.0), (x1, y + t, h), 0.0, "frame") for y in (0.02, b - 0.02 - t)]
+    return out + [Solid((x, 0.02 + t, 0.0), (x + t, b - 0.02 - t, h), 0.0, "frame") for x in (x0, (x0 + x1 - t) / 2, x1 - t)]
+
+
 class Maker:
     def __init__(self, p: Project, r: Result, rules: Rules, items: Callable[[str], list[dict[str, Any]]]):
         self.p, self.r, self.d, self.s, self.rules, self.items = p, r, r.data, r.scheme, rules, items
         self.len = sizes.lengths(items)
         self.z_axis = self.d["ps"]["axis"] or 0.3
         self.by_key = {e.key: e for e in self.s.els}
+        self.mat = self.d["pref"]["mat"]
+        self.z = {k: a["value"] for k, a in rules.norms.data.items() if k.startswith("zeta_")}
 
     def rec(self, kind: str, model: str) -> dict[str, Any]:
         return next((a for a in self.items(kind) if a["model"] == model), {}) if model else {}
+
+    def conn(self, e: Any) -> str:
+        """Как арматура присоединяется: по марке из базы, без марки — по диаметру."""
+        t = str(self.rec(e.kind, e.model).get("conn") or "") if e.kind else ""
+        if t:
+            return "wafer" if "межфлан" in t else "flange" if "флан" in t else "thread"
+        big = (e.dn or 0) >= piping.FLANGED
+        return "flange" if e.kind in ("flex", "pump") else "wafer" if big and e.block.startswith("ZATVOR") else "flange" if big else "thread"
+
+    def fit(self, kind: str, dn: float, d2: float = 0.0, n: int = 1) -> list[Item]:
+        return [Item(kind, *names(self.mat, kind, dn, d2), n)] if n > 0 else []
+
+    def lost(self, els: list[Any], q: float, d: float) -> float:
+        return sum(piping.device(e, q, d, self.rec(e.kind, e.model) or self.typical(e), self.z) for e in els)
+
+    def typical(self, e: Any) -> dict[str, Any]:
+        """Марки нет: обратный клапан и фильтр — со средним Kv базы для этого DN."""
+        kv = [a["kv"] for a in self.items(e.kind) if a.get("kv") and a.get("dn") == e.dn] if e.kind in ("check", "filter") else []
+        return {"kv": median(kv)} if kv else {}
 
     def pumps(self, g: PumpGroup) -> Unit | None:
         n = g.n_work + g.n_res
@@ -434,8 +480,8 @@ class Maker:
         v0, v1 = cs + 0.02, cs + 0.02 + depth               # оси коллекторов
         b = v1 + cp + 0.02
         u = Unit(g.key, f"{'Пожарные насосы' if g.fire else 'Насосы циркуляции' if g.key == 'circ' else 'Насосы'} {g.sysm}", "pumps", ln, b, 0.0, main.source, not main.exact, dn=dn, fire=g.fire, pack=pack, mass=rec.get("mass"))
-        if pack:
-            u.solids.append(Solid((left * 0.5, 0.02, 0.0), (ln - right * 0.5, b - 0.02, min(0.08, base)), 0.0, "frame"))
+        fx0, fx1 = left * 0.5, ln - right * 0.5
+        u.solids += frame(fx0, fx1, b)
         u.solids += [Solid((0.0, v0, z), (xs[-1] + 0.1, v0, z), g.suction.dn / 1000 / 2 + 0.004, "in"), Solid((xs[0] - 0.1, v1, z), (ln, v1, z), g.pressure.dn / 1000 / 2 + 0.004, "out")]
         for e, x0 in ((sv, 0.05), (ov, ln - right)):
             if e:
@@ -464,6 +510,25 @@ class Maker:
         u.motor = base + min(gb.motor for gb, _ in gabs) if main.motor else None
         u.carry = (min(main.w, main.l), main.h)
         u.ports = {"in": (0.0, v0, z), "in2": (xs[-1] + 0.1, v0, z), "out": (ln, v1, z), "out2": (xs[0] - 0.1, v1, z)}
+        n1, mass = len(rows), piping.CHANNEL * (2 * (fx1 - fx0) + 3 * (b - 0.04))
+        u.items = [Item("frame", f"Рама под {u.name[0].lower() + u.name[1:]}, {fmt((fx1 - fx0) * 1000, 0)}×{fmt((b - 0.04) * 1000, 0)} мм, швеллер 8П", "ГОСТ 8240-97", 1, "шт.", round(mass, 1), "в поставке комплектной установки" if pack else ""), Item("anchor", "Анкер М12 в пол", "", 6)]
+        if not pack:                                         # у комплектной установки фитинги и коллекторы — из поставки
+            for els in chain:
+                u.items += joints([(self.conn(e), e.dn or g.branch.dn) if e.kind != "pump" else ("flange", g.branch.dn) for e, _ in els])
+            for e in (sv, ov):
+                if e:
+                    u.items += joints([(self.conn(e), e.dn or g.suction.dn)])
+            for col in (g.suction, g.pressure):
+                u.items += self.fit("tee", col.dn, g.branch.dn, n1 - 1) + self.fit("elbow", g.branch.dn) + (self.fit("reducer", col.dn, g.branch.dn) if col.dn != g.branch.dn else [])
+                u.tubes[col.dn] = u.tubes.get(col.dn, 0.0) + xs[-1] - xs[0] + 0.1
+            if dn != g.branch.dn:
+                u.items += self.fit("reducer", max(dn, g.branch.dn), min(dn, g.branch.dn), 2 * n1)
+            u.tubes[g.branch.dn] = u.tubes.get(g.branch.dn, 0.0) + sum(max(depth - sum(v for _, v in c), 0.0) for c in chain)
+        q1, vb = g.q / g.n_work, HY.velocity(g.q / g.n_work, g.branch.d) ** 2 / 19.61
+        first = [e for e, _ in chain[0]]
+        k = next(i for i, e in enumerate(first) if e.kind == "pump")
+        turn = (self.z["zeta_branch"] + (self.z["zeta_reducer"] if dn != g.branch.dn else 0.0)) * vb
+        u.drop = tuple(HY.loss(col, g.q, ln) + self.lost([e] if e else [], g.q, col.d) + self.lost(els, q1, g.branch.d) + turn for col, e, els in ((g.suction, sv, first[:k]), (g.pressure, ov, first[k + 1:])))      # type: ignore[assignment]
         model = f"{rec.get('maker', '')} {rec.get('model', '')}".strip() or "марка не подобрана"
         u.size = f"{model}: {len(rows)} шт., шаг {fmt(xs[1] - xs[0], 2)} м" if len(xs) > 1 else model
         return u
@@ -512,8 +577,25 @@ class Maker:
                     u.solids += [Solid((x + a[1], yc, zz + a[2]), (x + c[1], yc, zz + c[2]), rr, t) for a, c, rr, t in shape(e, v)]
                 x += v + joint
         u.h = max(max(s.a[2], s.b[2]) + s.r for s in u.solids) - z
-        for x in (pad * 0.7, ln - pad * 0.7):                # опоры
-            u.solids.append(Solid((x - 0.02, yc - 0.02, 0.0), (x + 0.02, yc + 0.02, z), 0.0, "frame"))
+        legs = max(2, ceil(ln / 2.0) + 1) if ln > 2.5 else 2                 # стойки рамы: не реже чем через 2 м
+        for i in range(legs):
+            x = pad * 0.7 + (ln - 1.4 * pad) * i / (legs - 1)
+            u.solids += [Solid((x - 0.025, yc - 0.025, 0.0), (x + 0.025, yc + 0.025, z), 0.0, "frame"), Solid((x - 0.05, 0.02, 0.0), (x + 0.05, b - 0.02, 0.01), 0.0, "frame")]
+        u.solids.append(Solid((pad * 0.7, yc - 0.025, 0.05), (ln - pad * 0.7, yc + 0.025, 0.1), 0.0, "frame"))
+        u.items = [Item("frame", f"Рама: {name[0].lower() + name[1:]}, стоек {legs}, уголок 50×50×5", "ГОСТ 8509-93", 1, "шт.", round(piping.ANGLE * (legs * (z + b) + ln), 1)), Item("anchor", "Анкер М12 в пол", "", 2 * legs)]
+        for k, s in enumerate(spans):
+            devs = [e for e, _ in s if e]
+            u.items += joints([(self.conn(e), e.dn or dm) if e else ("pipe", 0.0) for e, v in s if e or v > 0.02])
+            own = next((e.dn for e in devs if e.kind == "meter"), None) or max(e.dn or 0 for e in devs)
+            dns = [dm, *(e.dn or dm for e in devs), dm]
+            for a, c in zip(dns, dns[1:], strict=False):       # счётчик меньше трубы: переходы до и после него
+                if a != c:
+                    u.items += self.fit("reducer", max(a, c), min(a, c))
+            u.tubes[dm] = u.tubes.get(dm, 0.0) + 2 * pad
+            u.tubes[own] = u.tubes.get(own, 0.0) + max(ln - 2 * pad - sum(v for e, v in s if e), 0.0)
+            if k:                                            # обводная линия и второй ряд: врезки, повороты, стояки
+                u.items += self.fit("tee", dm, 0.0, 2) + self.fit("elbow", dm, 0.0, 2)
+                u.tubes[dm] += 2 * abs(lv[min(k, len(lv) - 1)] - z)
         u.ports = {"in": (0.0, yc, z), "out": (ln, yc, z)}
         u.size = f"{len(els)} шт. арматуры, DN {fmt(dm, 0)}"
         return u
@@ -523,6 +605,8 @@ class Maker:
         u = Unit(key, name, kind, ln, b, h, src, True, z=z)
         u.ports = {"in": (0.0, b / 2, min(1.0, h * 0.7) + z), "out": (ln, b / 2, 0.25 + z)}
         u.solids = [Solid((0.0, 0.0, z), (ln, b, z + h), 0.0, tone)]
+        if kind == "panel":
+            u.items = [Item("anchor", "Анкер М8 в стену", "", 4)]
         return u
 
     def cylinder(self, key: str, name: str, v: float, model: str) -> Unit:
@@ -531,6 +615,8 @@ class Maker:
         u = Unit(key, name, "tank", d, d, h, "размеры из базы оборудования" if exact else "размеров нет: приняты по объёму", not exact, carry=(d, h), mass=rec.get("mass"))
         u.solids = [Solid((d / 2, d / 2, 0.12), (d / 2, d / 2, h), d / 2, "tank"), Solid((d / 2, d / 2, 0.0), (d / 2, d / 2, 0.12), d / 4, "frame")]
         u.ports = {"in": (d / 2, d / 2, 0.12)}
+        if d >= 0.4:
+            u.items = [Item("anchor", "Анкер М10 в пол", "", 3)]
         u.size = f"{fmt(v * 1000, 0)} л" + (f", {model}" if model else "")
         return u
 
@@ -555,29 +641,31 @@ def build(p: Project, r: Result, rules: Rules, items: Callable[[str], list[dict[
         if zm is not None and abs(zm - floor) > 0.5:
             away["node"] = "пол водомерного узла на другой отметке"
     src = "node.out" if node else "in1"
+    qi, qf = x.get("q_in") or 0.0, x.get("q_fire") or 0.0
+    main = x["main_pipe"].dn if x.get("main_pipe") else dn_in
     n_in = int(d["inlet"]["count"])
     for k in range(n_in):
         name = "Ввод водопровода" + (f" {k + 1}" if n_in > 1 else "")
         ops.append(Opening(f"in{k + 1}", name, "S", 0.4 + 0.5 * k, zi, dn_in, "В0"))
         if node:
-            links.append(Link(f"in{k + 1}", "node.in", "В0", dn_in, name))
+            links.append(Link(f"in{k + 1}", "node.in", "В0", dn_in, name, qi, qi + qf, dn_in))
     if d["wt"]["on"]:
         us.append(mk.box("wt", "Блок водоподготовки", "wt", (1.4, 0.7, 1.8), "box", "размеры условные: впишите по паспорту"))
     if x.get("reservoir"):
         us.append(mk.box("res", "Резервуар", "res", (2.0, 1.5, 1.5), "tank", "объём программа не считает: впишите размеры"))
-        links.append(Link(src, "res.in", "В0", dn_in, "К резервуару"))
+        links.append(Link(src, "res.in", "В0", dn_in, "К резервуару", qi, qi + qf, main))
         src = "res.out"
     top = h - 0.35
     outs = 0
 
-    def out(key: str, name: str, a: str, sysm: str, dn: float) -> None:
+    def out(key: str, name: str, a: str, sysm: str, dn: float, q: float, qf: float) -> None:
         nonlocal outs
         ops.append(Opening(key, name, "N", 0.4 + 0.4 * outs, top, dn, sysm, out=True))
-        links.append(Link(a, key, sysm, dn, name))
+        links.append(Link(a, key, sysm, dn, name, q, qf, main if a == src else dn))
         outs += 1
     for zr in r.zones:                                       # зоны на напоре сети питаются до резервуара
         if not zr.pumped and zr.pipe:
-            out(f"net{zr.idx}", f"В1, зона {zr.n}: в сеть", "node.out" if node else "in1", "В1", zr.pipe.dn)
+            out(f"net{zr.idx}", f"В1, зона {zr.n}: в сеть", "node.out" if node else "in1", "В1", zr.pipe.dn, zr.q, zr.q)
     hh = ff = False
     for g in r.groups:
         if "jockey" in g.key or g.key.endswith(".j"):
@@ -593,17 +681,19 @@ def build(p: Project, r: Result, rules: Rules, items: Callable[[str], list[dict[
             continue
         assert g.suction and g.pressure
         ff, hh = ff or g.fire, hh or not g.fire
-        links.append(Link(src, f"{g.key}.in", "В0", g.suction.dn, f"К насосам {g.sysm}"))
-        out("o:" + g.key, f"{g.sysm}: в сеть", f"{g.key}.out", g.sysm, g.pressure.dn)
-        if g.fire and x.get("fire_lines") == 2:
-            links.append(Link(src, f"{g.key}.in2", "В0", g.suction.dn, f"К насосам {g.sysm}, второй трубопровод"))
-            out("o2:" + g.key, f"{g.sysm}: второй трубопровод", f"{g.key}.out2", g.sysm, g.pressure.dn)
+        two = g.fire and x.get("fire_lines") == 2
+        q, f = (0.0, g.q) if g.fire else (g.q, g.q)
+        links.append(Link(src, f"{g.key}.in", "В0", g.suction.dn, f"К насосам {g.sysm}", q, f, main))
+        out("o:" + g.key, f"{g.sysm}: в сеть", f"{g.key}.out", g.sysm, g.pressure.dn, q, f)
+        if two:                                              # второй трубопровод — резерв: весь расход идёт по любому из двух
+            links.append(Link(src, f"{g.key}.in2", "В0", g.suction.dn, f"К насосам {g.sysm}, второй трубопровод", trunk=main))
+            out("o2:" + g.key, f"{g.sysm}: второй трубопровод", f"{g.key}.out2", g.sysm, g.pressure.dn, 0.0, 0.0)
         for ek in (g.key + ".tank", g.key + ".j.tank"):
             e = mk.by_key.get(ek)
             v = (e.params.get("v") if e else None) or 0.0
             if e and (v or e.model):
                 us.append(mk.cylinder("tank:" + ek.rsplit(".", 1)[0], f"Бак {g.sysm}", v or mk.rec("tank", e.model).get("v", 0) / 1000, e.model))
-                links.append(Link(f"{g.key}.out", f"{us[-1].key}.in", g.sysm, 32.0, f"К баку {g.sysm}"))
+                links.append(Link(f"{g.key}.out", f"{us[-1].key}.in", g.sysm, 32.0, f"К баку {g.sysm}", trunk=g.pressure.dn))
     if d["gvs"]["scheme"] == "closed":
         for z in r.zones:
             pre = f"zone{z.idx}.gvs."
@@ -676,8 +766,8 @@ def pull(pl: Plan, u: Unit) -> float:
     return s
 
 
-def arrange(pl: Plan, r: Rules) -> None:
-    """Ставит то, что инженер не двигал. Порядок пробуется разный: берётся тот, где поместилось больше и трубы короче."""
+def arrange(pl: Plan, r: Rules, quick: bool = False) -> None:
+    """Ставит то, что инженер не двигал. Порядок пробуется разный: берётся тот, где поместилось больше и трубы короче. quick — достаточно, что всё поместилось."""
     todo = [u for u in pl.units if not u.manual]
     if not todo:
         return
@@ -705,11 +795,35 @@ def arrange(pl: Plan, r: Rules) -> None:
                 lost += 1
         if best is None or (lost, total) < best[0]:
             best = (lost, total), [(u.x, u.y, u.rot) for u in todo]
-        if not lost:
+        if quick and not lost:
             break
     assert best is not None
     for u, (x, y, rot) in zip(todo, best[1], strict=True):
         u.x, u.y, u.rot = (None if x is None else round(x, 3)), (None if y is None else round(y, 3)), rot
+    for u in todo:                                           # патрубки почти на одной оси — ставим точно: труба без двух лишних отводов
+        if u.placed:
+            was = u.x, u.y
+            if align(pl, u, 0.1) and not r.fits(pl, u, [v for v in pl.units if v.placed and v is not u]):
+                u.x, u.y = was
+
+
+def align(pl: Plan, u: Unit, lim: float) -> bool:
+    """Подвинуть агрегат, чтобы его патрубок встал на одну ось с тем, с чем он соединён. lim — на сколько можно сдвинуть."""
+    near: dict[int, float] = {}
+    for ln in pl.links:
+        for a, b in ((ln.a, ln.b), (ln.b, ln.a)):
+            o = pl.opening(b)
+            if a.rpartition(".")[0] != u.key or o and o.out and not o.manual:
+                continue
+            p, q = end(pl, a), end(pl, b)
+            for k in (0, 1):
+                d = q[k] - p[k] if p and q else lim
+                if abs(d) < lim and (k not in near or abs(d) < abs(near[k])):
+                    near[k] = d
+    if not any(abs(d) > 1e-4 for d in near.values()) or not u.placed:
+        return False
+    u.x, u.y = round((u.x or 0.0) + near.get(0, 0.0), 3), round((u.y or 0.0) + near.get(1, 0.0), 3)
+    return True
 
 
 def openings(pl: Plan) -> None:
@@ -735,38 +849,54 @@ def openings(pl: Plan) -> None:
         taken.append((o.wall, o.at))
 
 
-def trace(pl: Plan) -> list[Route]:
-    """Трубы: рядом — по прямой на высоте патрубка, дальше — под потолком. Показывают связи и длины, рабочую трассу назначает инженер."""
-    out: list[Route] = []
+def trace(pl: Plan) -> None:
+    """Трубы: линии от одного патрубка — деревом, следующая врезается в ближайшее место. Рядом идут низом, дальше — под потолком, своя высота у каждой системы."""
+    pl.routes, pl.trees = [], []
     lanes: dict[str, float] = {}
     panels = [u.rect for u in pl.units if u.kind == "panel" and u.placed]
     solid = [u for u in pl.units if u.placed and u.kind != "panel"]
-    for ln in pl.links:
-        a, b = end(pl, ln.a), end(pl, ln.b)
-        if a is None or b is None:
+    trees: dict[str, Tree] = {}
+    for i, ln in enumerate(pl.links):
+        flip = ln.b == "node.in"                             # вводы сходятся к узлу учёта: дерево растёт от него
+        a, b = (ln.b, ln.a) if flip else (ln.a, ln.b)
+        pa, pb = end(pl, a), end(pl, b)
+        if pa is None or pb is None:
             continue
+        z = lanes.setdefault("ввод" if flip else ln.sysm, max(pl.h - 0.35 - 0.14 * len(lanes), 1.9))
+        o = pl.opening(b)
+        if o and o.out and not o.manual:
+            o.z = z
+            pb = (pb[0], pb[1], z)
+        t = trees.get(a)
+        if t is None:
+            t = trees[a] = Tree(a, ln.sysm, [piping.Node((round(pa[0], 3), round(pa[1], 3), round(pa[2], 3)), arm=port_arm(pl, a))])
+            pl.trees.append(t)
         ends = {ln.a.rpartition(".")[0], ln.b.rpartition(".")[0]}
+        wall = None
+        if o:                                                # в стену труба входит прямо, а стояк стоит перед ней
+            deep = {"S": pa[1], "N": pl.w - pa[1], "W": pa[0], "E": pl.l - pa[0]}[o.wall]
+            wall, pb = pb, pl.point(o, min(0.15, max(deep, 0.0)))
+        pl.routes.append(Route(ln.sysm, ln.dn, piping.grow(t, i, pb, z, [u.rect for u in solid if u.key not in ends], panels, wall, port_arm(pl, b)), ln.name))
 
-        def hits(p: tuple[float, float], q: tuple[float, float], rs: list[Rect]) -> int:
-            t = (min(p[0], q[0]) - 0.02, min(p[1], q[1]) - 0.02, max(p[0], q[0]) + 0.02, max(p[1], q[1]) + 0.02)
-            return sum(gap(t, x) < 0 for x in rs)
-        corners = [(b[0], a[1]), (a[0], b[1])]
-        low = [u.rect for u in solid if u.key not in ends]
-        far = abs(a[0] - b[0]) + abs(a[1] - b[1])
-        c = min(corners, key=lambda c: hits(a[:2], c, low) + hits(c, b[:2], low))
-        if far < 2.0 and not hits(a[:2], c, low) + hits(c, b[:2], low) and min(a[2], b[2]) < 1.6 and "o" not in ln.b[:1]:
-            pts = [a, (*c, a[2]), (b[0], b[1], a[2]), b]
-        else:
-            z = lanes.setdefault(ln.sysm, max(pl.h - 0.35 - 0.14 * len(lanes), 1.9))
-            o = pl.opening(ln.b)
-            if o and o.out and not o.manual:
-                o.z = z
-                b = (b[0], b[1], z)
-            c = min(corners, key=lambda c: hits(a[:2], c, panels) + hits(c, b[:2], panels))
-            pts = [a, (a[0], a[1], z), (*c, z), (b[0], b[1], z), b]
-        pts = [p for i, p in enumerate(pts) if i == 0 or p != pts[i - 1]]
-        out.append(Route(ln.sysm, ln.dn, pts, ln.name))
-    return out
+
+def port_arm(pl: Plan, ref: str) -> tuple[int, int, int] | None:
+    key, _, port = ref.rpartition(".")
+    u = pl.unit(key)
+    return u.arm(port) if u and port in u.ports else None
+
+
+def outfit(pl: Plan) -> None:
+    """Фитинги, крепления, материалы и потери для нынешних мест."""
+    if not pl.fitter:
+        return
+    f = pl.fitter(pl)
+    for t in pl.trees:
+        f.tree(t)
+    for u in pl.units:
+        if u.placed:
+            f.unit(u)
+    f.openings()
+    pl.parts, pl.bom, pl.loss, pl.clash = f.parts, f.bom(), piping.losses(pl, f), piping.clashes(pl, f.rad)
 
 
 def place_pit(pl: Plan, r: Rules) -> None:
@@ -776,17 +906,12 @@ def place_pit(pl: Plan, r: Rules) -> None:
         return
     us = [a.rect for a in pl.units if a.placed]
     door = door_zone(pl, r.n["room_door"])
-    best = None
-    for i in range(int(max(pl.l - u.l - 0.2, 0) / STEP) + 1):
-        for j in range(int(max(pl.w - u.b - 0.2, 0) / STEP) + 1):
-            u.x, u.y = round(0.1 + i * STEP, 3), round(0.1 + j * STEP, 3)
-            if gap(u.rect, door) < -EPS or any(gap(u.rect, a) < -EPS for a in us):
-                continue
-            g = sides(pl, u.rect)
-            s = min(g["W"], g["E"]) + min(g["S"], g["N"])
-            if best is None or s < best[0] - EPS:
-                best = s, u.x, u.y
-    u.x, u.y = (best[1], best[2]) if best else (0.1, 0.1)
+    xs, ys = ([round(0.1 + i * STEP, 3) for i in range(int(max(side - own - 0.2, 0) / STEP) + 1)] for side, own in ((pl.l, u.l), (pl.w, u.b)))
+    spot = sorted((min(x, pl.l - x - u.l) + min(y, pl.w - y - u.b), x, y) for x in xs for y in ys)
+    for _, u.x, u.y in spot:                                 # от углов к середине: первое свободное место и есть лучшее
+        if gap(u.rect, door) >= -EPS and all(gap(u.rect, a) >= -EPS for a in us):
+            return
+    u.x, u.y = 0.1, 0.1
 
 
 # ------------------------------------------------------------------------------ сборка
@@ -821,6 +946,9 @@ def make(p: Project, r: Result, norms: Any, items: Callable[[str], list[dict[str
     if a:
         door.wall, door.at, door.manual = a["wall"], a["at"], True
     pl = Plan(ro["l"] or 0.0, ro["w"] or 0.0, ro["h"] or HEIGHT, us, ops, door, links, off=off, deep=deep, pit=pit)
+    tubes = [HY.pipe_from(a) for a in r.x.get("db_pipes", [])]
+    titles = {a["dn"]: a["name"] or a["model"] for a in reversed(r.x.get("db_pipes", []))}
+    pl.fitter = lambda pl: piping.Fitter(pl, d["pref"]["mat"], tubes, titles, norms, bool(ro["insul"]))
     own = bool(ro["l"] and ro["w"])
     sign = (own, pl.l, pl.w, rules.wall, *rules.n.values(), door.manual, door.wall, door.at, door.w, *((u.key, round(u.l, 3), round(u.b, 3), u.dn, u.x, u.y, u.rot, u.flip) for u in [*us, *([pit] if pit else [])]), *((o.key, o.wall, o.at) for o in ops if o.manual or not o.out))
     got = _found.get(sign)
@@ -844,7 +972,8 @@ _found: dict[Any, Any] = {}
 def refresh(pl: Plan, r: Rules) -> None:
     """Выводы, трубы и проверка для нынешних мест: вызывается на каждый шаг мыши."""
     openings(pl)
-    pl.routes = trace(pl)
+    trace(pl)
+    outfit(pl)
     pl.problems = r.check(pl)
 
 
@@ -867,7 +996,7 @@ def forget(p: Project) -> None:
 
 
 def replace_end(a: Link) -> Link:
-    return Link("in1" if a.a == "node.out" else a.a, a.b, a.sysm, a.dn, a.name)
+    return replace(a, a="in1") if a.a == "node.out" else a
 
 
 def adjust(u: Unit, a: dict[str, Any]) -> None:
@@ -894,17 +1023,17 @@ def put(us: list[Unit], xs: list[Any]) -> None:
         u.x, u.y, u.rot = a
 
 
-def settle(pl: Plan, r: Rules) -> None:
+def settle(pl: Plan, r: Rules, quick: bool = False) -> None:
     """Дверь — туда, где поместится всё; место мышью не меняется."""
     if pl.door.manual:
-        arrange(pl, r)
+        arrange(pl, r, quick)
         return
     best = None
     for wall, at in (("E", 0.3), ("E", pl.w - pl.door.w - 0.3), ("N", pl.l - pl.door.w - 0.3), ("S", pl.l - pl.door.w - 0.3)):
         if at < 0.05 or at + pl.door.w > pl.side(wall) - 0.05:
             continue
         pl.door.wall, pl.door.at = wall, round(at, 3)
-        arrange(pl, r)
+        arrange(pl, r, quick)
         lost = sum(not u.placed for u in pl.units)
         if best is None or lost < best[0]:
             best = lost, wall, pl.door.at, [(u.x, u.y, u.rot) for u in pl.units]
@@ -932,7 +1061,7 @@ def suggest(pl: Plan, r: Rules) -> None:
     def fit(t: tuple[float, float]) -> bool:
         pl.l, pl.w = t
         put(pl.units, was)
-        settle(pl, r)
+        settle(pl, r, True)
         return all(u.placed for u in pl.units)
     if not size:
         pl.l, pl.w = pl.l or 6.0, pl.w or 4.0
@@ -945,6 +1074,8 @@ def suggest(pl: Plan, r: Rules) -> None:
         else:
             lo = mid + 1
     fit(size[hi])
+    put(pl.units, was)
+    settle(pl, r)
 
 
 __all__ = ["Plan", "Unit", "Opening", "Problem", "Route", "Rules", "Solid", "make", "refresh", "keep", "forget", "gap", "sides", "nearest"]

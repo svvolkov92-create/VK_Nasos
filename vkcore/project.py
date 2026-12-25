@@ -70,7 +70,7 @@ class Project:
     def input_hash(self) -> str:
         """Отпечаток всего, что влияет на документы: по нему выпуск помечается устаревшим."""
         keep = (self.data, self.meta, self.over, {k: v.get("model") for k, v in self.selection.items()}, self.elements,
-                self.added, self.comments, self.pipes, *([self.shifts] if self.shifts else []), *([self.variants] if self.variants else []), *([self.fills] if self.fills else []), *([self.layout] if self.layout and self.data["room"].get("sheet") else []))
+                self.added, self.comments, self.pipes, *([self.shifts] if self.shifts else []), *([self.variants] if self.variants else []), *([self.fills] if self.fills else []), *([self.layout] if self.layout and (self.data["room"].get("sheet") or self.data["room"].get("l") and self.data["room"].get("w")) else []))
         raw = json.dumps(keep, ensure_ascii=False, sort_keys=True, default=str)
         return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
@@ -103,7 +103,7 @@ class Project:
         p.data["zones"] = [{**new_zone(), **copy.deepcopy(z)} for z in raw.get("data", {}).get("zones", [])]
         p.data["consumers"] = copy.deepcopy(raw.get("data", {}).get("consumers", []))
         p.meta.update(copy.deepcopy(raw.get("meta", {})))
-        for key, was in (("fire.jet_h", 6.0), ("fire.q_jet", 0.0026)):      # до 0.6.0 это были значения по умолчанию, теперь пусто — «по норме»
+        for key, was in (("fire.jet_h", 6.0), ("fire.q_jet", 0.0026), ("ps.h_int", 2.0)):      # прежние значения по умолчанию; теперь пусто — «по норме» или «по плану помещения»
             g, k = key.split(".")
             if p.meta.get(key, {}).get("status") == ASSUMED and p.data[g].get(k) == was:
                 p.data[g][k] = None

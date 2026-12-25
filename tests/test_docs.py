@@ -84,6 +84,7 @@ def test_unknown_stays_empty(env):
 
 def test_spec_xlsx(env, tmp_path):
     p = env.load("two")
+    p.data["room"]["bom"] = False
     p.pipes = [{"name": "Труба стальная", "len": 12.5, "doc": "ГОСТ 3262-75", "m1": 4.88}]
     r = env.run(p)
     docs.spec_xlsx(p, r, tmp_path / "s.xlsx")

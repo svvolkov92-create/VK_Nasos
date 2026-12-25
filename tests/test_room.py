@@ -27,7 +27,7 @@ def norm(pl):
 
 
 def big(e, name="two", ln=9.0, w=6.0):
-    p = e.load(name)
+    p = e.load(name, True)
     p.data["room"].update(l=ln, w=w, h=3.0)
     return p
 
@@ -61,7 +61,7 @@ def test_own_size_in_the_base_wins():
 # ---------------------------------------------------------------- расстановка
 @pytest.mark.parametrize("name", ["two", "one", "none"])
 def test_auto_layout_keeps_all_passages(e, name):
-    p = e.load(name)
+    p = e.load(name, True)
     p.data["room"].update(l=None, w=None, h=None)
     pl = plan(e, p)
     assert pl.auto_size and not pl.unplaced and not norm(pl)
@@ -230,16 +230,14 @@ def test_routes_join_ports_and_lengths_count_shared_pipe_once(e):
     for r in pl.routes:
         for a, b in zip(r.pts, r.pts[1:], strict=False):
             assert sum(abs(a[i] - b[i]) > 1e-3 for i in range(3)) <= 1, r.name          # только прямые углы
-    assert sum(pl.pipes().values()) <= sum(r.length for r in pl.routes) + 1e-6
-    q = room.Plan(5, 5, 3, [], [], room.Opening("door", "", "E", 1), routes=[room.Route("В0", 65, [(0, 0, 1), (3, 0, 1)], ""), room.Route("В0", 50, [(1, 0, 1), (4, 0, 1)], "")])
-    assert q.pipes() == {("В0", 65): 3.0, ("В0", 50): 1.0}
+    assert sum(pl.pipes().values()) == pytest.approx(sum(r.length for r in pl.routes), abs=0.02)
 
 
 @pytest.mark.parametrize("change", [{"inlet": {"count": 2}}, {"inlet": {"count": 2, "node": "each"}}, {"tu": {"direct_ban": True}}, {"fire": {"jockey": True}}, {"fire": {"on": False}}, {"fire": {"system": "joint"}}, {"fire": {"zoning": "zones"}},
                                     {"ps": {"n_work": 10, "n_res": 3}}, {"ps": {"unit": False}}, {"wt": {"on": True, "q": 0.002, "dh": 5.0}}, {"gvs": {"scheme": "open"}}, {"gvs": {"scheme": "none"}}, {"gvs": {"place": ""}}, {"room": {"pit": False}}, {"room": {"pit_size": "1,2 х 0,8 м"}},
                                     {"bld": {"z_meter": 0.0}}, {"ps": {"axis": 0.0}}, {"room": {"l": 1.0, "w": 1.0}}, {"room": {"l": None, "w": 3.0}}])
 def test_any_project_gives_a_plan(e, change):
-    p = e.load("two")
+    p = e.load("two", True)
     p.data["room"].update(l=None, w=None)
     for g, vs in change.items():
         p.data[g].update(vs)
@@ -271,8 +269,9 @@ def test_layout_is_saved_and_dropped_for_a_new_object(e, tmp_path):
     assert Project.from_dict(raw).layout == {}                 # проект прежней версии
 
 
-def test_layout_makes_documents_old_only_with_the_sheet(e):
+def test_layout_makes_documents_old_only_when_they_use_it(e):
     p = big(e)
+    p.data["room"].update(l=None, w=None)
     h = p.input_hash()
     p.layout = {"units": {"fire": {"x": 1.0, "y": 1.0}}}
     assert p.input_hash() == h

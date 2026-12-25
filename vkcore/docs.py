@@ -533,7 +533,7 @@ def spec_xlsx(p: Project, r: Result, out: Path) -> None:
     ws.append([f"{p.data['obj']['code'] or '____'}.СО  Спецификация оборудования, изделий и материалов. {p.data['obj']['name'] or ''}"])
     ws["A1"].font = Font(name="Arial", bold=True, size=11)
     ws.append([c for c, _ in sheet.SPEC_COLS])
-    for row in sheet.spec_rows(r.scheme.spec, p.pipes):
+    for row in sheet.spec_rows(r.scheme.spec, sheet.extras(p, r)):
         conv: list[Any] = list(row)
         for i in (0, 6, 7):
             t = str(row[i]).replace(",", ".")
@@ -587,7 +587,7 @@ def preview(src: Project, r: Result, norms: Norms, base: Path) -> list[Doc]:
 
     def spec(k: HtmlKit) -> None:
         k.title = "Спецификация оборудования, изделий и материалов"
-        k.table([c for c, _ in sheet.SPEC_COLS], [list(a) for a in sheet.spec_rows(r.scheme.spec, p.pipes)], [w for _, w in sheet.SPEC_COLS])
+        k.table([c for c, _ in sheet.SPEC_COLS], [list(a) for a in sheet.spec_rows(r.scheme.spec, sheet.extras(p, r))], [w for _, w in sheet.SPEC_COLS])
     out = [Doc("report", KINDS["report"], lambda k: report(p, r, norms, tpl, k)), Doc("spec", "Спецификация", spec)]
     if r.x["water"]:
         out.append(Doc("water", "Расчёт потребителей и баланс воды", lambda k: water_docx(p, r, tpl, k)))
@@ -606,7 +606,7 @@ def prints(p: Project, r: Result, norms: Norms, base: Path) -> dict[str, str]:
         return hashlib.sha256(t.encode()).hexdigest()[:16]
     out = {d.key: sha(d.html(False)) for d in preview(p, r, norms, base)}
     s, o = r.scheme, p.data["obj"]
-    out["dxf"] = sha(repr(([(e.key, e.pos, e.name, e.model, e.maker, round(e.x, 2), round(e.y, 2)) for e in s.els], [(g.pts, g.sysm, g.dn) for g in s.segs], [(t.s, t.x, t.y) for t in s.txts], sheet.spec_rows(s.spec, p.pipes), sorted((k, str(v)) for k, v in o.items()), p.data["pref"])))
+    out["dxf"] = sha(repr(([(e.key, e.pos, e.name, e.model, e.maker, round(e.x, 2), round(e.y, 2)) for e in s.els], [(g.pts, g.sysm, g.dn) for g in s.segs], [(t.s, t.x, t.y) for t in s.txts], sheet.spec_rows(s.spec, sheet.extras(p, r)), sorted((k, str(v)) for k, v in o.items()), p.data["pref"])))
     return out
 
 
