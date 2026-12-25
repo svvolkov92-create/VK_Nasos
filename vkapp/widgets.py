@@ -209,6 +209,7 @@ class Form(QFrame):
     def marks(self) -> None:
         d = self.st.project.data
         used = {g.key: g.used for g in self.st.result.gaps if g.used != "пусто"}          # что программа взяла вместо пустого
+        wrong = {g.key: g for g in self.st.result.wrong}
         for key, (t, e, chip, f) in self.rows.items():
             g, k = key.split(".")
             show, v, s = visible(f, d), d[g][k], self.st.project.status(key)
@@ -217,15 +218,26 @@ class Form(QFrame):
             empty = v in (None, "")
             if f.kind not in ("bool", "choice", "date"):
                 e.w.setPlaceholderText(used.get(key, ""))
-            set_st(e.w, "miss" if empty and f.required else ASSUMED if s == ASSUMED and not empty and f.kind not in ("bool",) else "")
+            bad = wrong.get(key)
+            set_st(e.w, "miss" if bad or empty and f.required else ASSUMED if s == ASSUMED and not empty and f.kind not in ("bool",) else "")
             chip.setVisible(show and not self.compact and not empty and f.kind != "bool" and bool(s))
             chip.setText(s)
             set_st(chip, s)
             src = self.st.project.meta.get(key, {}).get("source", "")
+            if bad:                                    # число вне пределов: расчёт идёт не по нему
+                chip.setText(bad.used)
+                set_st(chip, "wrong")
+                chip.setToolTip(bad.hint)
+                chip.setFixedWidth(max(92, chip.sizeHint().width()))
+                continue
+            chip.setFixedWidth(92)
             chip.setToolTip((f"Источник: {src}\n" if src else "Источник не указан\n") + "Щёлкните, чтобы подтвердить значение или указать источник")
 
     def menu(self, key: str, chip: QPushButton) -> None:
         p = self.st.project
+        if chip.property("st") == "wrong":             # подтверждать нечего, надо исправить
+            self.rows[key][1].w.setFocus()
+            return
         m = QMenu(self)
         m.addAction("Подтвердить: задано", lambda: self.status(key, SET))
         m.addAction("Пометить допущением", lambda: self.status(key, ASSUMED))

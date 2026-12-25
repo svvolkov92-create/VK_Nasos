@@ -226,7 +226,43 @@ def test_relayout_keeps_other_sheets(env):
     assert len(b) == len(a) and b[1:] == a[1:] and [t.s for t in b[0].txts] == [t.s for t in a[0].txts]
 
 
+# ---------------------------------------------------------------- 0.6.1: много насосов и числа вне пределов
+def test_many_pumps_are_drawn(env):
+    """Было: больше пяти рабочих насосов программа молча считала пятью."""
+    p = env.load("two")
+    for n in (6, 8, 10):
+        p.set("ps.n_work", n)
+        r = env.run(p)
+        drawn = [e for e in r.scheme.els if e.key.startswith("zone0.") and e.kind == "pump"]
+        assert r.groups[0].n_work == n and len(drawn) == n + 1 and not r.wrong and not overlaps(r.scheme) and sheet.compose(p, r)
+
+
+def test_scheme_fits_with_most_pumps(env):
+    """Четыре зоны по 10 + 3 насоса и зонный В2: чертёж большой, но он есть."""
+    import copy
+    p = env.load("two")
+    for k, v in {"ps.n_work": 10, "ps.n_res": 3, "fire.zoning": "zones"}.items():
+        p.set(k, v)
+    for n in (3, 4):
+        z, c = copy.deepcopy(p.data["zones"][-1]), copy.deepcopy(p.data["consumers"][-1])
+        z["n"] = c["zone"] = n
+        p.data["zones"].append(z)
+        p.data["consumers"].append(c)
+        assert sheet.compose(p, env.run(p))[0].fmt.startswith("А0")
+
+
+def test_out_of_range_value_is_reported(env):
+    p = env.load("two")
+    p.set("ps.n_work", 12)
+    r = env.run(p)
+    g = r.wrong[0]
+    assert g.key == "ps.n_work" and g.used == "не больше 10" and "12" in g.hint and r.groups[0].n_work == 10
+    assert "in:ps.n_work" in codes(r, "ошибка") and not r.missing
+    p.set("ps.n_work", 0)
+    assert env.run(p).wrong[0].used == "не меньше 1"
+
+
 def test_every_data_file_is_packed(env):
-    """Файл в data, которого нет в сборке, ломает установленную программу, а тесты из исходников этого не видят. icon.png нужна только README."""
+    """Файл в data, которого нет в сборке, ломает установленную программу, а тесты из исходников этого не видят. icon.png программа не читает: в сборку идёт icon.ico."""
     spec = (env.root / "installer/vk.spec").read_text("utf-8")
     assert [f.name for f in (env.root / "data").iterdir() if f"\"{f.name}\"" not in spec and f.name not in ("examples", "icon.png")] == []

@@ -77,7 +77,7 @@ def refocus(w: QWidget, i: int) -> None:
 
 
 class NeedBar(QFrame):
-    """Красная полоса над схемой: каких данных не хватает. Их можно вписать прямо здесь."""
+    """Красная полоса над схемой: каких данных не хватает и какие числа вне пределов. Их можно вписать прямо здесь."""
     go = Signal(str)
 
     def __init__(self, st: State):
@@ -107,13 +107,14 @@ class NeedBar(QFrame):
 
     def refresh(self) -> None:
         r = self.st.result
-        need = r.missing
-        soft = len(r.gaps) - len(need)
+        lost, wrong = r.missing, r.wrong
+        need = [*wrong, *lost]
+        soft = len(r.gaps) - len(lost)
         self.setVisible(bool(need))
         if not need:
             self.shape = None
             return
-        self.head.setText(("▾ " if self.open else "▸ ") + f"Не хватает данных: {len(need)}. Схема условная")
+        self.head.setText(("▾ " if self.open else "▸ ") + " ".join([f"Значений вне пределов: {len(wrong)}. Схема построена по ближайшему допустимому." if wrong else "", f"Не хватает данных: {len(lost)}. Схема условная" if lost else ""]).strip())
         self.more.setText(f"Ещё пусто: {soft}, расчёту не мешает" if soft else "")
         self.area.setVisible(self.open)
         shape = [(g.key, g.title, g.used) for g in need]
@@ -130,7 +131,7 @@ class NeedBar(QFrame):
         g.setColumnStretch(0, 3)
         g.setColumnStretch(1, 2)
         for n, a in enumerate(need):
-            t = button(a.title, lambda a=a: self.go.emit(f"{gaps.page_of(a.key)}#{a.key}"), "link")
+            t = button(a.title + (f": {a.used}" if a in wrong else ""), lambda a=a: self.go.emit(f"{gaps.page_of(a.key)}#{a.key}"), "link")
             t.setToolTip((a.hint + "\n" if a.hint else "") + "Щёлкните, чтобы открыть поле на странице")
             g.addWidget(t, n, 0)
             if gaps.resolve(self.st.project.data, a.key):

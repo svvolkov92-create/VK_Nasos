@@ -170,6 +170,8 @@ class Result:
     data: dict[str, Any] = field(default_factory=dict)   # исходные данные без пустот: по ним шёл расчёт
     gaps: list[Any] = field(default_factory=list)        # что не заполнено и что взято вместо (gaps.Gap)
 
+    wrong: list[Any] = field(default_factory=list)       # числа вне допустимых пределов и что взято вместо них (gaps.Gap)
+
     @property
     def missing(self) -> list[Any]:
         """Пустые поля, без которых подбор условный."""

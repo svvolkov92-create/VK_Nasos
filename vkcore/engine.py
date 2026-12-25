@@ -60,7 +60,9 @@ class Calc:
             g_, k = f.key.split(".")
             v = d[g_][k]
             if visible(f, d) and isinstance(v, (int, float)) and not isinstance(v, bool) and ((f.lo is not None and v < f.lo) or (f.hi is not None and v > f.hi)):
-                d[g_][k] = type(v)(min(max(v, f.lo if f.lo is not None else v), f.hi if f.hi is not None else v))
+                d[g_][k] = took = type(v)(min(max(v, f.lo if f.lo is not None else v), f.hi if f.hi is not None else v))
+                side = "не меньше" if took > v else "не больше"
+                r.wrong.append(Gap(f.key, f.title, f"{side} {shown(f, took)}", True, f"Введено {shown(f, v)}. Схема и расчёт — по значению {shown(f, took)}."))
                 self.check(ERROR, "in:" + f.key, f"Неверное значение: {f.title}", shown(f, v), f"{shown(f, f.lo) if f.lo is not None else ''} … {shown(f, f.hi) if f.hi is not None else ''}", "", "Расчёт идёт по ближайшему допустимому. Проверьте число и единицу.", g_)
         numbers = [z["n"] for z in d["zones"]]
         if len(set(numbers)) != len(numbers):

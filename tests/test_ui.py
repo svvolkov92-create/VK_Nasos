@@ -64,6 +64,22 @@ def test_empty_project_shows_reason(win):
     assert not win.docs.b.isEnabled()
 
 
+def test_out_of_range_is_visible(env, win):
+    """Число вне пределов: метка у поля и красная полоса над схемой; исправить можно в любом из двух мест."""
+    two(env, win)
+    win.go("ps")
+    e = field(win, "ps", "ps.n_work")
+    type_in(e, "12")
+    win.st.flush()
+    form = next(f for f in win.stack.currentWidget().findChildren(Form) if "ps.n_work" in f.rows)
+    chip = form.rows["ps.n_work"][2]
+    bar = win.preview.need
+    assert chip.text() == "не больше 10" and bar.isVisibleTo(win.preview) and "вне пределов: 1" in bar.head.text() and "Не хватает" not in bar.head.text()
+    type_in(e, "7")
+    win.st.flush()
+    assert chip.text() == "задано" and not bar.isVisibleTo(win.preview) and win.st.result.groups[0].n_work == 7
+
+
 def test_closed_pages_wait(env, win):
     """Правка обновляет только открытую страницу; закрытая перечитывает результат, когда её откроют."""
     two(env, win)

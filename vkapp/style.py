@@ -50,6 +50,7 @@ QPushButton#pri:hover {{ background: {c.ACC_DK}; }}
 QPushButton#pri:disabled {{ background: {c.ACC_OFF}; border-color: {c.ACC_OFF}; }}
 QPushButton#chip {{ border-radius: 9px; padding: 1px 9px; font-size: 11px; color: {c.MUT}; background: {c.BG}; }}
 QPushButton#chip[st="допущение"] {{ background: {c.WRN_BG}; color: {c.WRN}; border-color: {c.WRN_LN}; }}
+QPushButton#chip[st="wrong"] {{ background: {c.ERR_BG}; color: {c.ERR}; border-color: {c.ERR}; }}
 QPushButton#chip[st="задано"] {{ background: {c.OK_BG}; color: {c.OK}; border-color: {c.OK_LN}; }}
 QToolButton::menu-indicator {{ image: none; }}
 QLineEdit, QComboBox, QPlainTextEdit {{ background: {c.SF}; border: 1px solid {c.LINE}; border-radius: 4px; padding: 4px 7px; selection-background-color: {c.ACC}; }}

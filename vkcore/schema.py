@@ -156,7 +156,7 @@ GROUPS: list[Group] = [
         F("wt.bypass", "Обводная линия", "bool", default=True, show=_wt),
     ]),
     Group("ps", "Насосная", [
-        F("ps.n_work", "Рабочих насосов в группе зоны", "int", default=2, lo=1, hi=5), F("ps.n_res", "Резервных насосов в группе зоны", "int", default=1, lo=0, hi=2),
+        F("ps.n_work", "Рабочих насосов в группе зоны", "int", default=2, lo=1, hi=10), F("ps.n_res", "Резервных насосов в группе зоны", "int", default=1, lo=0, hi=3),
         F("ps.n_res_fire", "Резервных насосов В2", "int", default=1, lo=0, hi=2),
         F("ps.control", "Регулирование", "choice", default="vfd", options=[("vfd", "частотное"), ("cascade", "каскадное, без частотного")]),
         F("ps.unit", "Комплектная установка (рамка на схеме)", "bool", default=True),
