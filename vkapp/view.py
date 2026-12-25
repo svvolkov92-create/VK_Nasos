@@ -8,13 +8,14 @@ from math import hypot
 from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QFontDatabase, QFontMetricsF, QPainter, QPainterPath, QPen, QPicture, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QFont, QFontDatabase, QFontMetricsF, QPainter, QPainterPath, QPen, QPicture, QPixmap, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from vkcore import font
 from vkcore.dxf import sys_layer
-from vkcore.info import pipe, run_of
-from vkcore.scheme import El, Line, Mov, Seg, Txt
+from vkcore.info import pipe
+from vkcore.net import Section
+from vkcore.scheme import El, Line, Mov, Txt
 from vkcore.sheet import Page
 from vkcore.ugo import SYMS
 
@@ -28,10 +29,13 @@ PX = 100                                       # размер шрифта, в �
 
 
 class SchemeView(QWidget):
-    picked = Signal(object)                    # El | Seg | None
+    picked = Signal(object)                    # El | Section | None
+    moved_ = Signal()                          # масштаб или сдвиг листа изменились
     opened = Signal(object)
     dragged = Signal(str, float, float, bool)  # что, сдвиг в мм от начала протяжки, отпущено ли
     restored = Signal(str)                     # вернуть на место
+    asked = Signal(object, object, object)     # правая кнопка: элемент или None, точка схемы, точка экрана
+    pinned = Signal(int)                       # щёлкнули метку замечания
 
     def __init__(self) -> None:
         super().__init__()
@@ -48,8 +52,12 @@ class SchemeView(QWidget):
         self.hidden: set[str] = set()
         self.status: dict[str, str] = {}       # ключ элемента → статус подбора; пусто — не показывать
         self.zone: str | None = None           # показанная крупно часть схемы: остальное бледнее
-        self.pipe: Seg | None = None
-        self.hover: Seg | None = None
+        self.hold = False                      # держать её в окне при смене его размера, пока лист не сдвинули рукой
+        self.pipe: Section | None = None
+        self.hover: Section | None = None
+        self.glow: tuple[list[str], str] = ([], "")          # части схемы, на которые влияет открытое поле, и что меняется
+        self.pins: list[tuple[int, tuple[float, float], str, str]] = []       # замечания: номер, точка схемы, состояние, текст
+        self.pin = 0                           # выбранное
         self.moving = False                    # режим «Двигать»
         self.mov: Mov | None = None            # под курсором
         self.grab: tuple[str, QPointF] | None = None
@@ -57,6 +65,7 @@ class SchemeView(QWidget):
         self.fade = QTimer(self, singleShot=True, interval=4500)
         self.fade.timeout.connect(lambda: self.flash(set()))
         self.result: Any = None                # для подсказок по трубам
+        self.last: tuple = ()
         self.load_font()
 
     def load_font(self) -> None:
@@ -78,7 +87,7 @@ class SchemeView(QWidget):
         self.hover = None
         sc = pg.scheme if pg else None
         if self.pipe is not None:              # тот же участок в новой схеме
-            self.pipe = next((a for a in sc.segs if (a.mod, a.sysm) == (self.pipe.mod, self.pipe.sysm) and hypot(a.pts[0][0] - self.pipe.pts[0][0], a.pts[0][1] - self.pipe.pts[0][1]) < 6), None) if sc else None
+            self.pipe = next((a for a in sc.net if (a.mod, a.sysm) == (self.pipe.mod, self.pipe.sysm) and hypot(a.pts[0][0][0] - self.pipe.pts[0][0][0], a.pts[0][0][1] - self.pipe.pts[0][0][1]) < 6), None) if sc else None
         if self.zone and not (sc and any(m.key == self.zone for m in sc.mods)):
             self.zone = None
         if not same and not self.grab:
@@ -104,7 +113,7 @@ class SchemeView(QWidget):
         if m is None:
             self.whole()
             return
-        self.zone = key
+        self.zone, self.hold = key, True
         self.show_rect(self._r(m.rect).adjusted(-8, -8, 8, 8))
 
     def show_rect(self, r: QRectF) -> None:
@@ -242,6 +251,10 @@ class SchemeView(QWidget):
         q.restore()
 
     def paintEvent(self, _: Any) -> None:
+        now = (self.scale, self.off.x(), self.off.y(), self.width(), self.height(), id(self.pic))
+        if now != self.last:
+            self.last = now
+            self.moved_.emit()
         q = QPainter(self)
         q.fillRect(self.rect(), QColor(C.DESK))
         if not self.page or not self.pic:
@@ -268,8 +281,14 @@ class SchemeView(QWidget):
             if seg:
                 q.setBrush(Qt.BrushStyle.NoBrush)
                 q.setPen(QPen(QColor(232, 115, 26, alpha), w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-                for g in run_of(s.segs, seg):
-                    q.drawPolyline(QPolygonF([self._p(*a) for a in g.pts]))
+                for line in seg.pts:
+                    q.drawPolyline(QPolygonF([self._p(*a) for a in line]))
+                for k in seg.keys:                                 # арматура на участке: видно, что он не прерывается
+                    e = s.el(k)
+                    if e:
+                        b = self._rect(e)
+                        q.drawLine(QPointF(b.left(), self._p(e.x, e.y).y()), QPointF(b.right(), self._p(e.x, e.y).y())) if not e.rot else q.drawLine(QPointF(self._p(e.x, e.y).x(), b.top()), QPointF(self._p(e.x, e.y).x(), b.bottom()))
+        self._glow(q, s)
         for e in s.els:
             st = self.status.get(e.key)
             if st and not (e.kind == "kip" and "kip" in self.hidden):
@@ -302,6 +321,97 @@ class SchemeView(QWidget):
             q.setPen(QPen(acc, 0.8))
             q.setBrush(QColor(232, 115, 26, 40))
             q.drawRoundedRect(self._rect(e).adjusted(-1.5, -1.5, 1.5, 1.5), 1, 1)
+        self._pins(q)
+
+    def _glow(self, q: QPainter, s: Any) -> None:
+        """Рамка у частей схемы, которые меняет открытое поле."""
+        keys, text = self.glow
+        first = True
+        for m in s.mods:
+            if m.key not in keys:
+                continue
+            b = self._r(m.rect).adjusted(-2.5, -2.5, 2.5, 2.5)
+            q.setPen(QPen(QColor("#e8731a"), 0.9))
+            q.setBrush(QColor(232, 115, 26, 16))
+            q.drawRoundedRect(b, 2, 2)
+            if first and text:
+                first = False
+                self.tag(q, b.topLeft(), "Поле меняет: " + text)
+
+    def pin_rect(self, at: tuple[float, float]) -> QRectF:
+        """Метка замечания в экранных точках: размер от масштаба не зависит."""
+        c = self._p(*at) * self.scale + self.off
+        return QRectF(c.x() - 10, c.y() - 26, 20, 20)
+
+    def _pins(self, q: QPainter) -> None:
+        q.resetTransform()
+        f = q.font()
+        f.setPixelSize(11)
+        f.setBold(True)
+        q.setFont(f)
+        for n, at, state, _ in self.pins:
+            b = self.pin_rect(at)
+            col = QColor({"open": "#c4281c", "answered": "#b07a00"}.get(state, "#2d7a33"))
+            q.setPen(QPen(col, 2))
+            q.drawLine(QPointF(b.center().x(), b.bottom()), QPointF(b.center().x(), b.bottom() + 6))
+            q.setPen(QPen(QColor("white"), 3 if n == self.pin else 1))
+            q.setBrush(col)
+            q.drawEllipse(b.adjusted(-3, -3, 3, 3) if n == self.pin else b)
+            q.setPen(QColor("white"))
+            q.drawText(b, Qt.AlignmentFlag.AlignCenter, str(n))
+
+    def pin_at(self, pos: QPointF) -> int:
+        return next((n for n, at, *_ in self.pins if self.pin_rect(at).contains(pos)), 0) if self.page and self.page.scheme else 0
+
+    def show_pin(self, n: int) -> None:
+        """Подвинуть лист так, чтобы метка была видна."""
+        self.pin = n
+        at = next((at for k, at, *_ in self.pins if k == n), None)
+        if at and self.page and self.page.scheme:
+            if self.scale < 2.2:
+                self.zone, self.fit, self.hold, self.scale = None, False, False, 2.6
+            self.off = QPointF(self.width() / 2, self.height() / 2) - self._p(*at) * self.scale
+            self.fit = False
+        self.update()
+
+    def contextMenuEvent(self, ev: Any) -> None:
+        if self.page and self.page.scheme and not self.moving:
+            pos = QPointF(ev.pos())
+            p = (pos - self.off) / self.scale
+            e = self.at(pos)
+            self.asked.emit(e if e and e.name else None, (p.x() - self.page.shift[0], self.page.h - p.y() - self.page.shift[1]), ev.globalPos())
+
+    def tag(self, q: QPainter, at: QPointF, text: str) -> None:
+        """Подпись постоянного размера в экранных точках."""
+        q.save()
+        q.translate(at)
+        q.scale(1 / self.scale, 1 / self.scale)
+        f = q.font()
+        f.setPixelSize(12)
+        q.setFont(f)
+        w = QFontMetricsF(f).horizontalAdvance(text) + 14
+        p = q.combinedTransform().map(QPointF(0, 0))
+        x = min(0.0, self.width() - 8 - p.x() - w)
+        y = -20.0 if p.y() > 26 else 2.0
+        q.setPen(Qt.PenStyle.NoPen)
+        q.setBrush(QColor("#b5520a"))
+        q.drawRoundedRect(QRectF(x, y, w, 19), 4, 4)
+        q.setPen(QColor("white"))
+        q.drawText(QRectF(x, y, w, 19), Qt.AlignmentFlag.AlignCenter, text)
+        q.restore()
+
+    def set_glow(self, mods: list[str], text: str) -> None:
+        if (mods, text) != self.glow:
+            self.glow = (mods, text)
+            if mods and self.page and self.page.scheme:             # места не видно — подъехать к нему
+                see = QRectF(self.rect())
+                rs = [self._r(m.rect) for m in self.page.scheme.mods if m.key in mods]
+                if self.zone and self.zone not in mods:
+                    self.focus_mod(mods[0])
+                elif rs and not any(see.contains(b.center() * self.scale + self.off) for b in rs):
+                    self.off += QPointF(self.width() / 2, self.height() / 2) - (rs[0].center() * self.scale + self.off)
+                    self.fit = False
+            self.update()
 
     # ---------------------------------------------------------------- координаты
     def _p(self, x: float, y: float) -> QPointF:
@@ -330,14 +440,14 @@ class SchemeView(QWidget):
         hits = [e for e in self.page.scheme.els if self._rect(e).adjusted(-1.5, -2, 1.5, 2).contains(p) and not (e.kind == "kip" and "kip" in self.hidden)]
         return min(hits, key=lambda e: hypot(self._rect(e).center().x() - p.x(), self._rect(e).center().y() - p.y()), default=None)
 
-    def pipe_at(self, pos: QPointF) -> Seg | None:
+    def pipe_at(self, pos: QPointF) -> Section | None:
         if not self.page or not self.page.scheme:
             return None
         p = (pos - self.off) / self.scale
         tol = max(0.8, 5 / self.scale)
-        best: tuple[float, Seg | None] = (tol, None)
-        for s in self.page.scheme.segs:
-            for a, b in zip(s.pts, s.pts[1:], strict=False):
+        best: tuple[float, Section | None] = (tol, None)
+        for s in self.page.scheme.net:
+            for a, b in s.pts:
                 a_, b_ = self._p(*a), self._p(*b)
                 d = b_ - a_
                 n = d.x() ** 2 + d.y() ** 2
@@ -358,7 +468,7 @@ class SchemeView(QWidget):
         k = max(0.2, min(self.scale * k, 40)) / self.scale
         self.off = ev.position() - (ev.position() - self.off) * k
         self.scale *= k
-        self.fit = False
+        self.fit = self.hold = False
         self.update()
 
     def mousePressEvent(self, ev: Any) -> None:
@@ -377,7 +487,7 @@ class SchemeView(QWidget):
                 if self.grab:
                     self._send(pos, False)
                     return
-                self.fit = False
+                self.fit = self.hold = False
                 self.off += d
                 self.drag = pos
                 self.update()
@@ -389,6 +499,11 @@ class SchemeView(QWidget):
                 self.update()
             self.setCursor(Qt.CursorShape.SizeAllCursor if m else Qt.CursorShape.ArrowCursor)
             self.setToolTip(m.title if m else "")
+            return
+        n = self.pin_at(pos)
+        if n:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.setToolTip(next(t for k, _, _, t in self.pins if k == n))
             return
         e = self.at(pos)
         s = None if e else self.pipe_at(pos)
@@ -413,6 +528,11 @@ class SchemeView(QWidget):
                 self._send(ev.position(), True)
             self.grab = None
         elif self.drag is not None and not self.moved and not self.moving and ev.button() == Qt.MouseButton.LeftButton:
+            n = self.pin_at(ev.position())
+            if n:
+                self.drag = None
+                self.pinned.emit(n)
+                return
             e = self.at(ev.position())
             s = None if e else self.pipe_at(ev.position())
             self.select(e.key if e else None)
@@ -444,7 +564,7 @@ class SchemeView(QWidget):
         k = max(0.2, min(self.scale * k, 40)) / self.scale
         self.off = c - (c - self.off) * k
         self.scale *= k
-        self.fit = False
+        self.fit = self.hold = False
         self.update()
 
     def whole(self) -> None:
@@ -454,3 +574,70 @@ class SchemeView(QWidget):
 
     def resizeEvent(self, _: Any) -> None:
         self._fit()
+        if self.zone and self.hold:
+            self.focus_mod(self.zone)
+
+
+class MiniMap(QWidget):
+    """Лист целиком в углу, пока схема показана крупно: где мы и куда перейти."""
+    W = 210
+
+    def __init__(self, view: SchemeView):
+        super().__init__(view)
+        self.view, self.pm, self.of = view, None, None
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Щёлкните узел, чтобы показать его крупно. Щелчок по пустому месту — весь лист")
+        self.hide()
+        view.moved_.connect(self.place)
+
+    def place(self) -> None:
+        v, pg = self.view, self.view.page
+        full = min((v.width() - 16) / pg.w, (v.height() - 16) / pg.h) if pg else 1
+        if not pg or not pg.scheme or v.scale < full * 1.35 or v.width() < 380 or v.height() < 300:
+            self.hide()
+            return
+        h = round(self.W * pg.h / pg.w)
+        if h > v.height() / 2.4:                                      # книжный лист: ограничить высоту
+            h = round(v.height() / 2.4)
+        self.setGeometry(v.width() - round(h * pg.w / pg.h) - 12, v.height() - h - 12, round(h * pg.w / pg.h), h)
+        if self.of is not v.pic or self.pm is None or self.pm.size() != self.size():
+            self.of, self.pm = v.pic, QPixmap(self.size())
+            self.pm.fill(QColor("white"))
+            q = QPainter(self.pm)
+            q.setRenderHint(QPainter.RenderHint.Antialiasing)
+            q.scale(self.width() / pg.w, self.height() / pg.h)
+            q.drawPicture(0, 0, v.pic)
+            q.end()
+        self.show()
+        self.update()
+
+    def paintEvent(self, _: Any) -> None:
+        v, pg = self.view, self.view.page
+        if not self.pm or not pg:
+            return
+        q = QPainter(self)
+        q.drawPixmap(0, 0, self.pm)
+        k = self.width() / pg.w
+        a = (QPointF(0, 0) - v.off) / v.scale * k
+        b = (QPointF(v.width(), v.height()) - v.off) / v.scale * k
+        q.fillRect(self.rect(), QColor(0, 0, 0, 26))
+        q.setBrush(QColor(232, 115, 26, 36))
+        q.setPen(QPen(QColor("#e8731a"), 1.6))
+        q.drawRect(QRectF(a, b).intersected(QRectF(self.rect()).adjusted(1, 1, -1, -1)))
+        q.setBrush(Qt.BrushStyle.NoBrush)
+        q.setPen(QPen(QColor(C.LINE2), 1))
+        q.drawRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5))
+
+    def mousePressEvent(self, ev: Any) -> None:
+        v, pg = self.view, self.view.page
+        if pg and pg.scheme:
+            p = ev.position() * (pg.w / self.width())
+            hits = [m for m in pg.scheme.mods if v._r(m.rect).adjusted(-4, -4, 4, 4).contains(p)]
+            v.focus_mod(min(hits, key=lambda m: v._r(m.rect).width() * v._r(m.rect).height()).key if hits else None)
+        ev.accept()
+
+    def mouseReleaseEvent(self, ev: Any) -> None:
+        ev.accept()
+
+    def mouseDoubleClickEvent(self, ev: Any) -> None:
+        ev.accept()

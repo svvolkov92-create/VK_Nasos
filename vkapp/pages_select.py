@@ -6,7 +6,7 @@ from typing import Any
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QCheckBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget
 
 from vkcore import select
 from vkcore.charts import pump_chart
@@ -15,6 +15,7 @@ from vkcore.result import Option
 from vkcore.scheme import El
 from vkcore.units import M3H, fmt, parse
 
+from .groups import FamiliesView, Trio
 from .preview import HAND, fill_makers, set_mark, take
 from .state import State
 from .style import C
@@ -31,7 +32,7 @@ class SelectPage(Page):
     shown_el = Signal(str)                      # показать элемент на схеме
 
     def __init__(self, st: State):
-        super().__init__("Подбор оборудования", "Верхняя таблица — всё, что есть на схеме. Щёлкните строку: внизу варианты из базы. Двойной щелчок по варианту ставит его в проект, схема и спецификация меняются сразу.", False)
+        super().__init__("Подбор оборудования", "Арматуру удобно подбирать группами: серия ставится сразу на все одинаковые изделия. Насосы и отдельные позиции — в списке позиций.", False)
         self.st = st
         self.cur: str | None = None             # ключ первого элемента позиции
         self.shown: list[Option] = []
@@ -40,6 +41,17 @@ class SelectPage(Page):
         self.later = QTimer(self, singleShot=True, interval=0)
         self.later.timeout.connect(self.reveal)
         bar = QHBoxLayout()
+        self.b_mode: dict[str, QPushButton] = {}
+        two = QHBoxLayout()
+        two.setSpacing(0)
+        for k, t in (("list", "Насосы и позиции"), ("groups", "Арматура группами")):
+            b = QPushButton(t)
+            b.setObjectName("seg")
+            b.setCheckable(True)
+            b.clicked.connect(lambda _=False, k=k: self.set_view(k))
+            two.addWidget(b)
+            self.b_mode[k] = b
+        bar.addLayout(two)
         self.flt = Combo()
         for k, t in GROUPS:
             self.flt.addItem(t, k)
@@ -54,11 +66,16 @@ class SelectPage(Page):
         self.maker.setToolTip("Изготовитель, из которого программа подбирает все насосные группы")
         self.maker.activated.connect(self.set_maker)
         bar.addWidget(self.maker)
-        self.b_fill = button("Подобрать арматуру", self.fill_empty)
+        self.b_fill = button("Заполнить пустые из базы", self.fill_empty)
         self.b_fill.setToolTip("Поставить первую подходящую марку из базы всем позициям без марки")
         bar.addWidget(self.b_fill)
+        self.gap = QWidget()
+        bar.addWidget(self.gap, 1)
         self.box.addLayout(bar)
-        sp = QSplitter(Qt.Orientation.Vertical)
+        self.fams = FamiliesView(st)
+        self.fams.single.connect(self.go)
+        self.box.addWidget(self.fams, 1)
+        sp = self.sp = QSplitter(Qt.Orientation.Vertical)
         self.box.addWidget(sp, 1)
         self.pos = Table(["Поз.", "Наименование", "Изготовитель", "Марка", "Кол.", "Масса, кг", "Статус"], [48, 300, 116, 160, 48, 82, 128], 1)
         self.pos.itemSelectionChanged.connect(self.turn)
@@ -87,7 +104,13 @@ class SelectPage(Page):
         for a in (self.b_pick, self.b_auto, self.f_maker, self.only):
             row.addWidget(a)
         row.addStretch(1)
+        self.b_full = button("", self.set_full, "link")
+        row.addWidget(self.b_full)
         v.addLayout(row)
+        self.full = False                       # насосы: три карточки или вся таблица
+        self.trio = Trio()
+        self.trio.take.connect(self.take_rec)
+        v.addWidget(self.trio, 1)
         low = QHBoxLayout()
         self.t = Table(PUMP, W["pump"], 9)
         self.t.itemSelectionChanged.connect(self.chart)
@@ -116,7 +139,32 @@ class SelectPage(Page):
         sp.addWidget(w)
         sp.setSizes([300, 380])
         sp.setChildrenCollapsible(False)
+        self.set_view("list")
         self.live(st, self.refresh)
+
+    def set_view(self, k: str) -> None:
+        """list — насосы и отдельные позиции, groups — арматура группами."""
+        self.view_ = k
+        for a, b in self.b_mode.items():
+            b.setChecked(a == k)
+        self.sp.setVisible(k == "list")
+        self.fams.setVisible(k == "groups")
+        for w in (self.flt, self.count, self.l_maker, self.maker):
+            w.setVisible(k == "list" and not (self.tight and w in (self.count, self.l_maker)))
+        self.b_fill.setVisible(k == "groups")
+        self.gap.setVisible(k == "groups")
+        if k == "groups":
+            self.fams.refresh()
+
+    def set_full(self) -> None:
+        self.full = not self.full
+        self.detail()
+
+    def take_rec(self, rec: dict[str, Any]) -> None:
+        e = self.el()
+        if e:
+            take(self.st, e, rec)
+            self.st.flush()
 
     def resizeEvent(self, e: Any) -> None:
         """Рядом со схемой места мало: второстепенные столбцы и график прячем."""
@@ -124,7 +172,7 @@ class SelectPage(Page):
         if self.tight != (self.width() < 780):
             self.tight = not self.tight
             for w in (self.count, self.l_maker):
-                w.setVisible(not self.tight)
+                w.setVisible(not self.tight and self.view_ == "list")
             self.columns()
             self.chart()
 
@@ -148,6 +196,8 @@ class SelectPage(Page):
                 self.maker.addItem(m or "любой изготовитель", m)
         self.maker.setCurrentIndex(max(self.maker.findData(self.st.project.data["pref"]["pump"]), 0))
         self.fill()
+        if self.view_ == "groups":
+            self.fams.refresh()
 
     def fill(self) -> None:
         r = self.st.result
@@ -195,6 +245,7 @@ class SelectPage(Page):
             return
         e = s.el(key) or next((a for a in s.els if a.params.get("position") == key), None)
         if e:
+            self.set_view("list")
             self.flt.blockSignals(True)
             self.flt.setCurrentIndex(0)
             self.flt.blockSignals(False)
@@ -218,6 +269,8 @@ class SelectPage(Page):
         for a in (self.b_pick, self.b_auto, self.only, self.f_maker, self.hand, self.pill, self.t):
             a.setVisible(e is not None)
         self.need.setText("")
+        self.trio.hide()
+        self.b_full.hide()
         if e is None:
             self.head.setText("Подбор появится после расчёта" if r.scheme is None else "Выберите позицию")
             self.t.setRowCount(0)
@@ -252,6 +305,16 @@ class SelectPage(Page):
             for m in sorted({o.rec.get("maker") or "" for o in opts} - {""}):
                 self.f_maker.addItem(m, m)
             self.f_maker.blockSignals(False)
+        if q is not None and q.kind == "pump":          # насос: сначала три карточки с объяснением, вся таблица — по ссылке
+            n = sum(1 for o in q.options if o.ok)
+            self.b_full.show()
+            self.b_full.setText("Три лучших" if self.full else f"Все подходящие: {n}")
+            for a in (self.b_pick, self.only, self.f_maker, self.t):
+                a.setVisible(self.full)
+            self.trio.setVisible(not self.full)
+            if not self.full:
+                self.trio.fill(q)
+                self.pic.hide()
         self.variants()
 
     def options(self, e: El) -> list[Option]:
@@ -307,7 +370,7 @@ class SelectPage(Page):
         e, i = self.el(), self.t.current()
         key = str(e.params.get("position", "")) if e else ""
         g = next((a for a in self.st.result.groups if a.key == key), None)
-        self.pic.setVisible((g is not None and not self.tight) or not self.shown)
+        self.pic.setVisible(self.trio.isHidden() and ((g is not None and not self.tight) or not self.shown))
         if g is None or i is None or i >= len(self.shown) or not self.shown[i].rec.get("qh"):
             self.pic.clear()
             self.pic.setText("Кривой Q–H в базе нет" if g and self.shown else "" if self.shown else "В базе нет записей для этой позиции.\nВпишите марку ниже или пополните базу.")

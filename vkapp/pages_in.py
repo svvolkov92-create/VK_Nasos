@@ -8,13 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
-from vkcore import docs, gaps, water
+from vkcore import docs, gaps, paste, water, zoning
 from vkcore.schema import CONS, CONS_NORM, FIRE_ZONE, GROUPS, READY_ZONE, SEG, ZONE, F, fire_by_zones, new_zone
 from vkcore.units import LS, M3H, M_PER_MPA, fmt
 
+from .building import Building
 from .state import State
 from .style import C
 from .widgets import Edit, Form, IconButton, Page, Table, button, label, set_st
@@ -193,7 +194,7 @@ class ConsumersPage(Page):
             a = ref.get(c.get("type"), {})
             day = bool(a.get("mode"))
             for j, (k, f) in enumerate((("type", F("type", "", "choice", options=[(n, n) for n in ref])), ("zone", F("zone", "", "choice", options=[(z["n"], str(z["n"])) for z in d["zones"]])), ("u", CONS_F["u"]), ("u_hr", CONS_F["u_hr"]), ("n", CONS_F["n"]))):
-                e = Edit(f)
+                e = Edit(f, key=f"cons{i}.{k}")
                 if k == "type":
                     e.box = TypeBox(e, list(ref.values()))             # ссылка нужна: сигнал сам объект не удержит
                 e.put(c.get(k))
@@ -228,7 +229,13 @@ class ConsumersPage(Page):
             g.addWidget(button("Нормы" + (" ✎" if c.get("norm") else "…"), lambda c=c: self.norm(c)), i + 1, 9, Qt.AlignmentFlag.AlignTop)
             b = IconButton("x", "Убрать строку", lambda i=i: self.drop(i))
             g.addWidget(b, i + 1, 10, Qt.AlignmentFlag.AlignTop)
-        g.addWidget(button("Добавить потребителей", self.add), len(d["consumers"]) + 1, 0, alignment=Qt.AlignmentFlag.AlignLeft)
+        low = QHBoxLayout()
+        low.addWidget(button("Добавить потребителей", self.add))
+        b = button("Вставить из Excel…", self.paste)
+        b.setToolTip("Скопируйте в Excel столбцы «название» и «количество», нажмите сюда")
+        low.addWidget(b)
+        low.addStretch(1)
+        g.addLayout(low, len(d["consumers"]) + 1, 0, 1, 8)
         self.results()
 
     # ---------------------------------------------------------------- правки
@@ -243,6 +250,16 @@ class ConsumersPage(Page):
         self.st.touch()
         self.rebuild()
         self.eds[(len(d["consumers"]) - 1, "type")].w.setFocus()
+
+    def paste(self) -> None:
+        """Строки таблицы из буфера обмена. Ничего не записывается, пока не нажато «Добавить»."""
+        d = self.st.project.data
+        items = paste.rows(QGuiApplication.clipboard().text(), list(self.ref()), [z["n"] for z in d["zones"]])
+        dlg = PasteDialog(items, list(self.ref().values()), [z["n"] for z in d["zones"]], self)
+        if dlg.exec() and dlg.items:
+            paste.add(self.st.project, dlg.items)
+            self.st.touch()
+            self.rebuild()
 
     def drop(self, i: int) -> None:
         del self.st.project.data["consumers"][i]
@@ -302,6 +319,50 @@ class ConsumersPage(Page):
             c["name"] = own_name.value
             self.st.touch()
             self.rebuild()
+
+
+class PasteDialog(QDialog):
+    """Что нашлось в буфере: сомнительные строки подсвечены, тип и количество можно поправить."""
+
+    def __init__(self, items: list[paste.Row], ref: list[dict], zones: list[Any], parent: QWidget):
+        super().__init__(parent)
+        self.setWindowTitle("Вставка потребителей из Excel")
+        self.items = items
+        v = QVBoxLayout(self)
+        bad = sum(not a.sure for a in items)
+        v.addWidget(label((f"Найдено строк: {len(items)}." + (f" Проверьте выделенные: {bad}." if bad else " Все сопоставлены с нормами.")) if items else
+                          "В буфере обмена нет таблицы. Скопируйте в Excel столбцы «название» и «количество» (можно ещё «зона» и «приборов») и нажмите кнопку снова.", "sub", True))
+        g = QGridLayout()
+        for j, t in enumerate(("В вашей таблице", "Норма в программе", "Количество", "Приборов", "Зона", "") if items else ()):
+            g.addWidget(label(t, "sub"), 0, j)
+        for i, a in enumerate(items, 1):
+            g.addWidget(label(a.text, "", True), i, 0)
+            e = Edit(F("type", "", "choice", options=[(c["name"], c["name"]) for c in ref]))
+            e.box = TypeBox(e, ref)
+            e.put(a.type)
+            e.setMinimumWidth(320)
+            set_st(e.w, "" if a.sure else "miss")
+            e.changed.connect(lambda x, a=a, e=e: (setattr(a, "type", x), set_st(e.w, "")))
+            g.addWidget(e, i, 1)
+            for j, (k, f) in enumerate((("u", CONS_F["u"]), ("n", CONS_F["n"]), ("zone", F("zone", "", "choice", options=[(z, str(z)) for z in zones]))), 2):
+                q = Edit(f)
+                q.put(getattr(a, k))
+                q.setFixedWidth(84)
+                set_st(q.w, "miss" if k == "u" and a.u is None else "")
+                q.changed.connect(lambda x, a=a, k=k: setattr(a, k, x))
+                g.addWidget(q, i, j)
+            b = QCheckBox("взять")
+            b.setChecked(True)
+            b.toggled.connect(lambda on, a=a: self.items.append(a) if on else self.items.remove(a))
+            g.addWidget(b, i, 5)
+        v.addLayout(g)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.button(QDialogButtonBox.StandardButton.Ok).setText("Добавить")
+        bb.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(items))
+        bb.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
 
 
 class Ask(QDialog):
@@ -382,7 +443,22 @@ class ZonesPage(Page):
         self.b_add = button("Добавить зону", self.add)
         row.addWidget(self.b_add)
         row.addStretch(1)
+        self.b_view = QPushButton("Разрез здания")
+        self.b_view.setObjectName("seg")
+        self.b_view.setCheckable(True)
+        self.b_view.setToolTip("Показать этажи и зоны рисунком: границу можно тянуть мышью. Таблица остаётся ниже")
+        self.b_view.setChecked(bool(st.cfg.get("section")))
+        self.b_view.toggled.connect(self.show_section)
+        row.addWidget(self.b_view)
         self.box.addLayout(row)
+        self.sect = QFrame()
+        self.sect.setObjectName("card")
+        sv = QVBoxLayout(self.sect)
+        self.house = Building(st)
+        self.house.moved.connect(self.bounds)
+        sv.addWidget(self.house)
+        self.box.addWidget(self.sect)
+        self.sect.setVisible(self.b_view.isChecked())
         self.card = QFrame()
         self.card.setObjectName("card")
         self.grid = QGridLayout(self.card)
@@ -395,6 +471,19 @@ class ZonesPage(Page):
         st.replaced.connect(self.rebuild)
         st.changed.connect(self.sync)
         self.mode: Any = None
+        self.rebuild()
+
+    def show_section(self, on: bool) -> None:
+        self.st.cfg["section"] = on
+        self.st.save_cfg()
+        self.sect.setVisible(on)
+        self.house.refresh()
+
+    def bounds(self, tops: list[int]) -> None:
+        """Границу перетянули: этажи и отметки зон."""
+        zoning.split(self.st.project, tops)
+        self.st.touch()
+        self.st.flush()
         self.rebuild()
 
     def _mode(self) -> Any:
@@ -413,6 +502,7 @@ class ZonesPage(Page):
 
     def marks(self) -> None:
         """Что программа взяла вместо пустого, и чего не хватает."""
+        self.house.refresh()
         r = self.st.result
         used = {g.key: g for g in r.gaps}
         out = [f"Зона {z.n}: на выходе регулятор, настройка {fmt(z.prv_set / M_PER_MPA)} МПа" for z in r.zones if z.prv] + [z.reg_text for z in r.zones if z.regs]
@@ -444,7 +534,7 @@ class ZonesPage(Page):
             t.setToolTip(f.help)
             g.addWidget(t, r, 0)
             for j, z in enumerate(d["zones"]):
-                e = Edit(replace(f, unit="len") if f.unit == "head" else f)        # в таблице зон — только метры: столбцы узкие
+                e = Edit(replace(f, unit="len") if f.unit == "head" else f, key=f"zone{j}.{f.key}")        # в таблице зон — только метры: столбцы узкие
                 e.put(z.get(f.key))
                 e.setMinimumWidth(110)
                 need = must

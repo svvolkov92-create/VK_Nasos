@@ -85,6 +85,7 @@ QScrollBar:vertical {{ background: transparent; width: 11px; }} QScrollBar:horiz
 QScrollBar::handle {{ background: {c.LINE2}; border-radius: 4px; min-height: 28px; min-width: 28px; margin: 2px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }} QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QWidget#strip {{ background: {c.SF}; border-bottom: 1px solid {c.LINE}; }}
+QSplitterHandle {{ background: {c.LINE}; }}
 QWidget#foot {{ background: {c.SF}; border-top: 1px solid {c.LINE}; }}
 QFrame#float QScrollArea, QFrame#float QWidget#plain, QFrame#plain {{ background: {c.SF}; border: 0; }}
 QFrame#float {{ background: {c.SF}; border: 1px solid {c.LINE2}; border-radius: 8px; }}
@@ -104,12 +105,21 @@ QLabel#pill {{ border-radius: 9px; padding: 2px 9px; font-size: 11px; background
 QLabel#pill[st="ok"] {{ background: {c.OK_BG}; color: {c.OK}; }}
 QLabel#pill[st="pre"], QLabel#pill[st="old"] {{ background: {c.WRN_BG}; color: {c.WRN}; }}
 QLabel#pill[st="bad"] {{ background: {c.ERR_BG}; color: {c.ERR}; }}
+QPushButton#num {{ font-size: 18px; font-weight: 600; border: 0; border-bottom: 1px dotted {c.ACC}; border-radius: 0; background: transparent; color: {c.ACC_INK}; padding: 0 0 1px 0; text-align: left; }}
+QLabel#alt {{ color: {c.MUT}; font-size: 11px; padding-left: 2px; }}
+QPushButton#more {{ border: 0; border-top: 1px solid {c.GRID}; border-radius: 0; background: transparent; color: {c.ACC_INK}; font-weight: 600; text-align: left; padding: 9px 0 5px 0; }}
 QLabel#big {{ font-size: 18px; font-weight: 600; }}
 """
 
 
+def dress(w: Any, n: int = 0) -> None:
+    """Оформить часть окна. Каждая часть оформляется сама: страница, которую не видно, ждёт, пока её откроют."""
+    w.setStyleSheet(qss())
+    w.dressed = n
+
+
 def apply(app: Any, theme: str = "light", accent: str = "orange") -> None:
-    """Тема на всё приложение: «system» берёт настройку Windows."""
+    """Цвета приложения: «system» берёт настройку Windows. Сами виджеты оформляет dress()."""
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QColor, QPalette
     set_theme(theme == "dark" or (theme == "system" and app.styleHints().colorScheme() == Qt.ColorScheme.Dark), accent)
@@ -119,4 +129,3 @@ def apply(app: Any, theme: str = "light", accent: str = "orange") -> None:
                     (R.Link, C.ACC_INK)):
         pal.setColor(role, QColor(c))
     app.setPalette(pal)
-    app.setStyleSheet(qss())

@@ -42,6 +42,7 @@ def fix_for(code: str) -> str:
     """Поле, которое снимает замечание; пусто — одного поля нет."""
     if code.startswith(("in:", "as:")):
         return code[3:]
+    code = re.sub(r"^fire\d+:", "fire:", code)              # свои пожарные группы зон: поля у них общие
     m = re.fullmatch(r"zone(\d+):(\w+)", code)
     if m:
         return f"zone{m[1]}.{FIX_ZONE[m[2]]}" if m[2] in FIX_ZONE else f"ps.{FIX_PS[m[2]]}" if m[2] in FIX_PS else ""

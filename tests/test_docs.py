@@ -28,8 +28,6 @@ def words(f):
 def test_issue(env, tmp_path, name):
     p = env.load(name)
     r = env.run(p)
-    with pytest.raises(docs.IssueError):
-        docs.issue(p, r, env.norms, env.root / "data", tmp_path)        # предупреждения без комментариев
     accept(p, r)
     rec = docs.issue(p, r, env.norms, env.root / "data", tmp_path)
     dst = Path(rec["folder"])

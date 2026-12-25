@@ -35,6 +35,7 @@ class QuickEdit(QWidget):
         assert at is not None
         f, box, k = at
         self.e = Edit(options(st, key, f), plain=True)
+        self.e.mark = key                               # подсветка на схеме; Enter здесь ведёт к следующей строке списка
         self.e.put(box.get(k))
         if isinstance(self.e.w, QLineEdit):
             self.e.w.setPlaceholderText(hint)
@@ -83,6 +84,7 @@ class NeedBar(QFrame):
     def __init__(self, st: State):
         super().__init__()
         self.st, self.open, self.shape = st, True, None
+        self.mute = False                               # на «Быстром старте» те же поля уже слева
         self.setObjectName("need")
         v = QVBoxLayout(self)
         v.setContentsMargins(12, 6, 12, 8)
@@ -110,8 +112,8 @@ class NeedBar(QFrame):
         lost, wrong = r.missing, r.wrong
         need = [*wrong, *lost]
         soft = len(r.gaps) - len(lost)
-        self.setVisible(bool(need))
-        if not need:
+        self.setVisible(bool(need) and not self.mute)
+        if not need or self.mute:
             self.shape = None
             return
         self.head.setText(("▾ " if self.open else "▸ ") + " ".join([f"Значений вне пределов: {len(wrong)}. Схема построена по ближайшему допустимому." if wrong else "", f"Не хватает данных: {len(lost)}. Схема условная" if lost else ""]).strip())

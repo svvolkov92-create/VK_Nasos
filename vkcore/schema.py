@@ -193,6 +193,9 @@ ZONE = [
     F("z_pk", "Отметка диктующего ПК", unit="len", nd=3), F("z_pk_low", "Отметка нижнего ПК", unit="len", nd=3), F("h_pk_net", "Потери в сети В2 до ПК", unit="head"),
     F("q_s", "Секунда, общий", unit="flow_s", nd=3), F("q_s_c", "Секунда, В1", unit="flow_s", nd=3), F("q_s_h", "Секунда, Т3", unit="flow_s", nd=3), F("q_hr", "Час, общий", unit="flow_h"),
 ]
+# поля, от которых зависят схема и подбор: остальные на странице свёрнуты
+MAIN = {"bld": {"floors", "floor_h", "z_pump", "z_meter", "fclass", "flats"}, "tu": {"number", "date", "h_gar", "h_gar_fire", "h_max", "z_ref", "q_day", "direct_ban"}, "inlet": {"count", "node", "dn", "length", "z", "prv"},
+        "gvs": {"scheme", "q_ht", "h_sup", "h_circ"}, "fire": {"on", "jets", "dn", "system", "zoning", "z_pk", "h_net", "n_pk", "confirmed"}, "aupt": {"on", "q", "h"}, "ps": {"n_work", "n_res", "n_res_fire", "control", "reservoir", "prv_floor"}}
 FLOOR_PRV = {"flat": "на ответвлениях в квартиры", "floor": "на этажных коллекторах"}
 READY_ZONE = {"q_s", "q_s_c", "q_s_h", "q_hr"}
 FIRE_ZONE = {"z_pk", "z_pk_low", "h_pk_net"}
@@ -220,6 +223,12 @@ def new_data() -> Data:
 
 def visible(f: F, d: Data) -> bool:
     return f.show is None or f.show(d)
+
+
+def main(key: str) -> bool:
+    """Поле показано сразу, а не под строкой «Ещё полей»."""
+    g, k = key.split(".")
+    return g not in MAIN or k in MAIN[g]
 
 
 def get(d: Data, key: str) -> Any:

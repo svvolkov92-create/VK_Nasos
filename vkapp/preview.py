@@ -1,23 +1,26 @@
 """Панель живой схемы: лист, вид, режим «Двигать», статус подбора и карточка параметров по щелчку."""
 from __future__ import annotations
 
+import html
 import logging
 from typing import Any
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QShortcut
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QScrollArea, QTabBar, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QScrollArea, QTabBar, QToolButton, QVBoxLayout, QWidget
 
-from vkcore import APP, info, select
+from vkcore import APP, info, remarks, select, why
+from vkcore.net import Section
 from vkcore.result import ERROR
 from vkcore.schema import FIELDS, Group
-from vkcore.scheme import El, Seg
+from vkcore.scheme import El
 from vkcore.ugo import SYMS
 from vkcore.units import fmt, parse
 
 from .fix import NeedBar
 from .state import State
-from .view import LAYERS, SchemeView
+from .style import C
+from .view import LAYERS, MiniMap, SchemeView
 from .widgets import Combo, Form, IconButton, button, label, set_st, tool
 
 log = logging.getLogger("vk")
@@ -64,15 +67,17 @@ class Card(QFrame):
     """Параметры элемента или трубы поверх схемы. Правки сразу попадают в расчёт и на лист."""
     closed = Signal()
     ask_select = Signal(str)                   # ключ элемента
+    explain = Signal(str)                      # откуда взялось число
+    remark = Signal(str)                       # замечание к элементу
 
     def __init__(self, st: State, parent: QWidget):
         super().__init__(parent)
         self.st = st
         self.key: str | None = None
-        self.seg: Seg | None = None
+        self.seg: Section | None = None
         self.shape: Any = None
         self.setObjectName("float")
-        self.setFixedWidth(348)
+        self.setFixedWidth(372)
         v = QVBoxLayout(self)
         v.setContentsMargins(14, 10, 8, 10)
         v.setSpacing(6)
@@ -130,8 +135,9 @@ class Card(QFrame):
         if shape != self.shape:                # тот же элемент — меняем только числа: поле ввода не теряет курсор
             self.shape = shape
             self.build(rows, e)
-        for w, (_, val) in zip(self.vals, rows, strict=True):
-            w.setText(val)
+        for w, (name, val) in zip(self.vals, rows, strict=True):
+            key = why.of_element(e, name) if e is not None else ""
+            w.setText(f"<a href='{key}' style='color:{C.ACC_INK}'>{html.escape(val)}</a>" if key else val)
         if e is not None:
             self.options(e)
             for k, w in self.eds.items():
@@ -154,7 +160,8 @@ class Card(QFrame):
             n.setFixedWidth(126)
             g.addWidget(n, i, 0, Qt.AlignmentFlag.AlignTop)
             w = label("", wrap=True)
-            w.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            w.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.LinksAccessibleByMouse)
+            w.linkActivated.connect(self.explain)
             g.addWidget(w, i, 1)
             self.vals.append(w)
         v.addLayout(g)
@@ -195,8 +202,11 @@ class Card(QFrame):
         menu = QMenu(self)
         for n in ADD:
             menu.addAction(SYMS[n].title, lambda n=n: self.add(n))
-        row.addWidget(tool("Добавить после ▾", menu=menu))
-        row.addWidget(button("Убрать из схемы", self.remove))
+        row.addWidget(tool("Добавить ▾", menu=menu, tip="Поставить элемент на трубу после этого"))
+        row.addWidget(button("Убрать", self.remove))
+        b = button("Замечание…", lambda: self.remark.emit(self.key or ""))
+        b.setToolTip("Поставить метку на схеме: её увидит тот, кто откроет проект")
+        row.addWidget(b)
         row.addStretch(1)
         v.addLayout(row)
 
@@ -310,6 +320,7 @@ class Preview(QWidget):
     """Живой лист и вкладки листов спецификации. Таких панелей может быть две: в главном окне и в отдельном."""
     ask_select = Signal(str)
     ask_window = Signal()
+    explain = Signal(str)
     go = Signal(str)                           # страница или «страница#поле»
 
     def __init__(self, st: State, own: bool = False):
@@ -357,9 +368,12 @@ class Preview(QWidget):
         self.need.go.connect(self.go)
         v.addWidget(self.need)
         v.addWidget(self.view, 1)
+        self.mini = MiniMap(self.view)
         self.card = Card(st, self.view)
         self.card.closed.connect(lambda: self.view.select(None))
         self.card.ask_select.connect(self.ask_select)
+        self.card.explain.connect(self.explain)
+        self.card.remark.connect(self.remark)
         self.toast = label("", "toast", True)
         self.toast.setParent(self.view)
         self.toast.hide()
@@ -367,6 +381,8 @@ class Preview(QWidget):
         self.t_toast.timeout.connect(self.toast.hide)
         self.view.installEventFilter(self)
         self.view.picked.connect(self.picked)
+        self.view.asked.connect(self.context)
+        self.view.pinned.connect(lambda n: self.go.emit(f"scheme#remark{n}"))
         self.view.dragged.connect(st.move)
         self.view.restored.connect(st.unshift)
         st.changed.connect(self.refresh)
@@ -435,6 +451,7 @@ class Preview(QWidget):
         i = max(self.tabs.currentIndex(), 0)
         self.draw_status(False)
         self.view.show_page(self.pages[i] if i < len(self.pages) else None, self.msg)
+        self.pins()
         on = bool(self.pages) and i == 0
         for w in (self.b_move, self.b_stat, self.parts):
             w.setEnabled(on)
@@ -470,6 +487,59 @@ class Preview(QWidget):
                 self.card.adjust()
         return False
 
+    # ---------------------------------------------------------------- замечания
+    def pins(self) -> None:
+        s = self.st.result.scheme
+        out = []
+        for a in self.st.project.remarks if s else []:
+            at = remarks.point(s, a)
+            if at and a["state"] != "closed":
+                out.append((a["n"], at, a["state"], f"Замечание {a['n']}, {a['who']} {a['date']}: {a['text']}" + (f"\nОтвет: {a['answer']}" if a["answer"] else "")))
+        self.view.pins = out if self.tabs.currentIndex() <= 0 else []
+        self.view.update()
+
+    def context(self, e: El | None, at: tuple[float, float], where: Any) -> None:
+        m = QMenu(self)
+        m.addAction("Замечание здесь…", lambda: self.remark(e.key if e else "", at))
+        if e:
+            m.addAction("Открыть параметры", lambda: self.picked(e))
+            m.addAction("Подбор оборудования", lambda: self.ask_select.emit(e.key))
+        m.addSeparator()
+        m.addAction("Весь лист", self.whole)
+        m.exec(where)
+
+    def remark(self, key: str, at: tuple[float, float] | None = None, text: str = "") -> None:
+        s = self.st.result.scheme
+        if s is None:
+            return
+        if not text:
+            text, ok = QInputDialog.getMultiLineText(self, "Замечание на схеме", "Что нужно исправить или проверить:")
+            if not ok or not text.strip():
+                return
+        a = remarks.add(self.st.project, s, text, self.st.who, key, at)
+        self.st.touch()
+        self.st.flush()
+        self.go.emit(f"scheme#remark{a['n']}")
+
+    # ---------------------------------------------------------------- что открыто слева
+    def follow(self, page: str) -> None:
+        """Открыта другая страница: показать её узел крупно."""
+        if self.need.mute != (page == "quick"):
+            self.need.mute = page == "quick"
+            self.need.refresh()
+        s = self.st.result.scheme
+        if self.st.cfg.get("follow", True) and s and self.pages and not self.view.moving:
+            key = info.page_mod(s, page)
+            self.tabs.setCurrentIndex(0)
+            if key != self.view.zone or key is None and not self.view.fit:
+                self.view.focus_mod(key)
+            self.fill_parts()
+
+    def point(self, key: str) -> None:
+        """Курсор встал в поле: подсветить то, на что оно влияет. Пустой ключ — снять подсветку."""
+        s = self.st.result.scheme
+        self.view.set_glow(*(info.affects(s, key, self.st.project.data) if s and key and self.tabs.currentIndex() <= 0 else ([], "")))
+
     # ---------------------------------------------------------------- части, слои, режимы
     def whole(self) -> None:
         self.view.whole()
@@ -499,6 +569,10 @@ class Preview(QWidget):
             a.triggered.connect(lambda _=False, t=t: self.set_format(t))
             g.addAction(a)
             f.addAction(a)
+        m.addSeparator()
+        a = QAction("Подъезжать к узлу открытой страницы", m, checkable=True, checked=self.st.cfg.get("follow", True))
+        a.toggled.connect(lambda on: (self.st.cfg.__setitem__("follow", on), self.st.save_cfg()))
+        m.addAction(a)
         m.addSeparator()
         n = len(self.st.project.shifts)
         m.addAction(f"Вернуть всё на место ({n})" if n else "Ничего не сдвинуто", lambda: self.st.unshift()).setEnabled(n > 0)

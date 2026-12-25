@@ -4,8 +4,9 @@ from __future__ import annotations
 from typing import Any
 
 from . import hydraulics as HY
+from .net import Section
 from .result import Result
-from .scheme import El, Seg
+from .scheme import El
 from .units import LS, M3H, M_PER_MPA, RHO, G, fmt
 
 Row = tuple[str, str]
@@ -29,6 +30,62 @@ def quick(e: El) -> list[str]:
     if tail in ("sv2", "ov2"):
         return QUICK["line2"]
     return QUICK["around"] if e.key.startswith("zone") and tail in ("bv", "bchk") else []
+
+
+# что меняет поле, словами: для подписи у подсвеченного места схемы
+WHAT = {"ps.n_work": "число и марку насосов, DN ветвей", "ps.n_res": "число резервных насосов", "ps.control": "марку насосов, датчик и бак", "ps.unit": "рамку комплектной установки", "ps.reservoir": "резервуар и напор насосов", "ps.bypass": "обводную линию насосов",
+        "ps.h_int": "напор насосов", "ps.axis": "отметку оси и подпор", "ps.tank_v": "объём бака", "ps.n_res_fire": "число резервных пожарных насосов", "tu.h_gar": "нужны ли насосы и их напор", "tu.h_gar_fire": "напор пожарных насосов", "tu.h_max": "регулятор после узла учёта",
+        "inlet.count": "число вводов", "inlet.node": "место счётчика", "inlet.dn": "диаметр ввода", "inlet.prv": "регулятор после узла учёта", "inlet.prv_set": "настройку регулятора", "inlet.h_node": "напор насосов", "fire.jets": "пожарный расход и насосы", "fire.q_jet": "пожарный расход и насосы",
+        "fire.lines": "число трубопроводов пожарной насосной", "fire.n_pk": "число трубопроводов пожарной насосной", "fire.heads": "патрубки для пожарных машин", "fire.jockey": "жокей-насос с баком", "fire.prv": "регулятор после пожарных насосов", "fire.reserve": "напор пожарных насосов",
+        "fire.zoning": "число пожарных групп", "gvs.scheme": "отводы на ГВС и узлы учёта", "gvs.q_ht": "расход и насос циркуляции", "gvs.h_sup": "напор насоса циркуляции", "gvs.h_circ": "напор насоса циркуляции", "gvs.meter": "счётчик на подпитке ГВС", "room.pit": "дренажные насосы",
+        "pref.pump": "марку всех насосов", "pref.meter": "марку счётчиков", "pref.pn": "класс давления арматуры", "h_c": "напор насосов зоны", "h_h": "напор насосов зоны", "z": "напор насосов зоны", "h_free": "напор насосов зоны", "reserve": "напор насосов зоны", "supply": "есть ли насосы у зоны", "meter": "узел учёта зоны", "u": "расход зоны, счётчик и насосы"}
+PAGE_MODS = {"tu": "inlet", "inlet": "inlet", "gvs": "circ", "fire": "fire", "wt": "wt", "ps": "zone", "room": "drain", "zones": "zone", "aupt": "aupt"}
+
+
+def affects(s: Any, key: str, d: dict[str, Any]) -> tuple[list[str], str]:
+    """(модули схемы, что изменится) для поля исходных данных. Пусто — на схеме не видно."""
+    g, _, k = key.partition(".")
+    mods = [m.key for m in s.mods]
+
+    def like(*heads: str) -> list[str]:
+        return [m for m in mods if m.rstrip("0123456789") in heads]
+    base = g.rstrip("0123456789")
+    if g in ("obj", "bld") and key not in ("bld.z_pump", "bld.z_meter"):
+        return [], ""
+    if base == "zone":
+        i = g[4:]
+        out = [m for m in (f"fire{i}",) if m in mods] if k in ("z_pk", "z_pk_low", "h_pk_net") else [m for m in (f"zone{i}", f"wm{i}") if m in mods]
+        return out, WHAT.get(k, "расчёт зоны")
+    if base == "cons" and g != "cons":
+        rows = d["consumers"]
+        n = rows[int(g[4:])].get("zone") if int(g[4:]) < len(rows) else None
+        i = next((i for i, z in enumerate(d["zones"]) if z.get("n") == n), None)
+        return [m for m in ("inlet", f"zone{i}") if m in mods], WHAT["u"]
+    if key in ("ps.n_res_fire",) or g == "fire":
+        out = like("fire")
+    elif g == "aupt":
+        out = like("aupt") or like("fire")
+    elif g == "gvs":
+        out = like("zone") if key in ("gvs.scheme", "gvs.meter", "gvs.dh_hx", "gvs.place") else like("circ", "t", "zone") if key == "gvs.t_hot" else like("circ") or like("zone")
+    elif key == "pref.pump":
+        out = like("zone", "fire")
+    elif g == "ps" or key == "bld.z_pump":
+        out = like("zone")
+    elif g in ("tu", "inlet") or key in ("bld.z_meter", "pref.meter"):
+        out = ["fire"] if key == "tu.h_gar_fire" and "fire" in mods else like("inlet")
+    elif g == "wt":
+        out = like("wt") or like("inlet")
+    elif key in ("room.pit", "room.pit_size"):
+        out = like("drain")
+    else:
+        return [], ""
+    return out, WHAT.get(key, "")
+
+
+def page_mod(s: Any, page: str) -> str | None:
+    """Какую часть схемы показать крупно вместе со страницей."""
+    head = PAGE_MODS.get(page)
+    return next((m.key for m in s.mods if m.key.rstrip("0123456789") == head), None) if head else None
 
 
 def element(r: Result, e: El) -> list[Row]:
@@ -66,7 +123,7 @@ def element(r: Result, e: El) -> list[Row]:
     return out
 
 
-def pipe_of(r: Result, s: Seg) -> HY.Pipe | None:
+def pipe_of(r: Result, s: Section) -> HY.Pipe | None:
     """Труба участка: ввод — из своего материала, остальное — из материала насосной."""
     i = r.x["inlet_pipe"]
     if s.mod == "circ" and r.x.get("circ_group"):
@@ -76,22 +133,23 @@ def pipe_of(r: Result, s: Seg) -> HY.Pipe | None:
     return next((HY.pipe_from(a) for a in r.x["db_pipes"] if a["dn"] == s.dn), None)
 
 
-def pipe(r: Result, s: Seg) -> tuple[str, list[Row]]:
+def pipe(r: Result, s: Section) -> tuple[str, list[Row]]:
+    """Участок трубы: откуда и докуда, расход, скорость, потери."""
     out: list[Row] = []
+    if len(s.ends) == 2:
+        out.append(("Участок", f"{s.ends[0]} — {s.ends[1]}"))
     p = pipe_of(r, s) if s.dn else None
     if p:
         out.append(("Труба", p.title))
-    if s.q and p:
-        t = 5.0 if s.sysm[:1] == "В" else 60.0
-        out += [("Расход", f"{fmt(s.q / LS)} л/с ({fmt(s.q / M3H, 1)} м³/ч)"), ("Скорость", f"{fmt(HY.velocity(s.q, p.d))} м/с"), ("Потери на 1 м", f"{fmt(HY.loss(p, s.q, 1.0, t=t) * RHO * G, 0)} Па")]
-    elif not s.q:
+    t = 5.0 if s.sysm[:1] == "В" else 60.0
+    for q, sfx in ((s.q, ""), (s.qf, " при пожаре")):
+        if q and p:
+            out += [("Расход" + sfx, f"{fmt(q / LS)} л/с ({fmt(q / M3H, 1)} м³/ч)"), ("Скорость" + sfx, f"{fmt(HY.velocity(q, p.d))} м/с"), ("Потери на 1 м" + sfx, f"{fmt(HY.loss(p, q, 1.0, t=t) * RHO * G, 0)} Па")]
+    if not s.flow:
         out.append(("Расход", "расчётного расхода нет"))
+    if s.note:
+        out.append(("Когда", s.note[0].upper() + s.note[1:]))
     return f"Трубопровод {s.sysm}" + (f" DN{s.dn:g}" if s.dn else ""), out
-
-
-def run_of(segs: list[Seg], s: Seg) -> list[Seg]:
-    """Весь участок: куски той же трубы с тем же расходом в том же модуле."""
-    return [a for a in segs if (a.sysm, a.dn, a.q, a.mod) == (s.sysm, s.dn, s.q, s.mod)]
 
 
 def changes(old: Any, new: Any) -> tuple[list[str], set[str]]:

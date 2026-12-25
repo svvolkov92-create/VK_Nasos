@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QComboBox, QFrame, Q
 
 from vkcore.excelio import read
 from vkcore.project import ASSUMED, SET
-from vkcore.schema import F, Group, visible
+from vkcore.schema import F, Group, main, visible
 from vkcore.units import UNITS, fmt
 
 from .state import State
@@ -31,6 +31,10 @@ def button(text: str, fn: Callable[[], Any], name: str = "") -> QPushButton:
         b.setObjectName(name)
     b.clicked.connect(lambda: fn())
     return b
+
+
+def plural(n: int, one: str, few: str, many: str) -> str:
+    return one if n % 10 == 1 and n % 100 != 11 else few if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else many
 
 
 def set_st(w: QWidget, st: str) -> None:
@@ -57,13 +61,22 @@ class Edit(QWidget):
     """Редактор одного значения. changed(значение в СИ) — только при верном вводе."""
     changed = Signal(object)
 
-    def __init__(self, f: F, unit: str | None = None, plain: bool = False):
-        """plain — одна единица без выбора: для узких мест. Другую можно вписать словами: «4,5 бар»."""
+    def __init__(self, f: F, unit: str | None = None, plain: bool = False, alt: bool = False, key: str = ""):
+        """plain — одна единица без выбора: для узких мест. Другую можно вписать словами: «4,5 бар».
+        alt — под полем то же число в другой единице. key — имя поля проекта: по нему подсвечивается схема."""
         super().__init__()
-        self.f, self.value, self.quiet = f, None, False
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
+        self.f, self.value, self.quiet, self.key, self.limit = f, None, False, key, None
+        out = QVBoxLayout(self)
+        out.setContentsMargins(0, 0, 0, 0)
+        out.setSpacing(1)
+        lay = QHBoxLayout()
         lay.setSpacing(6)
+        out.addLayout(lay)
+        self.alt = label("", "alt") if alt and f.kind == "num" and len(UNITS[f.unit]) > 1 else None
+        if self.alt:
+            self.alt.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)      # длинная подпись не раздвигает страницу
+            out.addWidget(self.alt)
+            self.alt.hide()
         self.unit: QComboBox | None = None
         self.w: Any
         if f.kind == "bool":
@@ -78,6 +91,7 @@ class Edit(QWidget):
             self.w = QLineEdit()
             self.w.textEdited.connect(self._commit)
             self.w.editingFinished.connect(self._finish)
+            self.w.returnPressed.connect(self._enter)
             if f.kind == "date":
                 self.w.setPlaceholderText("дд.мм.гггг")
         lay.addWidget(self.w, 1)
@@ -95,6 +109,27 @@ class Edit(QWidget):
             q = label(self.u, "sub")
             q.setFixedWidth(46)
             lay.addWidget(q)
+
+    def _enter(self) -> None:
+        """Enter: окно само решает, какое поле следующее."""
+        fn = getattr(self.window(), "next_field", None)
+        if fn and self.key:
+            fn(self)
+
+    def show_alt(self) -> None:
+        """То же число в другой единице и сколько осталось до предела."""
+        if self.alt is None:
+            return
+        fam, v = UNITS[self.f.unit], self.value
+        self.alt.setVisible(isinstance(v, (int, float)))
+        if isinstance(v, (int, float)):
+            u = next(a for a in fam if a != self.u)
+            t = f"= {fmt(v / fam[u], 2)} {u}"
+            if self.limit is not None:
+                left = self.limit - v
+                t += f"; {'до предела' if left >= 0 else 'выше предела'} {fmt(self.limit, 0)} м {'ещё' if left >= 0 else 'на'} {fmt(abs(left), 1, True)} м"
+            self.alt.setText(t)
+            self.alt.setToolTip(t)
 
     def _unit(self, u: str) -> None:
         self.u = u
@@ -114,6 +149,7 @@ class Edit(QWidget):
             self.w.setText(str(v))
         self.w.setToolTip("")
         self.quiet = False
+        self.show_alt()
 
     def _commit(self, *_: Any) -> None:
         if self.quiet:
@@ -136,6 +172,7 @@ class Edit(QWidget):
             set_st(self.w, "")
         if v != self.value:
             self.value = v
+            self.show_alt()
             self.changed.emit(v)
 
     def _finish(self) -> None:
@@ -146,8 +183,11 @@ class Edit(QWidget):
             self.put(self.value)              # «6 бар» или «2×180+40» — показать результат
 
 
+LIMITED = {"tu.h_gar", "tu.h_max", "inlet.prv_set", "ps.prv_floor_set"}      # напоры, которые сравнивают с пределом у прибора
+
+
 class Form(QFrame):
-    """Карточка группы полей проекта."""
+    """Карточка группы полей проекта. Главные поля сверху, остальные — под строкой «Ещё полей»."""
 
     def __init__(self, st: State, group: Group, title: bool = True, compact: bool = False):
         """compact — для карточки поверх схемы: узкие подписи, без отметок статуса."""
@@ -165,22 +205,33 @@ class Form(QFrame):
         if title:
             g.addWidget(label(group.title, "h2"), 0, 0, 1, 3)
             n = 1
-        for f in group.fields:
+        self.wide = compact or st.cfg.get("wide", {}).get(group.key, False)
+        self.b_more = button("", self.toggle, "more")
+        self.b_more.hide()
+        rest = [] if compact else [f for f in group.fields if not main(f.key)]
+        for f in [*(f for f in group.fields if f not in rest), None, *rest]:
+            if f is None:
+                g.addWidget(self.b_more, n, 0, 1, 3)
+                n += 1
+                continue
             t = label(f.title + (" *" if f.required else ""), wrap=True)
             t.setMinimumWidth(120 if compact else 170)
             t.setMaximumWidth(140 if compact else 300)
             if f.help:
                 t.setToolTip(f.help)
-            e = Edit(f)
+            e = Edit(f, alt=True, key=f.key)
             e.setMaximumWidth(460)
             e.changed.connect(lambda v, k=f.key: self.set(k, v))
             chip = QPushButton("")
             chip.setObjectName("chip")
             chip.setFixedWidth(92)
             chip.clicked.connect(lambda _=False, k=f.key, c=chip: self.menu(k, c))
-            g.addWidget(t, n, 0)
+            top = Qt.AlignmentFlag.AlignTop if e.alt else Qt.AlignmentFlag(0)
+            if e.alt:
+                t.setContentsMargins(0, 5, 0, 0)
+            g.addWidget(t, n, 0, top)
             g.addWidget(e, n, 1)
-            g.addWidget(chip, n, 2)
+            g.addWidget(chip, n, 2, top)
             self.rows[f.key] = (t, e, chip, f)
             n += 1
         st.replaced.connect(self.reload)
@@ -191,6 +242,18 @@ class Form(QFrame):
         self.st.project.set(key, v)
         self.st.touch()
         self.marks()
+
+    def toggle(self) -> None:
+        self.wide = not self.wide
+        self.st.cfg.setdefault("wide", {})[self.group.key] = self.wide
+        self.st.save_cfg()
+        self.marks()
+
+    def reveal(self, key: str) -> None:
+        """Поле свёрнуто, а к нему перешли: развернуть остальные."""
+        if not self.wide and not main(key):
+            self.wide = True
+            self.marks()
 
     def reload(self) -> None:
         for key, (_, e, _, _) in self.rows.items():
@@ -210,9 +273,17 @@ class Form(QFrame):
         d = self.st.project.data
         used = {g.key: g.used for g in self.st.result.gaps if g.used != "пусто"}          # что программа взяла вместо пустого
         wrong = {g.key: g for g in self.st.result.wrong}
+        lim = self.st.norms.data["h_max_device"]["value"]
+        more = 0
         for key, (t, e, chip, f) in self.rows.items():
             g, k = key.split(".")
             show, v, s = visible(f, d), d[g][k], self.st.project.status(key)
+            if show and not self.compact and not main(key):
+                more += 1
+                show = self.wide or key in wrong or f.required and v in (None, "")       # то, что нужно исправить, не прячем
+            if key in LIMITED and e.limit != lim:
+                e.limit = lim
+                e.show_alt()
             for w in (t, e):
                 w.setVisible(show)
             empty = v in (None, "")
@@ -232,6 +303,8 @@ class Form(QFrame):
                 continue
             chip.setFixedWidth(92)
             chip.setToolTip((f"Источник: {src}\n" if src else "Источник не указан\n") + "Щёлкните, чтобы подтвердить значение или указать источник")
+        self.b_more.setVisible(more > 0)
+        self.b_more.setText(("▾  Свернуть: " if self.wide else "▸  Ещё ") + f"{more} " + plural(more, "поле", "поля", "полей") + ("" if self.wide else ": приняты по нормам и умолчаниям, трогать не обязательно"))
 
     def menu(self, key: str, chip: QPushButton) -> None:
         p = self.st.project
@@ -429,4 +502,4 @@ def tool(text: str, fn: Callable[[], Any] | None = None, menu: QMenu | None = No
     return b
 
 
-__all__ = ["IconButton", "RowButton", "icon", "Edit", "Form", "Page", "Table", "Combo", "QEvent", "button", "label", "tool", "set_st"]
+__all__ = ["IconButton", "RowButton", "icon", "Edit", "Form", "Page", "Table", "Combo", "QEvent", "button", "label", "tool", "set_st", "plural"]

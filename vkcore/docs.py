@@ -1,16 +1,18 @@
 """Выходные документы (ТЗ, разделы 7 и 8): отчёт, опросные листы, задания, текст ПЗ, спецификация, выпуск комплекта."""
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import dxf, sheet, water
+from . import diff, dxf, sheet, water
 from .charts import pump_chart
-from .docx_kit import MISSING, ORANGE, YELLOW, Kit, fields, render
+from .docx_kit import MISSING, ORANGE, YELLOW, Blank, HtmlKit, Kit, fields, render
 from .engine import Calc
-from .gaps import BLANK
+from .gaps import BLANK, page_of
 from .norms import Norms, fire_height
 from .project import ASSUMED, Project, today
 from .result import ERROR, Option, Position, PumpGroup, Result
@@ -35,7 +37,7 @@ def safe(name: str | None) -> str:
 
 
 # ------------------------------------------------------------------------- отчёт
-def report(p: Project, r: Result, norms: Norms, tpl: Path, out: Path) -> None:
+def report(p: Project, r: Result, norms: Norms, tpl: Path, out: Path | HtmlKit) -> None:
     c = Calc.show
 
     def build(k: Kit) -> None:
@@ -105,7 +107,10 @@ def report(p: Project, r: Result, norms: Norms, tpl: Path, out: Path) -> None:
         k.h("5. Правила состава схемы")
         k.table(["Условие", "Решение", "Где"], [[a["title"], a["result"], a["where"]] for a in r.rules] or [["—", "—", "—"]], [70, 75, 35])
         k.h("6. Журнал проверок")
-        k.table(["Уровень", "Проверка", "Факт", "Допустимо", "Норма", "Комментарий инженера"], [[a.level, a.title, a.actual, a.limit, a.ref, p.comments.get(a.code, "")] for a in r.journal if not a.code.startswith("as:")], [22, 50, 30, 28, 25, 25], size=8)
+        left = r.open_warnings(p.comments)
+        if left:
+            k.p(f"Выпущено без ответа на замечания: {len(left)}. Они отмечены «не рассмотрено».", small=True)
+        k.table(["Уровень", "Проверка", "Факт", "Допустимо", "Норма", "Комментарий инженера"], [[a.level, a.title, a.actual, a.limit, a.ref, p.comments.get(a.code, "") or ("не рассмотрено" if a in left else "")] for a in r.journal if not a.code.startswith("as:")], [22, 50, 30, 28, 25, 25], size=8)
         k.h("7. Допущения")
         for g_ in r.gaps:
             k.li(f"{g_.title}: не заполнено, {g_.used}")
@@ -123,7 +128,7 @@ def water_title(p: Project) -> str:
     return "Расчёт расходов воды и баланс водопотребления. " + ", ".join(t for t in (p.data["obj"]["code"], p.data["obj"]["name"]) if t)
 
 
-def water_docx(p: Project, r: Result, tpl: Path, out: Path) -> None:
+def water_docx(p: Project, r: Result, tpl: Path, out: Path | HtmlKit) -> None:
     t: water.Table = r.x["water"]
 
     def build(k: Kit) -> None:
@@ -145,7 +150,7 @@ def water_docx(p: Project, r: Result, tpl: Path, out: Path) -> None:
 
 
 # ------------------------------------------------------------------------- протокол подбора
-def protocol(p: Project, r: Result, tpl: Path, out: Path) -> None:
+def protocol(p: Project, r: Result, tpl: Path, out: Path | HtmlKit) -> None:
     """Из чего выбирали и почему: насосы, счётчик, арматура."""
     def options(q: Position) -> list[Option]:
         ch = q.chosen
@@ -177,6 +182,11 @@ def protocol(p: Project, r: Result, tpl: Path, out: Path) -> None:
             n = q.need
             k.p(f"Среднечасовой расход {fmt(n['q_avg'] / M3H)} м³/ч, секундный {fmt(n['q_max'] / LS)} л/с, " + (f"при пожаре {fmt(n['q_fire'] / LS)} л/с, " if q.key == "meter" else "") + f"минимальный {fmt(n['q_min'] / M3H, 3)} м³/ч.")
             k.table(["Изготовитель", "Марка", "Потери, м", "При пожаре, м", "Вывод"], [[o.rec["maker"], o.rec["model"], fmt(o.metrics["dh"]), fmt(o.metrics["dh_fire"]), verdict(o, "meter")] for o in options(q)], [28, 34, 20, 24, 74], {(0, -1): GREEN} if q.chosen else None, size=8)
+        for a in p.variants:
+            k.h("Рассмотренные варианты: " + a["title"][0].lower() + a["title"][1:])
+            w = 130 / len(a["heads"])
+            k.table(["Показатель", *a["heads"]], a["rows"], [50, *[w] * len(a["heads"])], {(i, a["chosen"] + 1): GREEN for i in range(len(a["rows"]))}, size=8)
+            k.p(f"Выбран вариант «{a['heads'][a['chosen']]}», {a['date']}." + (f" Причина: {a['why']}." if a["why"] else ""), small=True)
         k.h("Арматура, баки, приборы")
         st = r.x["status"]
         k.table(["Поз.", "Наименование", "Марка", "Изготовитель", "Кол.", "Статус"], [[a.pos, a.name, a.model or MISSING, a.maker, fmt(a.qty, 0), STATUS[st[a.pos]]] for a in r.scheme.spec if r.scheme.el(a.keys[0]).kind not in ("pump", "meter") or st[a.pos] == "none"],
@@ -231,7 +241,30 @@ def regulators(p: Project, r: Result) -> list[list[Any]]:
     return [[e.node, f"{e.dn:g}", fmt(e.params["before"], 1), fmt(e.params["set"] / M_PER_MPA), fmt(e.params["q"] / M3H, 1), fmt(e.params["dh"], 1) if e.params["dh"] is not None else "нет Kv"] for e in r.scheme.els if e.params.get("set")]
 
 
+# пустое место документа, у которого есть поле в программе: {раздел: {строка: поле}}
+FIELD_OF = {"q": {"noise": "ps.noise", "door": "room.door_w", "rso": "tu.rso_meter", "data": "tu.rso_data", "pit": "room.pit_size", "wash": "wt.q_wash", "freq": "wt.wash"},
+            "АР": {"l": "room.l", "w": "room.w", "h": "room.h", "d1": "room.door_w", "d2": "room.door_h", "snd": "ps.noise"}, "КР": {"pit": "room.pit_size"}, "РСО": {"data": "tu.rso_data"}, "ЭОМ": {"wt.p": "wt.power"}, "НВ": {"wash": "wt.q_wash"}, "ТМ": {"cir": "gvs.q_ht"}}
+
+
+def filled(p: Project, sec: str, rows: list[Row]) -> list[Row]:
+    """Пустые места, которые инженер заполнил в просмотре документов."""
+    return [(k, a, p.fills.get(f"{sec}|{k}") if v is None else v) for k, a, v in rows]
+
+
+def place(p: Project, sec: str, k: str, v: Any) -> Any:
+    """Ячейка для просмотра: у пустой и у заполненной вручную — ссылка."""
+    key = f"{sec}|{k}"
+    if v is not None and key not in p.fills:
+        return v
+    f = FIELD_OF.get("q" if sec.startswith("q:") else sec, {}).get(k)
+    return Blank(MISSING if v is None else str(v), f"go:{page_of(f)}#{f}" if f else f"fill:{key}")
+
+
 def questionnaires(p: Project, r: Result) -> list[tuple[str, list[Row]]]:
+    return [(t, filled(p, "q:" + t, rows)) for t, rows in _questionnaires(p, r)]
+
+
+def _questionnaires(p: Project, r: Result) -> list[tuple[str, list[Row]]]:
     x, d = r.x, p.data
     out: list[tuple[str, list[Row]]] = []
     for g in r.groups:
@@ -274,9 +307,11 @@ def questionnaires(p: Project, r: Result) -> list[tuple[str, list[Row]]]:
     return out
 
 
-def write_questionnaires(p: Project, r: Result, tpl: Path, folder: Path) -> tuple[list[Path], list[str]]:
+def write_questionnaires(p: Project, r: Result, tpl: Path, folder: Path, only: set[str] | None = None) -> tuple[list[Path], list[str]]:
     files, missing = [], []
     for i, (title, rows) in enumerate(questionnaires(p, r), 1):
+        if only is not None and title not in only:
+            continue
         f = folder / f"{i:02d} {safe(title)}.docx"
 
         def build(k: Kit, rows: list[Row] = rows) -> None:
@@ -298,6 +333,10 @@ def power_class(p: Project, r: Result) -> str:
 
 
 def tasks(p: Project, r: Result) -> dict[str, list[Row]]:
+    return {sec: filled(p, sec, rows) for sec, rows in _tasks(p, r).items()}
+
+
+def _tasks(p: Project, r: Result) -> dict[str, list[Row]]:
     p = p.on(r.data)                                       # пустые поля уже заменены принятыми
     x, d, fl = r.x, p.data, r.flows
     ro, w = d["room"], d["wt"]
@@ -398,7 +437,7 @@ def write_tasks(p: Project, r: Result, tpl: Path, folder: Path, only: set[str] |
     """Задания с номером редакции. Изменённые строки выделяются, к заданию прилагается «было — стало»."""
     files, missing = [], []
     for sec, rows in tasks(p, r).items():
-        if only and sec not in only:
+        if only is not None and sec not in only:
             continue
         now = {k: [a, MISSING if v is None else str(v)] for k, a, v in rows}
         old = p.tasks.get(sec)
@@ -426,7 +465,7 @@ def write_tasks(p: Project, r: Result, tpl: Path, folder: Path, only: set[str] |
 
 
 # ------------------------------------------------------------------------- текст ПЗ
-def note(p: Project, r: Result, norms: Norms, tpl: Path, text: str, out: Path) -> None:
+def note(p: Project, r: Result, norms: Norms, tpl: Path, text: str, out: Path | HtmlKit) -> None:
     x, d, fl = r.x, p.data, r.flows
     m = r.positions["meter"].chosen
     assert m is not None
@@ -520,28 +559,146 @@ def spec_xlsx(p: Project, r: Result, out: Path) -> None:
 KINDS = {"report": "Расчётный отчёт", "dxf": "Принципиальная схема и спецификация, DXF", "spec": "Спецификация, XLSX", "water": "Расчёт потребителей и баланс воды, DOCX и XLSX", "protocol": "Протокол подбора оборудования", "quest": "Опросные листы", "tasks": "Задания смежникам", "note": "Текст для ПЗ"}
 
 
+@dataclass
+class Doc:
+    """Документ комплекта для просмотра и сравнения."""
+    key: str                       # report, note, quest:Счётчик…, task:ЭОМ…
+    title: str
+    make: Callable[[HtmlKit], None]
+    blanks: int = 0
+
+    def html(self, pictures: bool = True) -> str:
+        k = HtmlKit(pictures)
+        self.make(k)
+        return k.html()
+
+
+def preview(src: Project, r: Result, norms: Norms, base: Path) -> list[Doc]:
+    """Все текстовые документы комплекта без записи на диск. Чертёж виден в окне схемы."""
+    p, tpl = src.on(r.data), base / "templates"
+
+    def rows_doc(sec: str, title: str, rows: list[Row], raw: list[Row]) -> Callable[[HtmlKit], None]:
+        def make(k: HtmlKit) -> None:
+            k.title = title
+            k.table(["Показатель", "Значение"], [[a, place(p, sec, key, v)] for key, a, v in rows], [95, 85])
+            if any(v is None for _, _, v in raw):
+                k.p("Щёлкните выделенное место, чтобы заполнить его.", small=True)
+        return make
+
+    def spec(k: HtmlKit) -> None:
+        k.title = "Спецификация оборудования, изделий и материалов"
+        k.table([c for c, _ in sheet.SPEC_COLS], [list(a) for a in sheet.spec_rows(r.scheme.spec, p.pipes)], [w for _, w in sheet.SPEC_COLS])
+    out = [Doc("report", KINDS["report"], lambda k: report(p, r, norms, tpl, k)), Doc("spec", "Спецификация", spec)]
+    if r.x["water"]:
+        out.append(Doc("water", "Расчёт потребителей и баланс воды", lambda k: water_docx(p, r, tpl, k)))
+    out += [Doc("note", KINDS["note"], lambda k: note(p, r, norms, tpl, (base / "note.txt").read_text(encoding="utf-8"), k)), Doc("protocol", KINDS["protocol"], lambda k: protocol(p, r, tpl, k))]
+    for (t, rows), (_, raw) in zip(questionnaires(p, r), _questionnaires(p, r), strict=True):
+        out.append(Doc("quest:" + t, "Опросный лист. " + t, rows_doc("q:" + t, "Опросный лист. " + t, rows, raw), sum(v is None for _, _, v in rows)))
+    raw_t = _tasks(p, r)
+    for s, rows in tasks(p, r).items():
+        out.append(Doc("task:" + s, f"Задание {s}", rows_doc(s, f"Задание разделу {s}: {SECTIONS[s]}", rows, raw_t[s]), sum(v is None for _, _, v in rows)))
+    return out
+
+
+def prints(p: Project, r: Result, norms: Norms, base: Path) -> dict[str, str]:
+    """Отпечаток содержания каждого документа: по нему видно, какие изменились с прошлого выпуска."""
+    def sha(t: str) -> str:
+        return hashlib.sha256(t.encode()).hexdigest()[:16]
+    out = {d.key: sha(d.html(False)) for d in preview(p, r, norms, base)}
+    s, o = r.scheme, p.data["obj"]
+    out["dxf"] = sha(repr(([(e.key, e.pos, e.name, e.model, e.maker, round(e.x, 2), round(e.y, 2)) for e in s.els], [(g.pts, g.sysm, g.dn) for g in s.segs], [(t.s, t.x, t.y) for t in s.txts], sheet.spec_rows(s.spec, p.pipes), sorted((k, str(v)) for k, v in o.items()), p.data["pref"])))
+    return out
+
+
+def numbers(r: Result) -> list[list[str]]:
+    """Главные числа: их сравнивают между выпусками."""
+    x = r.x
+    out = [["Расход на вводе, л/с", fmt(x["q_in"] / LS)], ["Счётчик", f"{x['meter']['maker']} {x['meter']['model']}"], ["Требуемый напор, м", fmt(max(z.h_req for z in r.zones), 1)]]
+    for g in r.groups:
+        q = r.positions[g.key].chosen
+        out.append([g.title, (f"{q.rec['maker']} {q.rec['model']}" if q else "не подобран") + f", {g.n_work} + {g.n_res} шт., {fmt(g.q / M3H, 1)} м³/ч, {fmt(g.h, 1)} м, {fmt(g.p_motor, 2, True)} кВт"])
+    return out
+
+
+@dataclass
+class Changes:
+    """Чем проект отличается от последнего выпуска."""
+    data: list[str]                                      # правки исходных данных словами
+    nums: list[list[str]]                                # показатель, было, стало
+    docs: set[str]                                       # ключи документов, которые станут другими
+
+
+def since(p: Project, r: Result, norms: Norms, base: Path) -> Changes | None:
+    """None — сравнивать не с чем: выпусков не было или последний сделан прежней версией программы."""
+    rec = p.issues[-1] if p.issues else None
+    if rec is None or "prints" not in rec or r.scheme is None:
+        return None
+    was, now = dict(rec["nums"]), dict(numbers(r))
+    new = prints(p, r, norms, base)
+    return Changes(diff.changes(rec["snap"], {k: v for k, v in p.to_dict().items() if k in rec["snap"]}) if "snap" in rec else [], [[k, was.get(k, "—"), now.get(k, "нет")] for k in dict.fromkeys([*was, *now]) if was.get(k) != now.get(k)], {k for k in new if new[k] != rec["prints"].get(k)})
+
+
+def doc_title(key: str) -> str:
+    a, _, b = key.partition(":")
+    return {"dxf": KINDS["dxf"], "quest": "Опросный лист. " + b, "task": "Задание " + b, "spec": KINDS["spec"], "water": KINDS["water"]}.get(a) or KINDS.get(a, key)
+
+
+def changes_doc(p: Project, r: Result, c: Changes, tpl: Path, out: Path | HtmlKit) -> None:
+    """Справка: что изменилось и какие документы заменить. Её отдают смежникам."""
+    rec = p.issues[-1]
+
+    def build(k: Kit) -> None:
+        k.p(f"Изменения после выпуска № {rec['n']} от {rec['date']}.", bold=True)
+        if c.nums:
+            k.h("Показатели", 2)
+            k.table(["Показатель", "Было", "Стало"], c.nums, [70, 55, 55])
+        if c.data:
+            k.h("Исходные данные и решения", 2)
+            for t in c.data:
+                k.li(t)
+        k.h("Заменить документы", 2)
+        for key in sorted(c.docs, key=doc_title):
+            k.li(doc_title(key))
+        for sec, rows in tasks(p, r).items():
+            old = p.tasks.get(sec)
+            if old and f"task:{sec}" in c.docs:
+                was, now = {a: b[1] for a, b in old["rows"].items()}, {a: (t, MISSING if v is None else str(v)) for a, t, v in rows}
+                d = [[now[a][0], was.get(a, "—"), now[a][1]] for a in now if was.get(a) != now[a][1]]
+                if d:
+                    k.h(f"Разделу {sec}", 2)
+                    k.table(["Показатель", "Было", "Стало"], d, [80, 50, 50])
+    render(tpl / "report.docx", out, {**fields(p), "title": "Справка об изменениях"}, build)
+
+
 def blockers(p: Project, r: Result) -> list[str]:
-    """Почему нельзя выпускать: ошибки и предупреждения без комментария (ТЗ, раздел 9)."""
+    """Почему нельзя выпускать: только ошибки. Предупреждения выпуск не держат (решение ГИПа от 25.12.2026)."""
     out = [c.title if c.title.startswith("Не хватает") else f"Ошибка: {c.title}" for c in r.journal if c.level == ERROR]
     if not r.ok and not out:
         out.append("Расчёт не завершён")
-    return out + [f"Нет комментария к предупреждению: {c.title}" for c in r.open_warnings(p.comments)]
+    return out
 
 
-def issue(p: Project, r: Result, norms: Norms, base: Path, folder: Path, kinds: set[str] | None = None, progress: Callable[[str], None] | None = None) -> dict:
-    """Выпускает документы в новую папку. Ранее выпущенные файлы не затираются."""
+def issue(p: Project, r: Result, norms: Norms, base: Path, folder: Path, kinds: set[str] | None = None, progress: Callable[[str], None] | None = None, changed: Changes | None = None) -> dict:
+    """Выпускает документы в новую папку. Ранее выпущенные файлы не затираются. changed — выпустить только то, что изменилось, и справку."""
     stop = blockers(p, r)
     if stop:
         raise IssueError("Выпуск запрещён:\n" + "\n".join(stop))
     kinds = kinds or set(KINDS)
-    h = p.input_hash()
+    only: dict[str, set[str] | None] = {"quest": None, "task": None}
+    if changed is not None:
+        only = {a: {k.partition(":")[2] for k in changed.docs if k.startswith(a + ":")} for a in only}
+        kinds = {k for k in kinds if k in changed.docs or k == "quest" and only["quest"] or k == "tasks" and only["task"]}
+    h, snap, sums = p.input_hash(), {k: v for k, v in p.to_dict().items() if k in ("data", "overrides", "selection", "elements", "added", "shifts", "comments", "pipes", "fills", "variants")}, prints(p, r, norms, base)
     p = p.on(r.data)                                       # дальше — данные без пустот
     n = len(p.issues) + 1
     code = safe(p.data["obj"]["code"])
-    while (dst := folder / f"{code} выпуск {n:02d}").exists():
+    while (dst := folder / f"{code} выпуск {n:02d}{' изменённые' if changed is not None else ''}").exists():
         n += 1
     dst.mkdir(parents=True)
     tpl = base / "templates"
+    was = dst / f"{code} Справка об изменениях.docx"
+    if changed is not None:
+        changes_doc(p, r, changed, tpl, was)               # до заданий: там прежние редакции сменятся новыми
     files: list[Path] = []
     missing: list[str] = []
 
@@ -579,23 +736,27 @@ def issue(p: Project, r: Result, norms: Norms, base: Path, folder: Path, kinds: 
     if "quest" in kinds:
         say(KINDS["quest"])
         (dst / "Опросные листы").mkdir()
-        a, b = write_questionnaires(p, r, tpl, dst / "Опросные листы")
+        a, b = write_questionnaires(p, r, tpl, dst / "Опросные листы", only["quest"])
         files, missing = files + a, missing + b
     if "tasks" in kinds:
         say(KINDS["tasks"])
         (dst / "Задания").mkdir()
-        a, b = write_tasks(p, r, tpl, dst / "Задания")
+        a, b = write_tasks(p, r, tpl, dst / "Задания", only["task"])
         files, missing = files + a, missing + b
     if "report" in kinds:
         say(KINDS["report"])
         f = dst / f"{code} Расчёт.docx"
         report(p, r, norms, tpl, f)
         files.insert(0, f)
+    if changed is not None:
+        files.insert(0, was)
     if missing:
         f = dst / "Не заполнено.txt"
         f.write_text("Поля, для которых нет данных:\n" + "\n".join("- " + m for m in missing), encoding="utf-8")
         files.append(f)
-    rec = {"n": n, "date": today(), "hash": h, "folder": str(dst), "kinds": sorted(kinds), "files": [str(f.relative_to(dst)) for f in files], "missing": missing}
+    rec = {"n": n, "date": today(), "hash": h, "folder": str(dst), "kinds": sorted(kinds), "files": [str(f.relative_to(dst)) for f in files], "missing": missing, "part": changed is not None, "prints": sums, "nums": numbers(r), "snap": snap}
+    for a in p.issues:
+        a.pop("snap", None)                                # сравнивают только с последним выпуском
     p.issues.append(rec)
     return rec
 

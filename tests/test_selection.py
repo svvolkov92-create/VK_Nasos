@@ -221,12 +221,12 @@ def test_info(env):
         if e.name:
             assert all(v and "None" not in v for _, v in info.element(r, e))
             info.quick(e)
-    for s in r.scheme.segs:
+    for s in r.scheme.net:
         t, rows = info.pipe(r, s)
         assert t.startswith("Трубопровод") and all(v for _, v in rows)
-    t, rows = info.pipe(r, next(s for s in r.scheme.segs if s.mod == "fire" and s.q))
-    assert dict(rows)["Скорость"].endswith("м/с")
-    circ = next(s for s in r.scheme.segs if s.mod == "circ" and s.q)
+    t, rows = info.pipe(r, next(s for s in r.scheme.net if s.mod == "fire" and s.qf))
+    assert dict(rows)["Скорость при пожаре"].endswith("м/с")
+    circ = next(s for s in r.scheme.net if s.mod == "circ" and s.q)
     assert "нержавеющая" in dict(info.pipe(r, circ)[1])["Труба"]
 
 

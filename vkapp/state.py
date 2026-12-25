@@ -11,7 +11,7 @@ from typing import Any
 
 from PySide6.QtCore import QLockFile, QObject, QTimer, Signal
 
-from vkcore import font, paths
+from vkcore import font, objects, paths
 from vkcore.engine import compute
 from vkcore.equipdb import EquipDB
 from vkcore.norms import Norms
@@ -75,6 +75,15 @@ class State(QObject):
 
     def save_cfg(self) -> None:
         self.cfg_path.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=1), "utf-8")
+
+    @property
+    def who(self) -> str:
+        """Кто сидит за программой: подпись замечаний."""
+        import getpass
+        try:
+            return str(self.cfg.get("defaults", {}).get("obj.author") or getpass.getuser())
+        except (OSError, KeyError, ImportError):
+            return "инженер"
 
     @property
     def admin(self) -> bool:
@@ -183,6 +192,7 @@ class State(QObject):
 
     def save(self, path: Path) -> None:
         self.flush()
+        self.project.summary = objects.summary(self.project, self.result)
         self.project.save(path)
         self.project.path = path
         self.set_dirty(False)
@@ -191,6 +201,7 @@ class State(QObject):
     def recent(self, path: Path) -> None:
         items = [str(path)] + [a for a in self.cfg.get("recent", []) if a != str(path)]
         self.cfg["recent"] = items[:8]
+        self.cfg["objects"] = ([str(path)] + [a for a in self.cfg.get("objects") or items if a != str(path)])[:300]
         self.save_cfg()
 
     # ---------------------------------------------------------------- автосохранение

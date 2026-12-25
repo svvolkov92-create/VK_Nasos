@@ -1,6 +1,8 @@
 """Подбор насосов и счётчиков (ТЗ, раздел 5): варианты с запасом и причинами отклонения."""
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass
 from typing import Any
 
 from . import pumps as P
@@ -172,6 +174,146 @@ def fill_empty(elements: dict[str, dict], r: Result, items: Any) -> int:
                 elements.setdefault(k, {}).update(element_edit(s.el(k), ok[0].rec))
             n += 1
     return n
+
+
+# ---------------------------------------------------------------- группы: одна серия сразу на все одинаковые изделия
+FAMILY = {"KRAN": "Краны шаровые", "ZATVOR": "Затворы дисковые", "ZATVOR_K": "Затворы с концевыми выключателями", "ZATVOR_M": "Затворы с электроприводом", "ZADVIZHKA": "Задвижки", "KLAPAN_OBR": "Клапаны обратные", "FILTR": "Фильтры", "VSTAVKA": "Вставки гибкие", "REG_DAVL": "Регуляторы давления", "SPUSKNIK": "Краны контрольные",
+          "MANOMETR": "Манометры", "DATCHIK": "Реле и датчики", "BAK": "Баки мембранные", "SCHETCHIK": "Счётчики по заданиям других разделов", "NASOS": "Дренажные насосы", "RASHOD": "Расходомеры", "UZEL_UPR": "Узлы управления", "GOLOVKA": "Головки ГМ-80", "REZERVUAR": "Резервуар", "VODOPODG": "Водоподготовка"}
+
+
+@dataclass
+class Family:
+    """Изделия одного вида на схеме."""
+    block: str
+    title: str
+    els: list[Any]
+    marks: list[str]               # какие марки уже стоят, без диаметров
+
+    @property
+    def dns(self) -> list[float]:
+        return sorted({e.dn for e in self.els if e.dn})
+
+    @property
+    def done(self) -> int:
+        return sum(1 for e in self.els if e.model)
+
+
+def series_of(model: str) -> str:
+    """Серия — марка без диаметра или объёма: «NRV EF DN40» → «NRV EF», «WAV-100» → «WAV»."""
+    return re.sub(r"\s*DN\s*\d+(?:[.,]\d+)?|(?<=[A-Za-zА-Яа-я])-\d+$", "", model).strip()
+
+
+def families(r: Result) -> list[Family]:
+    """Всё, кроме насосов и счётчиков, которые подбирает расчёт. Самые многочисленные — сверху."""
+    out: dict[str, Family] = {}
+    for e in r.scheme.els:
+        if e.counted and str(e.params.get("position", "")) not in r.positions:
+            out.setdefault(e.block, Family(e.block, FAMILY.get(e.block, e.name.split(" DN")[0]), [], [])).els.append(e)
+    for f in out.values():
+        f.marks = list(dict.fromkeys(f"{e.maker} {series_of(e.model)}".strip() for e in f.els if e.model))
+    return sorted(out.values(), key=lambda f: -len(f.els))
+
+
+def series(f: Family, items: Any) -> list[tuple[str, str, int]]:
+    """(изготовитель, серия, скольким изделиям группы подходит) из базы. Сначала те, что закрывают больше."""
+    kind = f.els[0].kind
+    if kind in ("", "kip", "pump", "wt"):
+        return []
+    n: dict[tuple[str, str], int] = {}
+    memo: dict[tuple, set[tuple[str, str]]] = {}
+    rows = items(kind)
+    for e in f.els:
+        k = (e.dn, e.pn, e.params.get("set"), e.params.get("v"))
+        if k not in memo:
+            memo[k] = {(o.rec.get("maker") or "", series_of(o.rec["model"])) for o in candidates(rows, e) if o.ok} if kind != "tank" or e.params.get("v") else set()
+        for s in memo[k]:
+            n[s] = n.get(s, 0) + 1
+    return sorted(((m, s, c) for (m, s), c in n.items()), key=lambda a: (-a[2], a[0], a[1]))
+
+
+def put_series(elements: dict[str, dict], f: Family, maker: str, name: str, items: Any) -> int:
+    """Поставить серию всем изделиям группы, где есть нужный диаметр. Остальные не трогаются. Возвращает число заполненных."""
+    n, rows = 0, items(f.els[0].kind)
+    for e in f.els:
+        o = next((o for o in candidates(rows, e) if o.ok and (o.rec.get("maker") or "", series_of(o.rec["model"])) == (maker, name)), None)
+        if o:
+            elements.setdefault(e.key, {}).update(element_edit(e, o.rec))
+            n += 1
+    return n
+
+
+def put_own(elements: dict[str, dict], f: Family, maker: str, name: str) -> int:
+    """Своя марка на всю группу; диаметр дописывается к серии сам."""
+    for e in f.els:
+        model = f"{name} DN{e.dn:g}" if e.dn and not re.search(r"DN\s*\d", name) else name
+        elements.setdefault(e.key, {}).update({"title": e.name, "model": model, "maker": maker, "mass": None, "code": "", "dn": e.dn})
+    return len(f.els)
+
+
+def clear_family(elements: dict[str, dict], f: Family) -> int:
+    """Снять марки со всей группы. Убранные со схемы изделия и примечания остаются."""
+    n = 0
+    for e in f.els:
+        ed = elements.get(e.key)
+        if ed and ed.get("model"):
+            n += 1
+            for k in ("model", "maker", "mass", "code", "dn"):
+                ed.pop(k, None)
+            if not set(ed) - {"title"}:
+                del elements[e.key]
+    return n
+
+
+# ---------------------------------------------------------------- три насоса с объяснением
+@dataclass
+class Pick:
+    o: Option
+    head: str                      # чем выделяется
+    plus: list[str]
+    minus: list[str]
+
+
+def explain(o: Option) -> tuple[list[str], list[str]]:
+    """Что за и что против — короткими фразами из чисел подбора."""
+    m, r = o.metrics, o.rec
+    plus, minus = [], []
+    z = m.get("zone")
+    if z:
+        t = f"подача {fmt(z * 100, 0)} % номинальной"
+        (minus if off_zone(z) else plus).append(t + (", вне рекомендуемой зоны" if off_zone(z) else ", в рекомендуемой зоне"))
+    if m.get("eta"):
+        (plus if m["eta"] >= .55 else minus).append(f"КПД {fmt(m['eta'] * 100, 0)} %")
+    if m.get("margin") is not None:
+        (minus if m["margin"] > .5 else plus).append(f"запас напора {fmt(m['margin'] * 100, 0)} %" + (" — мощнее, чем нужно" if m["margin"] > .5 else ""))
+    if r.get("approx"):
+        minus.append("кривая в базе приближённая")
+    elif not r.get("qh"):
+        minus.append("кривой Q–H в базе нет")
+    if not r.get("pn"):
+        minus.append("рабочее давление в базе не указано")
+    return plus, minus
+
+
+def top3(q: Position) -> list[Pick]:
+    """Принятый насос, самый экономичный по мощности и сильная альтернатива другого изготовителя или с лучшим КПД."""
+    ok = [o for o in q.options if o.ok]
+    out: list[Pick] = []
+
+    def add(o: Option | None, head: str) -> None:
+        if o is not None and len(out) < 3 and all((a.o.rec.get("maker"), a.o.rec["model"]) != (o.rec.get("maker"), o.rec["model"]) for a in out):
+            out.append(Pick(o, head, *explain(o)))
+    if q.chosen and q.by_user:
+        add(q.chosen, "Выбран вами")
+    add(next(iter(ok), None), "Выбор программы")
+    good = [o for o in ok if o.rec.get("qh")]
+    add(min(good, key=lambda o: (o.rec.get("n") or 1e9, off_zone(o.metrics.get("zone")), o.rank), default=None), "Наименьшая мощность")
+    sound = [o for o in good if not off_zone(o.metrics.get("zone")) and not o.rec.get("approx")]
+    add(max(sound, key=lambda o: o.metrics.get("eta") or 0, default=None), "Лучший КПД в рекомендуемой зоне")
+    mine = {a.o.rec.get("maker") for a in out}
+    add(next((o for o in good if o.rec.get("maker") not in mine), None), "Другой изготовитель")
+    for o in ok:
+        add(o, "Ещё вариант")
+    return out
 
 
 def position_status(q: Position) -> str:

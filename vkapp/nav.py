@@ -13,7 +13,7 @@ from vkcore.result import ERROR, WARN, Result
 
 from .style import C
 
-STAGES = [("Объект и ТУ", ["obj", "bld", "tu", "inlet"]), ("Потребители и зоны", ["zones", "cons", "gvs"]), ("Системы", ["fire", "wt", "ps", "room", "pref"]), ("Расчёт и подбор", ["calc", "select"]),
+STAGES = [("Объект и ТУ", ["quick", "obj", "bld", "tu", "inlet"]), ("Потребители и зоны", ["zones", "cons", "gvs"]), ("Системы", ["fire", "wt", "ps", "room", "pref"]), ("Расчёт и подбор", ["calc", "select"]),
           ("Схема и выпуск", ["scheme", "journal", "docs"]), ("Справочники", ["db", "norms", "rules"])]
 ORDER = [k for _, ks in STAGES[:-1] for k in ks]
 KEY = Qt.ItemDataRole.UserRole
@@ -21,7 +21,7 @@ KEY = Qt.ItemDataRole.UserRole
 
 def state(key: str, p: Project, r: Result) -> tuple[str, int]:
     """(состояние страницы, сколько замечаний): err — не хватает данных или ошибка, warn — нужен ответ, ok — готово, "" — нечего показывать."""
-    if key in ("db", "norms", "rules", "home"):
+    if key in ("db", "norms", "rules", "home", "quick", "objects"):
         return "", 0
     e = sum(1 for c in r.journal if c.level == ERROR and c.page == key)
     w = sum(1 for c in r.open_warnings(p.comments) if c.page == key)
@@ -32,6 +32,10 @@ def state(key: str, p: Project, r: Result) -> tuple[str, int]:
         return ("ok", 0) if fresh else ("warn", 0) if p.issues else ("todo", 0)
     if key in ("calc", "select", "scheme") and not r.ok:
         return "todo", 0
+    if key == "scheme" and not e:
+        n = sum(1 for a in p.remarks if a["state"] != "closed")
+        if n:
+            return "warn", n
     if key == "select" and not e:
         none = sum(1 for t in r.x.get("status", {}).values() if t in ("none", "bad", "old"))
         return ("warn", none) if none or w else ("ok", 0)
@@ -87,9 +91,10 @@ class Nav(QTreeWidget):
         self.currentItemChanged.connect(lambda it, _: self.chosen.emit(it.data(0, KEY)) if it and it.data(0, KEY) else None)
 
     def build(self, titles: dict[str, str]) -> None:
-        home = QTreeWidgetItem(self, [titles["home"], ""])
-        home.setData(0, KEY, "home")
-        self.items["home"] = home
+        for k in ("objects", "home"):
+            it = QTreeWidgetItem(self, [titles[k], ""])
+            it.setData(0, KEY, k)
+            self.items[k] = it
         bold = QFont(self.font())
         bold.setWeight(QFont.Weight.DemiBold)
         for t, keys in STAGES:
@@ -147,6 +152,9 @@ def left(p: Project, r: Result) -> list[tuple[str, str, str]]:
             out.append(("todo", f"Пустых полей, без которых можно обойтись: {soft}", "journal"))
         if n:
             out.append(("todo", f"Позиций без марки: {n}", "select"))
+        rem = sum(1 for a in p.remarks if a["state"] != "closed")
+        if rem:
+            out.append(("warn", f"Замечаний на схеме: {rem}", "scheme"))
         if not any(not docs.outdated(p, a) for a in p.issues):
             out.append(("todo", "Документы устарели — нужен новый выпуск" if p.issues else "Документы ещё не выпускались", "docs"))
     return out

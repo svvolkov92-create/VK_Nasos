@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import FILE_FORMAT, FILE_VERSION, VERSION
-from .schema import FIELDS, new_data, new_zone
+from .schema import FIELDS, new_data, new_zone, visible
 
 SET, ASSUMED = "задано", "допущение"
 
@@ -33,6 +33,10 @@ class Project:
         self.issues: list[dict] = []                 # выпуски документов
         self.tasks: dict[str, dict] = {}             # последние редакции заданий смежникам
         self.norms: dict[str, Any] = {}              # копия использованных норм
+        self.variants: list[dict] = []               # сравнения вариантов: что рассматривали, что выбрали и почему
+        self.remarks: list[dict] = []                # замечания на схеме
+        self.fills: dict[str, str] = {}              # пустые места документов, заполненные вручную: {документ|строка: значение}
+        self.summary: dict[str, str] = {}            # состояние для списка объектов: objects.summary()
         self.path: Path | None = None
 
     # --------------------------------------------------------------- поля
@@ -53,10 +57,19 @@ class Project:
     def status(self, key: str) -> str:
         return self.meta.get(key, {}).get("status", "")
 
+    def assumed(self, groups: set[str] | None = None) -> list[str]:
+        """Поля с отметкой «допущение»: всего проекта или этих групп."""
+        return [k for k, m in self.meta.items() if m.get("status") == ASSUMED and k in FIELDS and (groups is None or k.split(".")[0] in groups)
+                and visible(FIELDS[k], self.data) and self.data[k.split(".")[0]][k.split(".")[1]] not in (None, "")]
+
+    def confirm(self, keys: list[str]) -> None:
+        for k in keys:
+            self.meta[k]["status"] = SET
+
     def input_hash(self) -> str:
         """Отпечаток всего, что влияет на документы: по нему выпуск помечается устаревшим."""
         keep = (self.data, self.meta, self.over, {k: v.get("model") for k, v in self.selection.items()}, self.elements,
-                self.added, self.comments, self.pipes, *([self.shifts] if self.shifts else []))
+                self.added, self.comments, self.pipes, *([self.shifts] if self.shifts else []), *([self.variants] if self.variants else []), *([self.fills] if self.fills else []))
         raw = json.dumps(keep, ensure_ascii=False, sort_keys=True, default=str)
         return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
@@ -65,7 +78,7 @@ class Project:
         p = Project.from_dict(self.to_dict())
         for k in ("obj.code", "obj.name", "obj.address", "tu.number", "tu.date"):
             p.set(k, None)
-        p.comments, p.issues, p.tasks, p.path = {}, [], {}, None
+        p.comments, p.issues, p.tasks, p.path, p.variants, p.remarks, p.fills, p.summary = {}, [], {}, None, [], [], {}, {}
         return p
 
     # --------------------------------------------------------------- файл
@@ -74,7 +87,7 @@ class Project:
                 "data": copy.deepcopy(self.data), "meta": copy.deepcopy(self.meta), "overrides": dict(self.over),
                 "selection": copy.deepcopy(self.selection), "elements": copy.deepcopy(self.elements), "added": copy.deepcopy(self.added), "shifts": copy.deepcopy(self.shifts),
                 "comments": dict(self.comments), "pipes": copy.deepcopy(self.pipes), "issues": copy.deepcopy(self.issues),
-                "tasks": copy.deepcopy(self.tasks), "norms": copy.deepcopy(self.norms)}
+                "tasks": copy.deepcopy(self.tasks), "norms": copy.deepcopy(self.norms), "variants": copy.deepcopy(self.variants), "remarks": copy.deepcopy(self.remarks), "fills": dict(self.fills), "summary": dict(self.summary)}
 
     @classmethod
     def from_dict(cls, raw: dict) -> Project:
@@ -95,7 +108,7 @@ class Project:
                 p.data[g][k] = None
                 del p.meta[key]
         p.over = dict(raw.get("overrides", {}))
-        for attr in ("selection", "elements", "added", "shifts", "comments", "pipes", "issues", "tasks", "norms"):
+        for attr in ("selection", "elements", "added", "shifts", "comments", "pipes", "issues", "tasks", "norms", "variants", "remarks", "fills", "summary"):
             setattr(p, attr, copy.deepcopy(raw.get(attr, getattr(p, attr))))
         return p
 

@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+from itertools import combinations
 from typing import Any
 
 from . import flows as FL
@@ -157,6 +158,21 @@ class Calc:
             zr.q = max(zr.q, 0.01 * LS)                          # нулевой расход уже в журнале, а подбор на нём не считается
             zr.q_hr = t.q_hr if closed else c_.q_hr
             r.zones.append(zr)
+        self.flow_sets()
+
+    def flow_sets(self) -> None:
+        """Расход труб, от которых питаются сразу несколько зон: для каждого набора зон — свой."""
+        d, r = self.d, self.r
+        every = frozenset(range(len(r.zones)))
+        sets = r.x["q_set"] = {frozenset([z.idx]): z.q for z in r.zones} | {every: r.x["q_in"]}
+        for n in range(2, len(every)):
+            for part in combinations(sorted(every), n):
+                q = sum(r.zones[i].q for i in part)
+                if d["cons"]["mode"] != "ready":
+                    ref = {c["name"]: c for c in self.n.v("consumers")}
+                    rows = [c for c in d["consumers"] if c["zone"] in {r.zones[i].n for i in part}]
+                    q = FL.calc([water.group(c, water.norm_of(c, ref), "cold" if d["gvs"]["scheme"] == "open" else "tot") for c in rows], self.n.v("alpha"), self.n.v("alpha1")).q_s
+                sets[frozenset(part)] = min(max(q, max(r.zones[i].q for i in part)), r.x["q_in"])
 
     # ---------------------------------------------------------------- пожар
     def fire_flow(self) -> None:

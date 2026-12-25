@@ -4,33 +4,42 @@ from __future__ import annotations
 import html
 import logging
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QApplication, QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QScrollArea, QSplitter, QTextBrowser, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QTextBrowser, QVBoxLayout, QWidget
 
-from vkcore import docs, gaps
-from vkcore.result import ERROR, INFO, WARN
+from vkcore import docs, gaps, remarks
+from vkcore.answers import AS_IS, Answer, act, answers, question
+from vkcore.result import ERROR, INFO, WARN, Check
 from vkcore.ugo import SYMS
 from vkcore.units import UNITS, fmt, parse
+from vkcore.why import lead, why
 
 from .fix import QuickEdit, busy, focused, refocus
+from .pages_in import clear
 from .state import State
 from .style import C
-from .widgets import Combo, Page, Table, button, label, set_st
+from .why import WhyView
+from .widgets import Combo, Page, Table, button, label, set_st, tool
 
 log = logging.getLogger("vk")
 
 
-def level_color(level: str) -> str:
-    return {ERROR: C.ERR, WARN: C.WRN}.get(level, C.MUT)
-
-
 class CalcPage(Page):
+    """Сверху — из чего сложилось выбранное число, ниже все величины, под ними протокол с формулами."""
+    go = Signal(str)
+
     def __init__(self, st: State):
-        super().__init__("Расчёт", "Любое рассчитанное значение можно заменить: впишите число в столбец «Принято». Очистите поле, чтобы вернуть расчёт. Ручной ввод попадает в отчёт.", False)
+        super().__init__("Расчёт", "Щёлкните число — сверху видно, из чего оно сложилось, в протоколе внизу — формула. Любую величину можно заменить в столбце «Принято»; пустое поле возвращает расчёт.", False)
         self.st = st
+        self.key = ""
+        self.why = WhyView(False)
+        self.why.go.connect(self.go)
+        self.box.addWidget(self.why)
         sp = QSplitter(Qt.Orientation.Vertical)
+        sp.setChildrenCollapsible(False)
         area = QScrollArea()
         area.setWidgetResizable(True)
         self.body = QWidget()
@@ -43,17 +52,16 @@ class CalcPage(Page):
         sp.addWidget(area)
         self.text = QTextBrowser()
         sp.addWidget(self.text)
-        sp.setSizes([330, 330])
+        sp.setSizes([260, 260])
         self.box.addWidget(sp, 1)
         self.keys: list[str] = []
-        self.rows: dict[str, tuple[QLabel, QLineEdit]] = {}
+        self.rows: dict[str, tuple[QPushButton, QLineEdit]] = {}
         self.live(st, self.refresh)
 
     def refresh(self) -> None:
         r = self.st.result
         keys = [v.key for v in r.vals]
         if keys != self.keys:
-            from .pages_in import clear
             clear(self.grid)
             self.keys, self.rows, sec, n = keys, {}, "", 1
             for j, t in enumerate(("", "По расчёту", "Принято")):
@@ -64,7 +72,8 @@ class CalcPage(Page):
                     self.grid.addWidget(label(sec, "h2"), n, 0, 1, 4)
                     n += 1
                 unit = next(iter(UNITS[v.fam]))
-                a, e = label("", "sub"), QLineEdit()
+                a, e = button("", lambda k=v.key: self.explain(k), "link"), QLineEdit()
+                a.setToolTip("Показать, откуда взялось число")
                 e.setFixedWidth(110)
                 e.editingFinished.connect(lambda k=v.key, e=e: self.put(k, e))
                 self.grid.addWidget(label(v.title), n, 0)
@@ -87,11 +96,22 @@ class CalcPage(Page):
                 sec = s.section
                 out.append(f"<h3 style='margin:12px 0 4px'>{html.escape(sec)}</h3>")
             e = html.escape
-            out.append(f"<p style='margin:5px 0'><b>{e(s.title)}</b><br><span style='color:{C.MUT}'>{e(s.formula)}</span><br>{e(s.subst)} = <b style='color:{C.ACC_INK}'>{e(s.result)}</b>"
+            out.append(f"<p style='margin:5px 0'><a name='s{r.steps.index(s)}'></a><b>{e(s.title)}</b><br><span style='color:{C.MUT}'>{e(s.formula)}</span><br>{e(s.subst)} = <b style='color:{C.ACC_INK}'>{e(s.result)}</b>"
                        + (f" <span style='color:{C.MUT}'>[{e(s.ref)}]</span>" if s.ref else "") + (f"<br><i style='color:{C.MUT}'>{e(s.note)}</i>" if s.note else "") + "</p>")
         pos = self.text.verticalScrollBar().value()
         self.text.setHtml("".join(out) or "Расчёт не выполнен. Причина — на странице «Журнал проверок».")
         self.text.verticalScrollBar().setValue(pos)
+        if not any(v.key == self.key for v in r.vals):
+            self.key = lead(r)
+        self.why.fill(why(r, self.key) if self.key else None)
+
+    def explain(self, key: str) -> None:
+        """Разобрать число и прокрутить протокол к его формуле."""
+        self.key = key
+        w = why(self.st.result, key)
+        self.why.fill(w)
+        if w and w.step:
+            self.text.scrollToAnchor(f"s{self.st.result.steps.index(w.step)}")
 
     def put(self, key: str, e: QLineEdit) -> None:
         v = next((a for a in self.st.result.vals if a.key == key), None)
@@ -117,11 +137,23 @@ class CalcPage(Page):
 
 
 class SchemePage(Page):
-    """Всё, что инженер изменил на схеме руками."""
+    """Замечания проверяющего и всё, что инженер изменил на схеме руками."""
+    pin = Signal(int)                          # показать метку на схеме
 
     def __init__(self, st: State):
-        super().__init__("Правки схемы", "Щёлкните элемент на схеме: в карточке его можно убрать, заменить марку или добавить элемент после него. Кнопка «Двигать» переносит узлы и подписи. Здесь — всё, что изменено руками.", False)
+        super().__init__("Правки и замечания", "Замечание ставится правой кнопкой по схеме или из карточки элемента. Там же элемент можно убрать, заменить марку, добавить следующий.", False)
         self.st = st
+        self.box.addWidget(label("Замечания на схеме", "h2"))
+        self.rem = Table(["№", "Замечание", "Место", "Состояние"], [36, 200, 150, 90], 1)
+        self.rem.itemSelectionChanged.connect(self.turn)
+        self.box.addWidget(self.rem, 1)
+        r0 = QHBoxLayout()
+        self.b_ans, self.b_done, self.b_drop = button("Ответить…", self.reply), button("Закрыть", self.finish), button("Удалить", self.drop)
+        for b in (self.b_ans, self.b_done, self.b_drop):
+            r0.addWidget(b)
+        r0.addStretch(1)
+        self.box.addLayout(r0)
+        self.box.addWidget(label("Изменено руками", "h2"))
         self.list = QListWidget()
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.box.addWidget(self.list, 1)
@@ -134,7 +166,71 @@ class SchemePage(Page):
         self.box.addLayout(row)
         self.live(st, self.refresh)
 
+    # ------------------------------------------------------------ замечания
+    def fill(self, keep: int = 0) -> None:
+        p, s = self.st.project, self.st.result.scheme
+        cur = keep or self.rem.current() or 0
+        order = {"open": 0, "answered": 1, "closed": 2}
+        rows = sorted(p.remarks, key=lambda a: (order[a["state"]], a["n"]))
+        self.rem.fill([[a["n"], a["text"] + (f"\nОтвет: {a['answer']}" if a["answer"] else "") + f"\n{a['who']}, {a['date']}", remarks.where(s, a), remarks.STATE[a["state"]]] for a in rows],
+                      {i: {"open": C.ERR, "answered": C.WRN}.get(a["state"], C.MUT) for i, a in enumerate(rows)}, [a["n"] for a in rows], keep=False)
+        i = next((i for i, a in enumerate(rows) if a["n"] == cur), -1)
+        self.rem.blockSignals(True)
+        if i >= 0:
+            self.rem.selectRow(i)
+        self.rem.blockSignals(False)
+        self.buttons()
+
+    def cur(self) -> dict[str, Any] | None:
+        """Выбранное замечание — из проекта: таблица хранит только его номер."""
+        n = self.rem.current()
+        return next((a for a in self.st.project.remarks if a["n"] == n), None)
+
+    def buttons(self) -> None:
+        a = self.cur()
+        for b in (self.b_ans, self.b_done, self.b_drop):
+            b.setEnabled(a is not None)
+        self.b_done.setText("Открыть снова" if a and a["state"] == "closed" else "Закрыть")
+
+    def turn(self) -> None:
+        self.buttons()
+        a = self.cur()
+        if a:
+            self.pin.emit(a["n"])
+
+    def show_remark(self, n: int) -> None:
+        self.fill(n)
+        self.turn()
+
+    def change(self, state: str, answer: str | None = None) -> None:
+        a = self.cur()
+        if a:
+            remarks.move(a, state, answer)
+            self.st.touch()
+            self.st.flush()
+
+    def reply(self) -> None:
+        a = self.cur()
+        if a:
+            t, ok = QInputDialog.getMultiLineText(self, f"Ответ на замечание {a['n']}", a["text"], a["answer"])
+            if ok:
+                self.change("answered" if t.strip() else "open", t)
+
+    def finish(self) -> None:
+        a = self.cur()
+        if a:
+            self.change("open" if a["state"] == "closed" else "closed")
+
+    def drop(self) -> None:
+        a = self.cur()
+        if a:
+            self.st.project.remarks = [b for b in self.st.project.remarks if b["n"] != a["n"]]
+            self.st.touch()
+            self.st.flush()
+
+    # ------------------------------------------------------------ правки
     def refresh(self) -> None:
+        self.fill()
         p, s = self.st.project, self.st.result.scheme
         titles = {m.id: m.title for m in s.movs} if s else {}
         cur = self.list.currentRow()
@@ -176,96 +272,134 @@ class SchemePage(Page):
 
 
 class JournalPage(Page):
+    """Замечания вопросами: ответ кнопкой меняет проект или записывает решение."""
     go = Signal(str)
 
     def __init__(self, st: State):
-        super().__init__("Журнал проверок", "Красное закрывает выпуск. Впишите значение прямо в строку и нажмите Enter, двойной щелчок открывает поле на его странице. Предупреждению нужен комментарий, пустым полям — нет.", False)
+        super().__init__("Журнал проверок", "Красное закрывает выпуск. На остальное можно ответить кнопкой, а можно выпустить документы и без ответа: замечание попадёт в отчёт с отметкой.")
         self.st = st
-        row = QHBoxLayout()
-        self.show_info = QCheckBox("показывать сообщения и допущения")
-        self.show_info.toggled.connect(lambda _: self.refresh())
-        row.addWidget(self.show_info)
-        row.addStretch(1)
-        row.addWidget(button("Открыть поле", self.jump))
-        self.box.addLayout(row)
-        self.t = Table(["Уровень", "Проверка", "Факт", "Исправить здесь", "Допустимо", "Норма", "Комментарий"], [142, 250, 170, 200, 120, 130, 150], 1)
-        self.t.verticalHeader().setMinimumSectionSize(38)
-        self.t.itemSelectionChanged.connect(self.show_item)
-        self.t.itemDoubleClicked.connect(lambda _: self.jump())
-        self.box.addWidget(self.t, 1)
-        self.hint = label("", "sub", True)
-        self.box.addWidget(self.hint)
-        r2 = QHBoxLayout()
-        self.edit = QLineEdit()
-        self.edit.setPlaceholderText("Комментарий к выбранному предупреждению")
-        self.edit.returnPressed.connect(self.comment)
-        r2.addWidget(self.edit, 1)
-        r2.addWidget(button("Записать", self.comment, "pri"))
-        r2.addWidget(button("Ко всем без комментария", self.comment_all))
-        self.box.addLayout(r2)
+        self.shape: Any = None
+        self.open: set[str] = set()
+        self.body = QVBoxLayout()
+        self.body.setSpacing(6)
+        self.box.addLayout(self.body)
+        self.box.addStretch(1)
         self.live(st, self.refresh)
 
     def refresh(self) -> None:
-        if busy(self.t):
+        p, r = self.st.project, self.st.result
+        com = p.comments
+        errs = [c for c in r.journal if c.level == ERROR]
+        ask = r.open_warnings(com)
+        done = [c for c in r.journal if c.level == WARN and not c.soft and com.get(c.code, "").strip()]
+        soft = [c for c in r.journal if c.soft]
+        info = [c for c in r.journal if c.level == INFO]
+        shape = ([(c.code, c.title, c.actual, com.get(c.code)) for c in r.journal], sorted(self.open), self.st.style)
+        if shape == self.shape or busy(self):
             return
-        cur, at = self.t.current(), focused(self.t)
-        items = [c for c in self.st.result.journal if c.level != INFO or self.show_info.isChecked()]
-        com = self.st.project.comments
-        for i in range(self.t.rowCount()):
-            w = self.t.cellWidget(i, 3)
-            if w:
-                w.hide()                                       # удаляется позже, а место занимает сразу
-                self.t.removeCellWidget(i, 3)
-        self.t.fill([["не хватает" if c.level == ERROR and c.code.startswith("in:") else "не заполнено" if c.soft else c.level, c.title.removeprefix("Не хватает: ").removeprefix("Не заполнено: "), c.actual, "", c.limit, c.ref, com.get(c.code, "")] for c in items],
-                    {i: C.MUT if c.soft else level_color(c.level) for i, c in enumerate(items)}, items, keep=False)
-        for i, c in enumerate(items):
-            if c.fix and gaps.resolve(self.st.project.data, c.fix):
-                w = QuickEdit(self.st, c.fix)
-                w.layout().setContentsMargins(4, 2, 4, 2)
-                self.t.setCellWidget(i, 3, w)
-        self.t.resizeRowsToContents()
-        refocus(self.t, at)
-        i = next((i for i, c in enumerate(items) if cur is not None and c.code == cur.code), 0)
-        if items:
-            self.t.selectRow(i)
-        self.show_item()
+        at = focused(self)
+        self.shape = shape
+        clear(self.body)
+        if errs:
+            self.body.addWidget(label(f"Исправить: {len(errs)}", "h2"))
+            for c in errs:
+                self.card(c, "err")
+        if ask:
+            row = QHBoxLayout()
+            row.addWidget(label(f"Ответить: {len(ask)}", "h2"), 1)
+            row.addWidget(button("Принять все как есть", self.accept_all, "link"))
+            self.body.addLayout(row)
+            for c in ask:
+                self.card(c, "ask")
+        if not errs and not ask:
+            self.body.addWidget(label("Вопросов нет, документы можно выпускать.", "h2"))
+        for key, t, items in (("done", "Решено", done), ("soft", "Не заполнено, расчёту не мешает", soft), ("info", "Сообщения и допущения", info)):
+            if items:
+                on = key in self.open
+                self.body.addWidget(button(("▾  " if on else "▸  ") + f"{t}: {len(items)}", lambda key=key: self.toggle(key), "more"))
+                for c in items if on else []:
+                    self.card(c, key)
+        refocus(self, at)
 
-    def show_item(self) -> None:
-        c = self.t.current()
-        self.hint.setText(c.hint if c else "Замечаний нет.")
-        self.edit.setEnabled(c is not None and c.level == WARN and not c.soft)
-        self.edit.setText(self.st.project.comments.get(c.code, "") if c else "")
+    def toggle(self, key: str) -> None:
+        self.open ^= {key}
+        self.refresh()
 
-    def comment(self) -> None:
-        c = self.t.current()
-        if c and c.level == WARN and not c.soft and self.edit.text().strip() != self.st.project.comments.get(c.code, ""):
-            self.st.project.comments[c.code] = self.edit.text().strip()
+    def card(self, c: Check, kind: str) -> None:
+        f = QFrame()
+        f.setObjectName("card")
+        f.setProperty("code", c.code)                      # по нему карточку находят тесты
+        v = QVBoxLayout(f)
+        v.setContentsMargins(12, 8, 12, 9)
+        v.setSpacing(3)
+        h = QHBoxLayout()
+        h.setSpacing(6)
+        ask = question(c) if kind == "ask" else ""
+        t = label(ask or c.title.removeprefix("Не хватает: ").removeprefix("Не заполнено: "), "", True)
+        t.setStyleSheet("font-weight: 600" + (f"; color: {C.ERR}" if kind == "err" else ""))
+        v.addWidget(t)
+        facts = f"{c.actual}, допустимо {c.limit}" if c.actual and c.limit else c.actual or c.limit
+        if self.st.project.comments.get(c.code) and kind == "done":
+            v.addWidget(label("Решение: " + self.st.project.comments[c.code], "", True))
+        lines = [t for t in (c.title if ask else "", facts, c.hint if kind in ("err", "ask", "info") else "", c.ref) if t]
+        if lines:
+            v.addWidget(label(". ".join(a.rstrip(".") for a in lines) + ".", "sub", True))
+        if kind == "done":
+            h.addWidget(button("Вернуть", lambda: self.reopen(c)))
+        else:
+            ans = answers(c, self.st.result) if kind == "ask" else []
+            at = gaps.resolve(self.st.project.data, c.fix) if c.fix else None
+            if at and not (at[0].kind in ("bool", "choice") and any(a.kind == "set" for a in ans)):
+                e = QuickEdit(self.st, c.fix, c.actual if c.level == ERROR and c.code.startswith("in:") else "")
+                e.setFixedWidth(170 if at[0].kind in ("choice", "text") else 126)
+                h.addWidget(e)
+            if kind == "ask":
+                for a in ans:
+                    h.addWidget(button(a.text, lambda a=a: self.answer(c, a)))
+                m = QMenu(f)
+                m.addAction("Свой ответ…", lambda: self.own(c))
+                if c.page:
+                    m.addAction("Открыть страницу", lambda: self.jump(c))
+                b = tool("⋯", menu=m, tip="Свой ответ, открыть страницу")
+                h.addWidget(b)
+            elif c.page and kind != "info":
+                h.addWidget(button("Открыть", lambda: self.jump(c)))
+        if h.count():
+            h.addStretch(1)
+            v.addSpacing(3)
+            v.addLayout(h)
+        self.body.addWidget(f)
+
+    def jump(self, c: Check) -> None:
+        self.go.emit(f"{c.page}#{c.fix}" if c.fix else c.page)
+
+    def answer(self, c: Check, a: Answer) -> None:
+        if act(self.st.project, c, a):
             self.st.touch()
             self.st.flush()
-            left = self.st.result.open_warnings(self.st.project.comments)
-            for i in range(self.t.rowCount()):
-                it = self.t.item(i, 0).data(Qt.ItemDataRole.UserRole)
-                if left and it.code == left[0].code:
-                    self.t.selectRow(i)
+        else:
+            self.go.emit(a.key)
 
-    def comment_all(self) -> None:
-        left = self.st.result.open_warnings(self.st.project.comments)
-        if not left:
-            return
-        t, ok = QInputDialog.getMultiLineText(self, "Комментарий ко всем", f"Без комментария: {len(left)}. Текст попадёт в отчёт у каждого:\n" + "\n".join("• " + c.title for c in left[:12]))
+    def own(self, c: Check) -> None:
+        t, ok = QInputDialog.getText(self, "Свой ответ", c.title + "\nТекст попадёт в отчёт:", text=self.st.project.comments.get(c.code, ""))
         if ok and t.strip():
-            for c in left:
-                self.st.project.comments[c.code] = t.strip()
-            self.st.touch()
+            self.answer(c, Answer("", "note", value=t.strip()))
 
-    def jump(self) -> None:
-        c = self.t.current()
-        if c and c.page:
-            self.go.emit(f"{c.page}#{c.fix}" if c.fix else c.page)
+    def reopen(self, c: Check) -> None:
+        self.st.project.comments.pop(c.code, None)
+        self.st.touch()
+        self.st.flush()
+
+    def accept_all(self) -> None:
+        for c in self.st.result.open_warnings(self.st.project.comments):
+            self.st.project.comments[c.code] = AS_IS
+        self.st.touch()
+        self.st.flush()
 
 
 class DocsPage(Page):
     go = Signal(str)
+    view = Signal()
 
     def __init__(self, st: State):
         super().__init__("Документы", "Каждый выпуск — новая папка: исправленные вручную файлы не затираются. Если данные изменились, прежний выпуск помечается устаревшим.")
@@ -286,6 +420,9 @@ class DocsPage(Page):
         self.b_j = button("Открыть журнал проверок", lambda: self.go.emit("journal"))
         v.addWidget(self.b_j, alignment=Qt.AlignmentFlag.AlignLeft)
         r = QHBoxLayout()
+        self.b_view = button("Просмотреть…", self.view.emit)
+        self.b_view.setToolTip("Все документы комплекта на экране, без записи на диск. Пустые места можно заполнить")
+        r.addWidget(self.b_view)
         self.b = button("Выпустить", self.issue, "pri")
         r.addWidget(self.b)
         self.where = label("", "sub", True)
@@ -293,6 +430,12 @@ class DocsPage(Page):
         r.addWidget(button("Папка…", self.pick_folder))
         v.addLayout(r)
         self.box.addWidget(card)
+        self.diff = QFrame()
+        self.diff.setObjectName("card")
+        self.dv = QVBoxLayout(self.diff)
+        self.dv.setContentsMargins(16, 12, 16, 14)
+        self.box.addWidget(self.diff)
+        self.seen: Any = None
         c2 = QFrame()
         c2.setObjectName("card")
         v2 = QVBoxLayout(c2)
@@ -338,17 +481,73 @@ class DocsPage(Page):
         stop = docs.blockers(p, r)
         self.b.setEnabled(not stop)
         left = r.open_warnings(p.comments)
-        stop = [s for s in stop if s.startswith(("Ошибка", "Не хватает")) or not left] + ([f"Предупреждений без комментария: {len(left)}"] if left else [])
-        self.b_j.setVisible(bool(stop))
-        self.stop.setText(("Выпуск пока запрещён:\n" + "\n".join("• " + s for s in stop[:8]) + (f"\n…и ещё {len(stop) - 8}" if len(stop) > 8 else "")) if stop else "Замечаний нет, можно выпускать.")
-        self.stop.setStyleSheet(f"color: {C.ERR if stop else C.OK}")
+        self.b_j.setVisible(bool(stop or left))
+        self.b_j.setText("Открыть журнал проверок" if stop else "Ответить на вопросы")
+        self.stop.setText(("Выпуск пока закрыт, исправьте:\n" + "\n".join("• " + s for s in stop[:8]) + (f"\n…и ещё {len(stop) - 8}" if len(stop) > 8 else "")) if stop else
+                          f"Можно выпускать. Вопросов без ответа: {len(left)}. На схему они не влияют и попадут в отчёт с отметкой «не рассмотрено»." if left else "Замечаний нет, можно выпускать.")
+        self.stop.setStyleSheet(f"color: {C.ERR if stop else C.WRN if left else C.OK}")
         self.where.setText(f"в папку {self.folder()}")
+        self.changes()
         self.t.fill([[a["n"], a["date"], "устарел" if docs.outdated(p, a) else "актуален", len(a["files"]), len(a["missing"]), a["folder"]] for a in p.issues], {i: C.WRN if docs.outdated(p, a) else C.OK for i, a in enumerate(p.issues)}, p.issues)
         self.pt.fill([[a["name"], a.get("doc", ""), fmt(a["len"], 1, True)] for a in p.pipes])
         assert self.st.db is not None
         if not self.pipe.count():
             for a in self.st.db.items("pipe"):
                 self.pipe.addItem(a["name"], a)
+
+    def changes(self) -> None:
+        """Чем текущие данные отличаются от последнего выпуска и что переделать."""
+        p, r = self.st.project, self.st.result
+        old = bool(p.issues) and docs.outdated(p, p.issues[-1]) and r.scheme is not None
+        key = (old and p.input_hash(), len(p.issues), self.st.style)
+        if key == self.seen:
+            return
+        self.seen = key
+        clear(self.dv)
+        self.c = docs.since(p, r, self.st.norms, self.st.base) if old else None
+        self.diff.setVisible(self.c is not None and bool(self.c.docs or self.c.data))
+        if self.c is None:
+            return
+        c = self.c
+        self.dv.addWidget(label(f"Изменилось после выпуска № {p.issues[-1]['n']} от {p.issues[-1]['date']}", "h2"))
+        if c.nums:
+            g = QGridLayout()
+            g.setHorizontalSpacing(12)
+            g.setColumnStretch(1, 1)
+            g.setColumnStretch(2, 1)
+            for j, t in enumerate(("Показатель", "Было", "Стало")):
+                g.addWidget(label(t, "sub"), 0, j)
+            for i, row in enumerate(c.nums, 1):
+                for j, t in enumerate(row):
+                    q = label(t, "", True)
+                    if j == 2:
+                        q.setStyleSheet("font-weight: 600")
+                    g.addWidget(q, i, j, Qt.AlignmentFlag.AlignTop)
+            self.dv.addLayout(g)
+        if c.data:
+            self.dv.addWidget(label("Правки: " + "; ".join(c.data[:8]) + (f"; и ещё {len(c.data) - 8}" if len(c.data) > 8 else "") + ".", "sub", True))
+        names = sorted(docs.doc_title(k) for k in c.docs)
+        self.dv.addWidget(label(("Переделать: " + "; ".join(names) + ".") if names else "На документы правки не повлияли.", "", True))
+        if names:
+            row = QHBoxLayout()
+            b = button("Выпустить изменённые", lambda: self.issue(self.c), "pri")
+            b.setEnabled(self.b.isEnabled())
+            row.addWidget(b)
+            row.addWidget(button("Справка об изменениях…", self.note))
+            row.addStretch(1)
+            self.dv.addLayout(row)
+
+    def note(self) -> None:
+        """Справка для смежников отдельным файлом, без выпуска."""
+        p, r = self.st.project.on(self.st.result.data), self.st.result
+        s, _ = QFileDialog.getSaveFileName(self, "Справка об изменениях", str(self.folder() / f"{docs.safe(p.data['obj']['code'])} Справка об изменениях.docx"), "Word (*.docx)")
+        if s:
+            try:
+                docs.changes_doc(p, r, self.c, self.st.base / "templates", Path(s))
+            except OSError as e:
+                QMessageBox.critical(self, "Файл не записан", f"{s}: {e.strerror or e}")
+                return
+            QDesktopServices.openUrl(QUrl.fromLocalFile(s))
 
     def add_pipe(self) -> None:
         try:
@@ -368,14 +567,14 @@ class DocsPage(Page):
             del self.st.project.pipes[i if i >= 0 else -1]
             self.st.touch()
 
-    def issue(self) -> None:
+    def issue(self, changed: Any = None) -> None:
         self.st.flush()
         kinds = {k for k, c in self.ch.items() if c.isChecked()}
         if not kinds:
             return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            rec = docs.issue(self.st.project, self.st.result, self.st.norms, self.st.base, self.folder(), kinds)
+            rec = docs.issue(self.st.project, self.st.result, self.st.norms, self.st.base, self.folder(), kinds, changed=changed)
         except Exception as e:
             log.exception("выпуск")
             QApplication.restoreOverrideCursor()

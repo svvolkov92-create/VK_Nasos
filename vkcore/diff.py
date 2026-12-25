@@ -7,7 +7,7 @@ from .excelio import shown
 from .schema import CONS, FIELDS, ZONE
 from .units import UNITS, fmt
 
-PARTS = {"overrides": "ручная замена расчёта", "comments": "комментарий", "pipes": "трубы обвязки", "issues": "выпуск документов", "tasks": "задания смежникам"}
+PARTS = {"overrides": "ручная замена расчёта", "comments": "комментарий", "pipes": "трубы обвязки", "issues": "выпуск документов", "tasks": "задания смежникам", "variants": "сравнение вариантов", "remarks": "замечание на схеме", "fills": "пустое место документа"}
 
 
 def _v(f: Any, v: Any) -> str:

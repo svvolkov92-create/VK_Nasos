@@ -438,23 +438,38 @@ def test_units_in_field(env, win):
     assert e.w.text() == "45,887"
 
 
-def test_comments_then_issue(env, win, tmp_path, monkeypatch):
+def answer(win, code, text=""):
+    """Карточка замечания в журнале и её кнопка."""
+    from PySide6.QtWidgets import QFrame, QPushButton
+    win.app.processEvents()
+    f = next(f for f in win.jour.findChildren(QFrame) if f.property("code") == code and f.isVisibleTo(win.jour))
+    return next(b for b in f.findChildren(QPushButton) if b.text() == text) if text else f
+
+
+def test_answers_then_issue(env, win, tmp_path, monkeypatch):
+    """Ответ кнопкой: поле меняется или решение записано; решённое можно вернуть. Выпуск открыт и без ответов."""
     two(env, win)
+    p = win.st.project
     win.st.cfg["out"] = str(tmp_path)
     win.st.recompute()
     win.go("docs")
-    assert not win.docs.b.isEnabled()
+    assert win.docs.b.isEnabled() and "без ответа: 6" in win.docs.stop.text()
     win.go("journal")
-    n = len(win.st.result.open_warnings({}))
-    win.jour.edit.setText("согласовано с ГИП")
-    win.jour.comment()
-    assert len(win.st.result.open_warnings(win.st.project.comments)) == n - 1
-    for c in win.st.result.open_warnings(win.st.project.comments):
-        win.st.project.comments[c.code] = "проверено"
-    win.st.touch()
-    win.st.flush()
+    answer(win, "fire:confirm", "Подтверждаю").click()
+    assert p.data["fire"]["confirmed"] and len(win.st.result.open_warnings(p.comments)) == 5
+    answer(win, "fire:diaphragm", "Диафрагмы").click()
+    assert p.comments["fire:diaphragm"].startswith("У пожарных кранов") and len(win.st.result.open_warnings(p.comments)) == 4
+    win.jour.toggle("done")
+    answer(win, "fire:diaphragm", "Вернуть").click()
+    answer(win, "fire:diaphragm", "Регуляторы давления").click()
+    assert p.data["fire"]["cut"] == "prv"
+    answer(win, "pump:pn0", "Выбрать другой насос").click()
+    assert win.key == "select"
+    win.go("journal")
+    win.jour.accept_all()
+    assert not win.st.result.open_warnings(p.comments)
     win.go("docs")
-    assert win.docs.b.isEnabled()
+    assert "Замечаний нет" in win.docs.stop.text()
     monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
     win.docs.issue()
     rec = win.st.project.issues[0]
@@ -601,32 +616,340 @@ def test_need_bar_keeps_typing(win):
     assert [g.key for g in win.st.result.missing] == ["zone0.h_c", "new0.u"]
 
 
+def test_quick_start_page(win):
+    """Новый объект: ответы сразу строят схему, подсказка делит здание на зоны."""
+    from PySide6.QtWidgets import QPushButton
+    win.new()
+    assert win.key == "quick" and not win.preview.need.isVisibleTo(win.preview)
+    q = win.quick
+    for k, t in (("bld.floors", "18"), ("bld.flats", "216"), ("tu.h_gar", "40"), ("tu.h_gar_fire", "35"), ("*h", "5,5")):
+        type_in(q.eds[k], t)
+    win.st.flush()
+    assert q.b_people.isVisible() and "540" in q.b_people.text()
+    q.b_people.click()
+    assert q.eds["*u"].value == 540 and not win.st.result.missing
+    next(b for b in q.tips.findChildren(QPushButton) if b.text() == "Применить").click()
+    d = win.st.project.data
+    assert [z["floors"] for z in d["zones"]] == ["1–9", "10–18"] and [c["u"] for c in d["consumers"]] == [270, 270] and len(win.st.result.groups) >= 3
+    type_in(q.eds["bld.floors"], "16")
+    win.st.flush()
+    assert [z["floors"] for z in d["zones"]] == ["1–8", "9–16"]
+
+
+def test_building_section(env, win):
+    """Граница зон на разрезе тянется мышью, отметки в таблице меняются."""
+    two(env, win)
+    win.go("zones")
+    page = win.stack.currentWidget()
+    assert not page.sect.isVisible()
+    page.b_view.setChecked(True)
+    win.app.processEvents()
+    b = page.house
+    y = b.edge(0)
+    QTest.mousePress(b, Qt.MouseButton.LeftButton, pos=QPointF(100, y).toPoint())
+    assert b.grab == 0
+    QTest.mouseMove(b, QPointF(100, y - 3 * b.fh).toPoint())
+    QTest.mouseRelease(b, Qt.MouseButton.LeftButton, pos=QPointF(100, y - 3 * b.fh).toPoint())
+    z = win.st.project.data["zones"]
+    assert [a["floors"] for a in z] == ["1–12", "13–18"] and page.eds[(1, "z_low")].value == 37.1 and win.st.cfg["section"]
+    win.st.undo()
+    assert zoning_tops(win) == [9, 18]
+
+
+def zoning_tops(win):
+    from vkcore import zoning
+    return zoning.bounds(win.st.project.data)
+
+
+def test_paste_from_excel(env, win, monkeypatch):
+    from PySide6.QtGui import QGuiApplication
+
+    from vkapp import pages_in
+    two(env, win)
+    win.go("cons")
+    page = win.stack.currentWidget()
+    QGuiApplication.clipboard().setText("Офис\t24\nКафе\t100\t8")
+    monkeypatch.setattr(pages_in.PasteDialog, "exec", lambda self: 1)
+    page.paste()
+    win.st.flush()
+    c = win.st.project.data["consumers"]
+    assert len(c) == 4 and c[2]["name"] == "Офис" and c[3]["n"] == 8 and page.eds[(3, "u")].value == 100
+
+
+def test_families_page(env, win):
+    """Серия на всю группу, другой изготовитель, очистка; пропущенная позиция открывается по ссылке."""
+    two(env, win)
+    win.go("select")
+    s = win.sel
+    s.set_view("groups")
+
+    def row(block):
+        return next(a for a in s.fams.rows if a.f.block == block)
+    row("KRAN").apply()
+    assert row("KRAN").f.done == 29
+    a = row("ZATVOR_K")
+    assert a.pick.count() > 2 and not a.b_clear.isEnabled()
+    a.apply()
+    a = row("ZATVOR_K")
+    first = a.f.marks
+    assert a.f.done == 12 and len(first) == 1 and a.b_clear.isEnabled()
+    i = next(i for i in range(a.pick.count()) if a.pick.itemData(i)[0] not in ("*", first[0].split()[0]))
+    a.pick.setCurrentIndex(i)
+    a.apply()
+    assert row("ZATVOR_K").f.marks != first and row("KRAN").f.done == 29
+    row("ZATVOR_K").wipe()
+    assert row("ZATVOR_K").f.done == 0
+    win.app.processEvents()
+    a = row("MANOMETR")
+    assert a.maker.isVisible()
+    a.maker.setText("Завод")
+    a.model.setText("ТМ-510")
+    a.apply()
+    assert {e.model for e in win.st.result.scheme.els if e.block == "MANOMETR"} == {"ТМ-510"}
+    s.fams.single.emit("in1.f")
+    assert s.view_ == "list" and s.el().block == "FILTR"
+
+
+def test_trio(env, win):
+    two(env, win)
+    win.go("select")
+    s = win.sel
+    s.go("zone0")
+    assert s.trio.isVisible() and not s.t.isVisible() and len(s.trio.picks) == 3
+    s.trio.take.emit(s.trio.picks[1].o.rec)
+    assert win.st.result.positions["zone0"].by_user and s.trio.picks[0].head == "Выбран вами"
+    s.set_full()
+    assert s.t.isVisible() and not s.trio.isVisible()
+    s.go("in1.chk")
+    assert s.t.isVisible() and not s.b_full.isVisible()
+
+
+def test_variants_dialog(env, win):
+    from vkapp.variants import VariantsDialog
+    two(env, win)
+    d = VariantsDialog(win.st, win)
+    assert d.c["now"] == 1 and len(d.c["heads"]) == 4
+    d.why.setText("дешевле")
+    d.take(2)
+    assert win.st.project.data["ps"]["n_work"] == 3 and win.st.project.variants[0]["why"] == "дешевле" and win.st.result.groups[0].n_work == 3
+
+
+def test_viewer(env, win, monkeypatch):
+    """Просмотр до выпуска: пустое место заполняется щелчком, поле программы открывается."""
+    from PySide6.QtCore import QUrl
+
+    from vkapp.viewer import Viewer
+    two(env, win)
+    v = Viewer(win.st, win, win.go)
+    i = next(i for i, d in enumerate(v.docs) if d.key == "task:ЭОМ")
+    v.list.setCurrentRow(i)
+    assert "Задание разделу ЭОМ" in v.text.toPlainText() and "пустых мест" in v.list.item(i).text()
+    n = v.docs[i].blanks
+    monkeypatch.setattr("vkapp.viewer.QInputDialog.getText", lambda *a, **k: ("0,75", True))
+    v.click(QUrl("fill:ЭОМ|dr.p"))
+    assert win.st.project.fills == {"ЭОМ|dr.p": "0,75"} and v.docs[i].blanks == n - 1 and v.list.currentRow() == i and "0,75" in v.text.toPlainText()
+    v.click(QUrl("go:room#room.door_w"))
+    assert win.key == "room"
+
+
+def test_changes_card(env, win, tmp_path, monkeypatch):
+    """После правки видно, что переделать; «Выпустить изменённые» выпускает только это."""
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
+    two(env, win)
+    win.st.cfg["out"] = str(tmp_path)
+    win.go("docs")
+    win.docs.issue()
+    assert not win.docs.diff.isVisible()
+    win.st.project.set("ps.n_work", 3)
+    win.st.touch()
+    win.st.flush()
+    assert win.docs.diff.isVisible() and "task:ЭОМ" in win.docs.c.docs
+    win.docs.issue(win.docs.c)
+    a, b = win.st.project.issues
+    assert b["part"] and len(b["files"]) < len(a["files"]) and not win.docs.diff.isVisible() and win.docs.t.item(1, 2).text() == "актуален"
+
+
+def test_remarks_on_scheme(env, win, monkeypatch):
+    """Метка ставится на элемент, щелчок по ней открывает список, закрытая со схемы уходит."""
+    two(env, win)
+    win.go("tu")
+    pr, v = win.preview, win.preview.view
+    pr.remark("fire.prv", None, "проверить настройку")
+    assert win.key == "scheme" and win.sch.cur()["n"] == 1 and v.pins[0][0] == 1 and v.pin == 1
+    assert win.nav.states["scheme"] == ("warn", 1)
+    win.go("tu")
+    v.show_pin(1)
+    QTest.mouseClick(v, Qt.MouseButton.LeftButton, pos=v.pin_rect(v.pins[0][1]).center().toPoint())
+    assert win.key == "scheme"
+    monkeypatch.setattr("vkapp.pages_out.QInputDialog.getMultiLineText", lambda *a, **k: ("исправлено", True))
+    win.sch.reply()
+    assert win.st.project.remarks[0]["state"] == "answered" and v.pins[0][2] == "answered"
+    win.sch.finish()
+    assert not v.pins and win.nav.states["scheme"][0] == "ok"
+    win.st.undo()
+    assert v.pins
+
+
+def test_objects_page(env, win, tmp_path):
+    two(env, win)
+    win.write(tmp_path / "дом.vkproj")
+    q = Project()
+    q.set("obj.code", "9-ВК")
+    q.set("obj.name", "Детский сад")
+    q.save(tmp_path / "сад.vkproj")
+    win.go("objects")
+    o = win.objs
+    assert not win.preview.isVisible() and o.t.rowCount() == 1 and o.t.item(0, 0).text() == "ПРИМЕР-3-ВК" and o.t.item(0, 3).text().startswith("вопросов")
+    win.st.cfg["objects_dir"] = str(tmp_path)
+    o.turn("all")
+    assert o.t.rowCount() == 2
+    o.find.setText("сад")
+    assert o.t.rowCount() == 1 and o.t.item(0, 0).text() == "9-ВК"
+    o.t.selectRow(0)
+    o.go()
+    assert win.key == "home" and win.st.project.data["obj"]["code"] == "9-ВК"
+
+
 def test_journal_inline_and_jump(env, win):
-    """В журнале значение вписывают прямо в строку, двойной щелчок открывает поле."""
+    """В журнале значение вписывают прямо в карточку, кнопка открывает поле. Пустым полям ответ не нужен."""
     two(env, win)
     p = win.st.project
     p.set("tu.h_gar", None)
     p.set("obj.code", None)
     win.st.recompute()
     win.go("journal")
-    t = win.jour.t
     win.app.processEvents()
-    rows = {t.item(i, 0).data(Qt.ItemDataRole.UserRole).code: i for i in range(t.rowCount())}
-    assert t.item(rows["in:tu.h_gar"], 0).text() == "не хватает" and t.item(rows["in:obj.code"], 0).text() == "не заполнено"
-    t.selectRow(rows["in:obj.code"])
-    assert not win.jour.edit.isEnabled()                                    # комментарий к пустому полю не нужен
-    enter(quick(t, "tu.h_gar"), "42")
+    enter(quick(win.jour, "tu.h_gar"), "42")
     win.st.flush()
     assert p.data["tu"]["h_gar"] == 42 and not win.st.result.missing
-    b = quick(t, "fire.confirmed")
-    b.e.w.setChecked(True)
-    win.st.flush()
-    assert p.data["fire"]["confirmed"] and not any(c.code == "fire:confirm" for c in win.st.result.journal)
-    i = next(i for i in range(t.rowCount()) if t.item(i, 0).data(Qt.ItemDataRole.UserRole).code == "in:obj.code")
-    t.selectRow(i)
-    win.jour.jump()
+    win.jour.toggle("soft")
+    answer(win, "in:obj.code", "Открыть").click()
     win.app.processEvents()
     assert win.key == "obj" and win.focusWidget() is win.stack.currentWidget().findChild(Form).rows["obj.code"][1].w
+
+
+def test_enter_goes_to_next_blank(env, win):
+    """Enter ведёт к следующему пустому полю страницы, потом к нужному на другой странице, в конце — к кнопке «Дальше»."""
+    from vkapp.widgets import Edit
+    win.go("bld")
+    e = field(win, "bld", "bld.floors")
+    type_in(e, "9")
+    QTest.keyClick(e.w, Qt.Key.Key_Return)
+    a = win.focusWidget().parentWidget()
+    assert isinstance(a, Edit) and a.key == "bld.z_pump" and win.key == "bld"
+    e = field(win, "bld", "bld.flats")
+    type_in(e, "72")
+    QTest.keyClick(e.w, Qt.Key.Key_Return)
+    assert win.key == "tu" and win.focusWidget().parentWidget().key == "tu.h_gar"
+    assert win.b_gap.isVisible() and win.b_gap.text().startswith("К пустому: гарантированный напор")
+    win.b_gap.click()
+    assert win.focusWidget().parentWidget().key == "tu.h_gar"
+    two(env, win)
+    assert not win.b_gap.isVisible()
+    e = field(win, "tu", "tu.q_day")
+    e.w.setFocus()
+    QTest.keyClick(e.w, Qt.Key.Key_Return)
+    assert win.focusWidget() is win.b_next
+
+
+def test_short_pages(env, win):
+    """Сверху главные поля, остальные свёрнуты; переход к свёрнутому полю разворачивает их; неверное не прячется."""
+    two(env, win)
+    win.go("fire")
+    form = win.stack.currentWidget().findChild(Form)
+    shown = [k for k, r in form.rows.items() if r[1].isVisible()]
+    assert "fire.jets" in shown and "fire.nozzle" not in shown and len(shown) <= 11 and "Ещё" in form.b_more.text()
+    win.st.project.set("fire.jet_h", 2.0)
+    win.go("fire#fire.nozzle")
+    assert form.rows["fire.nozzle"][1].isVisible() and "Свернуть" in form.b_more.text()
+    form.toggle()
+    assert win.st.cfg["wide"]["fire"] is False and not form.rows["fire.nozzle"][1].isVisible()
+    win.go("ps")
+    form = win.stack.currentWidget().findChild(Form)
+    win.st.project.set("ps.prv_n", 500)
+    win.st.touch()
+    win.st.flush()
+    assert not form.wide and form.rows["ps.prv_n"][1].isVisible()
+
+
+def test_second_unit(env, win):
+    two(env, win)
+    e = field(win, "tu", "tu.h_gar")
+    assert e.alt.isVisible() and e.alt.text().startswith("= 0,39 МПа; до предела 45 м ещё 5 м")
+    type_in(e, "60")
+    assert "выше предела" in e.alt.text()
+    e.unit.setCurrentText("МПа")
+    assert e.alt.text().startswith("= 60,00 м")
+
+
+def test_confirm_assumptions(env, win):
+    two(env, win)
+    win.go("fire")
+    n = len(win.st.project.assumed())
+    assert win.b_ok.isVisible() and win.b_ok.text().endswith(str(len(win.st.project.assumed({"fire", "aupt"}))))
+    win.b_ok.click()
+    assert not win.b_ok.isVisible() and 0 < len(win.st.project.assumed()) < n
+    win.home.confirm.emit()
+    assert not win.st.project.assumed()
+    win.st.undo()
+    win.st.undo()
+    assert len(win.st.project.assumed()) == n
+
+
+def test_scheme_follows_page_and_field(env, win):
+    """Страница открыта — её узел крупно; курсор в поле — на схеме рамка у того, что оно меняет."""
+    two(env, win)
+    v = win.preview.view
+    win.go("fire")
+    win.app.processEvents()
+    assert v.zone == "fire" and win.preview.mini.isVisible()
+    win.go("ps")
+    assert v.zone == "zone0"
+    field(win, "ps", "ps.n_res_fire").w.setFocus()
+    win.app.processEvents()
+    assert v.glow[0] == ["fire"] and v.zone == "fire"
+    field(win, "ps", "ps.n_work").w.setFocus()
+    assert v.glow == (["zone0", "zone1"], "число и марку насосов, DN ветвей")
+    win.go("obj")
+    win.app.processEvents()
+    assert v.zone is None and v.fit
+    m = win.preview.mini
+    win.go("fire")
+    win.app.processEvents()
+    c = v._r(next(a for a in v.page.scheme.mods if a.key == "zone1").rect).center() * (m.width() / v.page.w)
+    QTest.mouseClick(m, Qt.MouseButton.LeftButton, pos=c.toPoint())
+    assert v.zone == "zone1"
+    win.st.cfg["follow"] = False
+    win.go("wt")
+    assert v.zone == "zone1"
+
+
+def test_why_on_screen(env, win):
+    """Число на обзоре разбирается во всплывающем окне, на странице «Расчёт» — над протоколом."""
+    two(env, win)
+    win.explain("zone1:h_t")
+    w = win.popup.view.w
+    assert w.value == "89,61 м" and len(w.parts) == 9
+    win.popup.view.step.emit("zone1:h_t")
+    assert win.key == "calc" and win.calc.key == "zone1:h_t" and win.calc.why.isVisible() and win.calc.text.isVisible()
+    win.calc.explain("q_s_tot")
+    assert win.calc.why.w.step.title == "Здание: секундный расход, общий"
+    win.calc.why.go.emit("zones#zone1.h_h")
+    assert win.key == "zones" and win.focusWidget() is win.stack.currentWidget().eds[(1, "h_h")].w
+
+
+def test_theme_change_is_fast(env, win):
+    """Оформляется только видимое: остальные страницы ждут, пока их откроют."""
+    two(env, win)
+    win.go("fire")
+    win.st.cfg["theme"] = "dark"
+    win.apply_style()
+    pages = [win.stack.widget(i) for i in range(win.stack.count())]
+    assert [p for p in pages if getattr(p, "dressed", -1) == win.st.style] == [win.stack.currentWidget()]
+    win.go("bld")
+    assert win.stack.currentWidget().dressed == win.st.style
+    win.st.cfg["theme"] = "light"
+    win.apply_style()
 
 
 def test_go_to_zone_and_new_consumer(win):

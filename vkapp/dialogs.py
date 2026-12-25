@@ -15,7 +15,7 @@ from vkcore.schema import FIELDS
 
 from .preview import fill_makers
 from .state import State
-from .style import ACCENTS
+from .style import ACCENTS, dress
 from .update import Checker
 from .widgets import Combo, Edit, button, label
 
@@ -56,6 +56,7 @@ class Settings(QDialog):
         self.list.setCurrentRow(0)
         self.checker = Checker(self)
         self.checker.done.connect(self.checked)
+        dress(self)
 
     def cfg(self, key: str, value: Any) -> None:
         self.st.cfg[key] = value
@@ -79,6 +80,7 @@ class Settings(QDialog):
             def put(x: str) -> None:
                 self.cfg(key, x)
                 self.win.apply_style()
+                dress(self)
             return put
         self.c_theme = self.combo(v, "Тема", [("system", "как в Windows"), ("light", "светлая"), ("dark", "тёмная")], self.st.cfg.get("theme", "light"), style("theme"))
         self.c_acc = self.combo(v, "Акцент", [(k, a[0]) for k, a in ACCENTS.items()], self.st.cfg.get("accent", "orange"), style("accent"))
@@ -226,6 +228,7 @@ class Search(QDialog):
         g = win.geometry()
         self.move(win.mapToGlobal(win.rect().topLeft()).x() + (g.width() - self.width()) // 2, win.mapToGlobal(win.rect().topLeft()).y() + 70)
         self.fill("")
+        dress(self)
         self.edit.setFocus()
 
     def fill(self, text: str) -> None:
@@ -290,6 +293,7 @@ class History(QDialog):
         r.addWidget(button("Вернуться сюда", self.back, "pri"))
         r.addWidget(button("Закрыть", self.reject))
         v.addLayout(r)
+        dress(self)
 
     def back(self) -> None:
         it = self.list.currentItem()

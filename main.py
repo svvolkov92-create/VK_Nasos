@@ -83,6 +83,21 @@ def selftest(out: Path, shot: Path | None) -> int:
             app.processEvents()
         assert w.st.result.ok and w.preview.pages
         lines.append(f"OK окно: страниц {len(w.pages)}, листов {len(w.preview.pages)}")
+        import time
+
+        from vkapp.variants import VariantsDialog
+        from vkapp.viewer import Viewer
+        t = time.perf_counter()
+        for theme in ("dark", "light"):
+            w.st.cfg["theme"] = theme
+            w.apply_style()
+            app.processEvents()
+        lines.append(f"OK смена темы: {(time.perf_counter() - t) / 2 * 1000:.0f} мс")
+        t = time.perf_counter()
+        docs_ = Viewer(w.st, w, w.go).docs
+        lines.append(f"OK просмотр: документов {len(docs_)}, {(time.perf_counter() - t) * 1000:.0f} мс")
+        t = time.perf_counter()
+        lines.append(f"OK варианты: {len(VariantsDialog(w.st, w).c['heads'])}, {(time.perf_counter() - t) * 1000:.0f} мс")
         if shot:
             w.grab().save(str(shot))
         w.st.set_dirty(False)
