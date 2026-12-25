@@ -172,8 +172,9 @@ GROUPS: list[Group] = [
         F("ps.noise", "Ограничения по шуму", "text"), F("ps.eta", "КПД насоса для оценки мощности", unit="percent", help="Если пусто — из справочника."),
     ]),
     Group("room", "Помещение", [
-        F("room.l", "Длина", unit="len"), F("room.w", "Ширина", unit="len"), F("room.h", "Высота", unit="len"), F("room.door_w", "Проём, ширина", unit="len"), F("room.door_h", "Проём, высота", unit="len"),
+        F("room.l", "Длина", unit="len"), F("room.w", "Ширина", unit="len"), F("room.h", "Высота", unit="len"), F("room.door_w", "Проём, ширина", unit="len", help="Пусто — на плане 0,9 м."), F("room.door_h", "Проём, высота", unit="len", help="Пусто — на плане 2,1 м."),
         F("room.pit", "Есть приямок", "bool", default=True), F("room.pit_size", "Размеры приямка", "text", show=_has("room.pit", True)),
+        F("room.sheet", "Лист «План размещения оборудования»", "bool", default=False, help="Добавить план с экспликацией и привязками в комплект чертежей."),
     ]),
     Group("pref", "Предпочтения", [
         F("pref.pump", "Изготовитель насосов", "choice", default="", options=[("", "любой")]), F("pref.meter", "Изготовитель счётчиков", "choice", default="", options=[("", "любой")]),

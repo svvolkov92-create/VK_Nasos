@@ -982,3 +982,138 @@ def test_consumers_page(env, win, monkeypatch):
     page.helper(2, True)
     win.st.flush()
     assert c["u_hr"] == 220 and page.outs[2][2].text() == "14,26" and page.t_bal.item(page.t_bal.rowCount() - 1, 0).text() == "Итого"
+
+
+# ---------------------------------------------------------------- помещение
+def pull(v, a, b):
+    """Протянуть мышью от точки к точке."""
+    a, b = a.toPoint(), b.toPoint()
+    QTest.mousePress(v, Qt.MouseButton.LeftButton, pos=a)
+    for i in range(1, 9):
+        QTest.mouseMove(v, a + (b - a) * i / 8)
+    QTest.mouseRelease(v, Qt.MouseButton.LeftButton, pos=b)
+
+
+def room_page(env, win):
+    two(env, win)
+    win.st.project.data["room"].update(l=9.0, w=6.0, h=3.0)
+    win.st.snap()
+    win.st.recompute()
+    win.resize(1500, 860)
+    win.go("room")
+    win.app.processEvents()
+    pg = win.stack.currentWidget()
+    pg.set_view("plan")
+    pg.view.repaint()
+    return pg
+
+
+def test_room_unit_is_dragged_and_the_rest_stays(env, win):
+    pg = room_page(env, win)
+    v, u = pg.view, pg.pl.unit("fire")
+    was = {a.key: (a.x, a.y) for a in pg.pl.units}
+    c = ((u.rect[0] + u.rect[2]) / 2 + 0.25, (u.rect[1] + u.rect[3]) / 2, 0.0)
+    pull(v, v.scr(c), v.scr((c[0] - 0.5, c[1], 0.0)))
+    now = {a.key: (a.x, a.y) for a in pg.pl.units}
+    assert now["fire"][0] == pytest.approx(was["fire"][0] - 0.5, abs=0.06)
+    assert {k: v for k, v in now.items() if k != "fire"} == {k: pytest.approx(v) for k, v in was.items() if k != "fire"}
+    assert win.st.project.layout["units"]["fire"]["x"] == now["fire"][0] and v.sel == "fire" and pg.item.isVisible()
+    win.st.undo()
+    win.app.processEvents()
+    assert win.st.project.layout == {} and pg.pl.unit("fire").x == was["fire"][0]
+
+
+def test_room_drag_into_a_wall_warns(env, win):
+    pg = room_page(env, win)
+    v, u = pg.view, pg.pl.unit("fire")
+    c = ((u.rect[0] + u.rect[2]) / 2 + 0.25, (u.rect[1] + u.rect[3]) / 2, 0.0)
+    pull(v, v.scr(c), v.scr((c[0], 0.9, 0.0)))
+    assert any(a.level == "norm" and "fire" in a.keys and "до стены" in a.text for a in pg.pl.problems) and "fire" in v.bad()
+    pg.again()
+    assert not any(a.level == "norm" for a in pg.pl.problems)
+
+
+def test_room_inlet_goes_to_another_wall(env, win):
+    pg = room_page(env, win)
+    v, pl = pg.view, pg.pl
+    pull(v, v.scr(pl.point(pl.opening("in1"), -0.42)), v.scr((pl.l + 0.3, 5.0, 0.0)))
+    o = win.st.project.layout["ports"]["in1"]
+    assert o["wall"] == "E" and o["at"] == pytest.approx(5.0, abs=0.1) and pg.pl.opening("in1").manual
+    assert not pg.frozen()                                     # агрегаты не двигали — программа переставила их под новый ввод
+    d = pg.pl.door
+    pull(v, v.scr((pl.point(d)[0], pl.point(d)[1] + d.w / 2, 0.0)) if d.wall in "EW" else v.scr((pl.point(d)[0] + d.w / 2, pl.point(d)[1], 0.0)), v.scr((4.0, 6.1, 0.0)))
+    assert win.st.project.layout["door"]["wall"] == "N"
+
+
+def test_room_numbers_set_place_and_size(env, win):
+    pg = room_page(env, win)
+    pg.choose("fire")
+    type_in(pg.eds["x"], "2,5")
+    assert pg.pl.unit("fire").x == 2.5 and pg.eds["x"].w.text() == "2,5"
+    type_in(pg.eds["l"], "2")
+    assert pg.pl.unit("fire").l == 2.0 and pg.b_def.isVisible()
+    pg.default()
+    assert pg.pl.unit("fire").l != 2.0
+    rot = pg.pl.unit("fire").rot
+    QTest.keyClick(pg.view, Qt.Key.Key_R)
+    assert pg.pl.unit("fire").rot == (rot + 90) % 360
+    x = pg.pl.unit("fire").x
+    QTest.keyClick(pg.view, Qt.Key.Key_Right)
+    assert pg.pl.unit("fire").x == pytest.approx(x + 0.05)
+    pg.away("fire", True)
+    assert pg.pl.unit("fire") is None and not pg.item.isVisible()
+    pg.away("fire", False)
+    assert pg.pl.unit("fire").placed
+
+
+def test_room_is_measured_in_plan_and_3d(env, win):
+    pg = room_page(env, win)
+    v = pg.view
+    pg.b_measure.setChecked(True)
+    for p in ((0.0, 0.0, 0.0), (9.0, 0.0, 0.0)):
+        QTest.mouseClick(v, Qt.MouseButton.LeftButton, pos=v.scr(p).toPoint())
+    assert v.sizes == [((0.0, 0.0, 0.0), (9.0, 0.0, 0.0))] and pg.b_erase.isEnabled()
+    v.clear_sizes()
+    pg.set_view("3d")
+    win.app.processEvents()
+    v.repaint()
+    for p in ((0.0, 6.0, 0.0), (0.0, 6.0, 3.0)):               # высота по углу комнаты
+        QTest.mouseClick(v, Qt.MouseButton.LeftButton, pos=v.scr(p).toPoint())
+    assert v.sizes == [((0.0, 6.0, 0.0), (0.0, 6.0, 3.0))]
+    v.clear_sizes()
+    u = pg.pl.unit("panel")                                    # точка на грани — на самой грани, а не «где-то в воздухе»
+    p, exact = v.snap(v.scr((4.5, 6.0, 1.5)))
+    assert exact or p[1] == pytest.approx(6.0, abs=0.7)
+    assert u.placed
+
+
+def test_room_3d_turns_and_drags_on_the_floor(env, win):
+    pg = room_page(env, win)
+    pg.set_view("3d")
+    v = pg.view
+    win.app.processEvents()
+    v.repaint()
+    yaw = v.yaw
+    pull(v, QPointF(6, 6), QPointF(60, 20))
+    assert v.yaw != yaw
+    v.look("iso")
+    v.repaint()
+    u = pg.pl.unit("fire")
+    own = next(f for f in reversed(v.drawn) if f[1] == "fire")
+    a = own[0].boundingRect().center()
+    if v.at(a) != "fire":
+        a = QPointF(*[sum(t) / own[0].count() for t in zip(*[(p.x(), p.y()) for p in own[0]], strict=True)])
+    was, g = (u.x, u.y), v.ground(a)
+    pull(v, a, v.scr((g[0] - 0.6, g[1], 0.0)))
+    u = pg.pl.unit("fire")
+    assert u.x == pytest.approx(was[0] - 0.6, abs=0.08) and u.y == pytest.approx(was[1], abs=0.08)
+
+
+def test_room_suggests_its_size(env, win):
+    pg = room_page(env, win)
+    win.st.project.data["room"].update(l=None, w=None, h=None)
+    win.st.recompute()
+    assert pg.own.isVisible() and "наименьшее" in pg.own_text.text()
+    pg.accept()
+    d = win.st.project.data["room"]
+    assert d["l"] == pg.pl.l and d["w"] == pg.pl.w and d["h"] and not pg.own.isVisible()

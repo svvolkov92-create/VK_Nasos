@@ -1,0 +1,700 @@
+"""Помещение в плане и в объёме. Одна проекция без перспективы: план — вид сверху, поэтому размеры снимаются одинаково везде.
+
+Протяжка агрегата, ввода, вывода или двери переносит их; протяжка по пустому месту сдвигает план и поворачивает объём.
+"""
+from __future__ import annotations
+
+from math import cos, hypot, pi, radians, sin, sqrt
+from typing import Any
+
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import QWidget
+
+from vkcore import room
+from vkcore.dxf import sys_layer
+from vkcore.room import P3, Opening, Plan, Solid, Unit
+from vkcore.units import fmt
+
+from .style import C
+from .view import COL
+
+TONES = {"pump": "#5d88b8", "motor": "#3f6c4a", "steel": "#9aa1a8", "valve": "#7d858d", "handle": "#c4522f", "rubber": "#3a3a3c", "meter": "#c9a227", "frame": "#8b8478", "tank": "#b6493a", "panel": "#c9cdd1", "box": "#8fa7bd", "in": "#2323c8", "out": "#0f7fe0"}
+LIGHT = (-0.35, -0.55, 0.76)
+SNAP = 0.05                                    # шаг перетаскивания, м
+STICK = 0.12                                   # ближе этого агрегат сам встаёт к стене
+VIEWS = {"iso": (-30.0, 32.0), "front": (0.0, 0.0), "side": (90.0, 0.0), "top": (0.0, 90.0)}
+Face = tuple[list[P3], P3, str, str]           # вершины, наружная нормаль, цвет, чьё
+
+
+def sub(a: P3, b: P3) -> P3:
+    return a[0] - b[0], a[1] - b[1], a[2] - b[2]
+
+
+def dot(a: P3, b: P3) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def box_faces(a: P3, b: P3, col: str, own: str) -> list[Face]:
+    x0, y0, z0, x1, y1, z1 = *(min(p, q) for p, q in zip(a, b, strict=True)), *(max(p, q) for p, q in zip(a, b, strict=True))
+    return [([(x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)], (0, 0, 1), col, own), ([(x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)], (0, -1, 0), col, own), ([(x0, y1, z0), (x1, y1, z0), (x1, y1, z1), (x0, y1, z1)], (0, 1, 0), col, own),
+            ([(x0, y0, z0), (x0, y1, z0), (x0, y1, z1), (x0, y0, z1)], (-1, 0, 0), col, own), ([(x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)], (1, 0, 0), col, own), ([(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0)], (0, 0, -1), col, own)]
+
+
+def tube(a: P3, b: P3, r: float, col: str, own: str) -> list[Face]:
+    """Цилиндр вдоль одной из осей; длинный делится, чтобы ближнее не перекрывалось дальним."""
+    d = sub(b, a)
+    ln = sqrt(dot(d, d))
+    if ln < 1e-4 or r <= 0:
+        return []
+    k = max(range(3), key=lambda i: abs(d[i]))
+    u, v = ([1.0 if j == (k + i) % 3 else 0.0 for j in range(3)] for i in (1, 2))
+    n = 6 if r < 0.02 else 10 if r < 0.06 else 16
+    ring = [(cos(2 * pi * i / n), sin(2 * pi * i / n)) for i in range(n)]
+    dirs = [(u[0] * p + v[0] * q, u[1] * p + v[1] * q, u[2] * p + v[2] * q) for p, q in ring]
+    m = max(1, int(ln / 0.45 + 0.5))
+    out: list[Face] = []
+    for s in range(m):
+        p0 = (a[0] + d[0] * s / m, a[1] + d[1] * s / m, a[2] + d[2] * s / m)
+        p1 = (a[0] + d[0] * (s + 1) / m, a[1] + d[1] * (s + 1) / m, a[2] + d[2] * (s + 1) / m)
+        c0 = [(p0[0] + e[0] * r, p0[1] + e[1] * r, p0[2] + e[2] * r) for e in dirs]
+        c1 = [(p1[0] + e[0] * r, p1[1] + e[1] * r, p1[2] + e[2] * r) for e in dirs]
+        for i in range(n):
+            j = (i + 1) % n
+            nx = (dirs[i][0] + dirs[j][0], dirs[i][1] + dirs[j][1], dirs[i][2] + dirs[j][2])
+            q = sqrt(dot(nx, nx))
+            out.append(([c0[i], c0[j], c1[j], c1[i]], (nx[0] / q, nx[1] / q, nx[2] / q), col, own))
+        ax = (d[0] / ln, d[1] / ln, d[2] / ln)
+        if s == 0:
+            out.append((c0, (-ax[0], -ax[1], -ax[2]), col, own))
+        if s == m - 1:
+            out.append((c1, ax, col, own))
+    return out
+
+
+def pipe_color(sysm: str) -> str:
+    return COL.get(sys_layer(sysm), COL["VK_V0"])
+
+
+class RoomView(QWidget):
+    picked = Signal(str)                       # ключ агрегата или проёма; пусто — ничего
+    moving = Signal()                          # на каждый шаг протяжки
+    dropped = Signal(str)                      # отпустили: положение надо запомнить
+    turned = Signal(str)                       # повернуть на 90°
+    measured = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setMinimumSize(320, 260)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.pl: Plan | None = None
+        self.rules: room.Rules | None = None
+        self.numbers: dict[str, int] = {}
+        self.flat = True                       # план
+        self.yaw, self.pitch = VIEWS["iso"]
+        self.zoom, self.pan = 1.0, QPointF(0, 0)
+        self.sel = ""
+        self.hover = ""
+        self.pipes = True
+        self.measure = False
+        self.points: list[P3] = []             # начатое измерение
+        self.sizes: list[tuple[P3, P3]] = []
+        self.cur: tuple[P3, bool] | None = None                 # куда сейчас попадёт точка измерения, на вершине ли она
+        self.press: QPointF | None = None
+        self.grab = ""
+        self.start: tuple[P3, float, float] | None = None
+        self.moved = False
+        self.cache: dict[str, tuple[Any, list[Face]]] = {}
+        self.drawn: list[tuple[QPolygonF, str, list[P3], P3]] = []      # что нарисовано, от дальнего к ближнему
+
+    # ---------------------------------------------------------------- проекция
+    def base(self) -> tuple[P3, P3, P3]:
+        """Вправо, вверх и вглубь экрана."""
+        yaw, pitch = (0.0, 90.0) if self.flat else (self.yaw, self.pitch)
+        cy, sy, cp, sp = cos(radians(yaw)), sin(radians(yaw)), cos(radians(pitch)), sin(radians(pitch))
+        return (cy, sy, 0.0), (-sy * sp, cy * sp, cp), (-sy * cp, cy * cp, -sp)
+
+    def prepare(self) -> None:
+        pl = self.pl
+        assert pl
+        self.R, self.U, self.V = self.base()
+        c = (pl.l / 2, pl.w / 2, 0.0 if self.flat else pl.h / 2)
+        ps = [sub((x, y, z), c) for x in (0, pl.l) for y in (0, pl.w) for z in (0, pl.h)]
+        w, h = 2 * max(dot(p, self.R) for p in ps), 2 * max(dot(p, self.U) for p in ps)
+        m = 66 if self.flat else 46
+        if self.flat:                                         # полотно двери открывается наружу
+            w, h = w + (1.7 * pl.door.w if pl.door.wall in "EW" else 0), h + (1.7 * pl.door.w if pl.door.wall in "SN" else 0)
+        self.k = max(min((self.width() - 2 * m) / max(w, 0.1), (self.height() - 2 * m) / max(h, 0.1)), 8.0) * self.zoom
+        self.c = c
+        self.o = QPointF(self.width() / 2, self.height() / 2) + self.pan
+
+    def scr(self, p: P3) -> QPointF:
+        q = (p[0] - self.c[0], p[1] - self.c[1], p[2] - self.c[2])
+        return QPointF(self.o.x() + self.k * dot(q, self.R), self.o.y() - self.k * dot(q, self.U))
+
+    def ground(self, pos: QPointF, z: float = 0.0) -> P3:
+        """Точка под курсором на высоте z."""
+        a, b = (pos.x() - self.o.x()) / self.k, -(pos.y() - self.o.y()) / self.k
+        ux, uy, uz = self.U
+        s = hypot(ux, uy)
+        t = (b - (z - self.c[2]) * uz) / s if s > 0.05 else 0.0
+        fx, fy = (ux / s, uy / s) if s > 0.05 else (0.0, 0.0)
+        return self.c[0] + a * self.R[0] + t * fx, self.c[1] + a * self.R[1] + t * fy, z
+
+    # ---------------------------------------------------------------- данные
+    def show_plan(self, pl: Plan | None, rules: room.Rules | None) -> None:
+        self.pl, self.rules = pl, rules
+        self.numbers = {u.key: i for i, u in enumerate(pl.units, 1)} if pl else {}
+        if pl and self.sel and not (pl.unit(self.sel) or pl.opening(self.sel)):
+            self.sel = ""
+        self.update()
+
+    def set_flat(self, on: bool) -> None:
+        self.flat = on
+        self.whole()
+
+    def look(self, name: str) -> None:
+        self.yaw, self.pitch = VIEWS[name]
+        self.whole()
+
+    def whole(self) -> None:
+        self.zoom, self.pan = 1.0, QPointF(0, 0)
+        self.update()
+
+    def clear_sizes(self) -> None:
+        self.sizes.clear()
+        self.points.clear()
+        self.measured.emit()
+        self.update()
+
+    def set_measure(self, on: bool) -> None:
+        self.measure = on
+        self.points.clear()
+        self.cur = None
+        self.setCursor(Qt.CursorShape.CrossCursor if on else Qt.CursorShape.ArrowCursor)
+        self.update()
+
+    # ---------------------------------------------------------------- тела
+    def unit_faces(self, u: Unit) -> list[Face]:
+        sign = (u.x, u.y, u.rot, u.flip, u.l, u.b, u.h, len(u.solids), id(u.solids))
+        got = self.cache.get(u.key)
+        if got and got[0] == sign:
+            return got[1]
+        fs: list[Face] = []
+        sysm = next((ln.sysm for ln in self.pl.links if ln.a == u.key + ".out"), "В1") if self.pl else "В1"
+        for s in u.solids:
+            fs += self.solid(s, u, sysm)
+        self.cache[u.key] = sign, fs
+        return fs
+
+    def solid(self, s: Solid, u: Unit, sysm: str) -> list[Face]:
+        a, b = u.world(s.a), u.world(s.b)
+        col = pipe_color("В0" if s.tone == "in" else sysm) if s.tone in ("in", "out") else TONES[s.tone]
+        return tube(a, b, s.r, col, u.key) if s.r else box_faces(a, b, col, u.key)
+
+    def faces(self) -> list[Face]:
+        pl = self.pl
+        assert pl
+        out: list[Face] = []
+        for u in pl.units:
+            if u.placed:
+                out += self.unit_faces(u)
+        if self.pipes and not self.flat:
+            for r in pl.routes:
+                col, rr = pipe_color(r.sysm), max(r.dn / 2000 + 0.004, 0.018)
+                for p, q in zip(r.pts, r.pts[1:], strict=False):
+                    out += tube(p, q, rr, col, "")
+        for o in pl.openings:
+            a, b = pl.point(o, -0.25), pl.point(o, 0.06)
+            out += tube(a, b, max(o.dn / 2000 + 0.025, 0.05), pipe_color(o.sysm), o.key)
+        return out
+
+    # ---------------------------------------------------------------- рисование
+    def paintEvent(self, _: Any) -> None:
+        q = QPainter(self)
+        q.fillRect(self.rect(), QColor(C.DESK))
+        if not self.pl:
+            q.setPen(QColor(C.MUT))
+            q.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "План появится вместе со схемой")
+            return
+        q.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.prepare()
+        self.paint_room(q)
+        self.paint_bodies(q)
+        if self.flat:
+            self.paint_outline(q)
+        self.paint_marks(q)
+        self.paint_sizes(q)
+        q.end()
+
+    def poly(self, ps: list[P3]) -> QPolygonF:
+        return QPolygonF([self.scr(p) for p in ps])
+
+    def paint_room(self, q: QPainter) -> None:
+        pl = self.pl
+        assert pl
+        floor = QColor("#f4f2ec" if not C.dark else "#2b2a28")
+        line = QColor("#d8d4ca" if not C.dark else "#3a3835")
+        q.setPen(QPen(line, 1))
+        q.setBrush(floor)
+        q.drawPolygon(self.poly([(0, 0, 0), (pl.l, 0, 0), (pl.l, pl.w, 0), (0, pl.w, 0)]))
+        for i in range(1, int(pl.l + 0.99)):
+            q.drawLine(self.scr((i, 0, 0)), self.scr((i, pl.w, 0)))
+        for i in range(1, int(pl.w + 0.99)):
+            q.drawLine(self.scr((0, i, 0)), self.scr((pl.l, i, 0)))
+        if pl.pit and pl.pit.placed:
+            x0, y0, x1, y1 = pl.pit.rect
+            sel = self.sel == "pit"
+            q.setPen(QPen(QColor(C.ACC if sel else "#8b8478"), 2 if sel else 1.2))
+            q.setBrush(QBrush(QColor("#b9b2a4" if not C.dark else "#57534c"), Qt.BrushStyle.BDiagPattern))
+            q.drawPolygon(self.poly([(x0, y0, 0), (x1, y0, 0), (x1, y1, 0), (x0, y1, 0)]))
+        d, wall = pl.door, QColor("#8f897c" if not C.dark else "#8b867c")
+        hot = "door" in (self.sel, self.hover)
+        t = 0.2
+        ends = {"S": ((0, 0), (pl.l, 0), (0, -1)), "N": ((0, pl.w), (pl.l, pl.w), (0, 1)), "W": ((0, 0), (0, pl.w), (-1, 0)), "E": ((pl.l, 0), (pl.l, pl.w), (1, 0))}
+        for k, (a, b, n) in ends.items():
+            ln = pl.side(k)
+            ax = ((b[0] - a[0]) / ln, (b[1] - a[1]) / ln)
+
+            def at(s: float, out: float, z: float, a: Any = a, ax: Any = ax, n: Any = n) -> P3:
+                return a[0] + ax[0] * s + n[0] * out, a[1] + ax[1] * s + n[1] * out, z
+            spans = [(-t, d.at), (d.at + d.w, ln + t)] if d.wall == k else [(-t, ln + t)]
+            if self.flat:
+                q.setPen(QPen(wall, 1))
+                q.setBrush(QBrush(wall, Qt.BrushStyle.BDiagPattern))
+                for s0, s1 in spans:
+                    q.drawPolygon(self.poly([at(s0, 0, 0), at(s1, 0, 0), at(s1, t, 0), at(s0, t, 0)]))
+                if d.wall == k:
+                    q.setPen(QPen(QColor(C.ACC if hot else "#8f897c"), 2 if hot else 1.3))
+                    q.setBrush(Qt.BrushStyle.NoBrush)
+                    q.drawPolyline(QPolygonF([self.scr(at(d.at + d.w * (1 - cos(g * pi / 24)), t + d.w * sin(g * pi / 24), 0)) for g in range(13)]))
+                    q.drawLine(self.scr(at(d.at + d.w, t, 0)), self.scr(at(d.at + d.w, t + d.w, 0)))
+            elif dot((float(-n[0]), float(-n[1]), 0.0), self.V) < -0.02:             # дальние стены: видны изнутри
+                q.setPen(QPen(wall, 1))
+                q.setBrush(QColor("#e9e5db" if k in "SN" else "#e1dccf") if not C.dark else QColor("#353330" if k in "SN" else "#2f2d2b"))
+                q.drawPolygon(self.poly([at(0, 0, 0), at(ln, 0, 0), at(ln, 0, pl.h), at(0, 0, pl.h)]))
+                if d.wall == k:
+                    q.setBrush(QColor(C.ACC_BG if hot else "#c9b79c" if not C.dark else "#574a3a"))
+                    q.drawPolygon(self.poly([at(d.at, 0, 0), at(d.at + d.w, 0, 0), at(d.at + d.w, 0, d.h), at(d.at, 0, d.h)]))
+            else:
+                q.setPen(QPen(wall, 1.4))
+                q.drawLine(self.scr(at(0, 0, 0)), self.scr(at(ln, 0, 0)))
+                if d.wall == k:
+                    q.setPen(QPen(QColor(C.ACC if hot else "#a08a68"), 1.6, Qt.PenStyle.DashLine))
+                    q.setBrush(Qt.BrushStyle.NoBrush)
+                    q.drawPolygon(self.poly([at(d.at, 0, 0), at(d.at + d.w, 0, 0), at(d.at + d.w, 0, d.h), at(d.at, 0, d.h)]))
+
+    def bad(self) -> set[str]:
+        return {k for a in self.pl.problems if a.level == "norm" for k in a.keys} if self.pl else set()
+
+    def paint_bodies(self, q: QPainter) -> None:
+        bad = self.bad()
+        (vx, vy, vz), k, (cx, cy, cz) = self.V, self.k, self.c          # на кадр приходится до двух тысяч граней: проекция развёрнута в строку
+        rx, ry = self.R[0] * k, self.R[1] * k
+        ux, uy, uz = (v * k for v in self.U)
+        ox, oy = self.o.x() - rx * cx - ry * cy, self.o.y() + ux * cx + uy * cy + uz * cz
+        see = []
+        for ps, n, col, own in self.faces():
+            if n[0] * vx + n[1] * vy + n[2] * vz < -0.001:
+                p, r = ps[0], ps[len(ps) // 2]                            # противоположные вершины: середина грани — между ними
+                see.append(((p[0] + r[0]) * vx + (p[1] + r[1]) * vy + (p[2] + r[2]) * vz, ps, n, col, own))
+        see.sort(key=lambda a: -a[0])
+        self.drawn = []
+        hues: dict[tuple[str, int, str], tuple[QBrush, QPen]] = {}
+        for _, ps, n, col, own in see:
+            sh = int(8 * max(0.0, dot(n, LIGHT)) + 0.5)
+            mark = "s" if own and own == self.sel else "h" if own and own == self.hover else "b" if own in bad else ""
+            got = hues.get((col, sh, mark))
+            if got is None:
+                c = QColor(col)
+                f = 0.66 + 0.42 * sh / 8
+                c = QColor(*(min(255, int(v * f)) for v in (c.red(), c.green(), c.blue())))
+                if mark:
+                    t, w = QColor(C.ERR if mark == "b" else C.ACC), (0.22 if self.flat else 0.5) if mark == "s" else 0.38 if mark == "b" else 0.25
+                    c = QColor(int(c.red() * (1 - w) + t.red() * w), int(c.green() * (1 - w) + t.green() * w), int(c.blue() * (1 - w) + t.blue() * w))
+                got = hues[col, sh, mark] = QBrush(c), QPen(c.darker(108), 0.6)
+            q.setBrush(got[0])
+            q.setPen(got[1])
+            pg = QPolygonF([QPointF(ox + x * rx + y * ry, oy - x * ux - y * uy - z * uz) for x, y, z in ps])
+            q.drawPolygon(pg)
+            self.drawn.append((pg, own, ps, n))
+
+    def paint_outline(self, q: QPainter) -> None:
+        """В плане — ещё и габарит агрегата, по нему считаются проходы, и трубы линиями: сплошные — внизу, штрихом — под потолком."""
+        assert self.pl
+        for r in self.pl.routes if self.pipes else []:
+            for a, b in zip(r.pts, r.pts[1:], strict=False):
+                if abs(a[2] - b[2]) < 0.01:
+                    q.setPen(QPen(QColor(pipe_color(r.sysm)), 2.2, Qt.PenStyle.DashLine if a[2] > 1.7 else Qt.PenStyle.SolidLine))
+                    q.drawLine(self.scr(a), self.scr(b))
+        bad = self.bad()
+        for u in self.pl.units:
+            if not u.placed:
+                continue
+            x0, y0, x1, y1 = u.rect
+            on = u.key in (self.sel, self.hover)
+            q.setPen(QPen(QColor(C.ACC if on else C.ERR if u.key in bad else "#57534c" if not C.dark else "#b5b0a6"), 2 if on or u.key in bad else 1.1))
+            q.setBrush(Qt.BrushStyle.NoBrush)
+            q.drawPolygon(self.poly([(x0, y0, 0), (x1, y0, 0), (x1, y1, 0), (x0, y1, 0)]))
+
+    def pill(self, q: QPainter, at: QPointF, text: str, back: str, ink: str, bold: bool = False, px: int = 12) -> QRectF:
+        f = QFont(self.font())
+        f.setPixelSize(px)
+        f.setBold(bold)
+        q.setFont(f)
+        w = q.fontMetrics().horizontalAdvance(text) + 10
+        h = q.fontMetrics().height() + 2
+        r = QRectF(at.x() - w / 2, at.y() - h / 2, w, h)
+        q.setPen(Qt.PenStyle.NoPen)
+        q.setBrush(QColor(back))
+        q.drawRoundedRect(r, 4, 4)
+        q.setPen(QColor(ink))
+        q.drawText(r, Qt.AlignmentFlag.AlignCenter, text)
+        return r
+
+    def paint_marks(self, q: QPainter) -> None:
+        pl = self.pl
+        assert pl
+        for u in pl.units:
+            if u.placed:
+                x0, y0, x1, y1 = u.rect
+                p = self.scr(((x0 + x1) / 2, (y0 + y1) / 2, 0.0 if self.flat else u.z + u.h + 0.12))
+                self.pill(q, p, str(self.numbers.get(u.key, "")), C.ACC if u.key == self.sel else C.SF, "#ffffff" if u.key == self.sel else C.INK, True, 13)
+        for o in pl.openings:
+            p = self.scr(pl.point(o, -0.42))
+            self.pill(q, p, o.sysm + (f" {o.key[2:]}" if o.key in ("in1", "in2") and pl.opening("in2") else ""), C.ACC if o.key == self.sel else C.SF, "#ffffff" if o.key == self.sel else pipe_color(o.sysm) if not C.dark else C.INK, False, 11)
+        for a in pl.problems:
+            if a.line and a.level == "norm":
+                (ax, ay), (bx, by) = a.line
+                q.setPen(QPen(QColor(C.ERR), 2, Qt.PenStyle.DashLine))
+                q.drawLine(self.scr((ax, ay, 0.02)), self.scr((bx, by, 0.02)))
+        if self.flat and not self.measure:
+            self.paint_ties(q)
+
+    def ties(self) -> list[tuple[P3, P3]]:
+        """Привязки выбранного: до ближайшего препятствия в каждую сторону."""
+        pl = self.pl
+        assert pl
+        u = pl.unit(self.sel)
+        if u and u.placed:
+            x0, y0, x1, y1 = u.rect
+            cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+            rs = [v.rect for v in [*pl.units, *([pl.pit] if pl.pit else [])] if v.placed and v is not u and v.kind != "pit"]
+            row, col = [r for r in rs if r[1] < y1 and r[3] > y0], [r for r in rs if r[0] < x1 and r[2] > x0]
+            w = max([r[2] for r in row if r[2] <= x0 + 1e-6] or [0.0])
+            e = min([r[0] for r in row if r[0] >= x1 - 1e-6] or [pl.l])
+            s = max([r[3] for r in col if r[3] <= y0 + 1e-6] or [0.0])
+            n = min([r[1] for r in col if r[1] >= y1 - 1e-6] or [pl.w])
+            return [((w, cy, 0.0), (x0, cy, 0.0)), ((x1, cy, 0.0), (e, cy, 0.0)), ((cx, s, 0.0), (cx, y0, 0.0)), ((cx, y1, 0.0), (cx, n, 0.0))]
+        o = pl.opening(self.sel)
+        if o:
+            a, side = pl.point(o), pl.side(o.wall)
+            b0, b1 = (o.at, o.at + o.w) if o.key == "door" else (o.at, o.at)
+
+            def on(v: float) -> P3:
+                return (v, a[1], 0.0) if o.wall in "SN" else (a[0], v, 0.0)
+            return [(on(0.0), on(b0)), (on(b1), on(side))]
+        return []
+
+    def paint_ties(self, q: QPainter) -> None:
+        for a, b in self.ties():
+            v = hypot(a[0] - b[0], a[1] - b[1])
+            if v > 0.005:
+                self.size(q, a, b, fmt(v, 2), C.ACC_INK, thin=True)
+
+    def size(self, q: QPainter, a: P3, b: P3, text: str, col: str, thin: bool = False) -> None:
+        p, r = self.scr(a), self.scr(b)
+        q.setPen(QPen(QColor(col), 1.2 if thin else 1.8))
+        q.drawLine(p, r)
+        q.setBrush(QColor(col))
+        for t in (p, r):
+            q.drawEllipse(t, 2.4, 2.4)
+        self.pill(q, (p + r) / 2, text, C.SF, col, not thin, 12)
+
+    def paint_sizes(self, q: QPainter) -> None:
+        items = list(self.sizes)
+        if self.points and self.cur:
+            items.append((self.points[0], self.cur[0]))
+        for a, b in items:
+            d = sub(b, a)
+            ln = hypot(d[0], d[1]) if self.flat else sqrt(dot(d, d))
+            legs = [v for v in d[:2 if self.flat else 3] if abs(v) > 0.005]
+            if len(legs) > 1:                             # наклонный размер: ещё и катеты
+                c = (b[0], a[1], a[2])
+                q.setPen(QPen(QColor(C.ACC), 1, Qt.PenStyle.DotLine))
+                e = (b[0], b[1], a[2])
+                for s, t in ((a, c), (c, e), (e, b)):
+                    q.drawLine(self.scr(s), self.scr(t))
+                more = "  (" + " · ".join(f"{n} {fmt(abs(v), 2)}" for n, v in zip("XYZ", d, strict=True) if abs(v) > 0.005 and not (self.flat and n == "Z")) + ")"
+            else:
+                more = ""
+            self.size(q, a, b, fmt(ln, 3, True) + " м" + more, C.ACC_INK)
+        if self.measure and self.cur:
+            p = self.scr(self.cur[0])
+            q.setPen(QPen(QColor(C.ACC), 1.6))
+            q.setBrush(Qt.BrushStyle.NoBrush)
+            if self.cur[1]:
+                q.drawRect(QRectF(p.x() - 5, p.y() - 5, 10, 10))
+            else:
+                q.drawEllipse(p, 4, 4)
+
+    # ---------------------------------------------------------------- мышь
+    def at(self, pos: QPointF) -> str:
+        """Что под курсором."""
+        pl = self.pl
+        if not pl or not hasattr(self, "k"):
+            return ""
+        for o in pl.openings:
+            a = self.scr(pl.point(o, -0.42))
+            if abs(a.x() - pos.x()) < 18 and abs(a.y() - pos.y()) < 11:
+                return o.key
+        for pg, own, _, _ in reversed(self.drawn):
+            if own and pg.containsPoint(pos, Qt.FillRule.OddEvenFill):
+                return own
+        if self.flat:
+            x, y, _ = self.ground(pos)
+            for u in [*pl.units, *([pl.pit] if pl.pit else [])]:
+                if u.placed and u.rect[0] <= x <= u.rect[2] and u.rect[1] <= y <= u.rect[3]:
+                    return u.key
+            d = pl.door
+            a, b = pl.point(d), {"S": (1, 0), "N": (1, 0), "E": (0, 1), "W": (0, 1)}[d.wall]
+            s, out = (x - a[0]) * b[0] + (y - a[1]) * b[1], abs((x - a[0]) * b[1]) + abs((y - a[1]) * b[0])
+            if 0 <= s <= d.w and out < 0.3:
+                return "door"
+        else:
+            d = pl.door
+            a, b = pl.point(d), {"S": (1, 0), "N": (1, 0), "E": (0, 1), "W": (0, 1)}[d.wall]
+            e = (a[0] + b[0] * d.w, a[1] + b[1] * d.w)
+            if self.poly([(a[0], a[1], 0), (*e, 0), (*e, d.h), (a[0], a[1], d.h)]).containsPoint(pos, Qt.FillRule.OddEvenFill):
+                return "door"
+            p = pl.pit
+            if p and p.placed:
+                x, y, _ = self.ground(pos)
+                if p.rect[0] <= x <= p.rect[2] and p.rect[1] <= y <= p.rect[3]:
+                    return "pit"
+        return ""
+
+    def snap(self, pos: QPointF) -> tuple[P3, bool]:
+        """Точка измерения: вершина рядом с курсором, иначе — точка на грани под ним, в плане — на ближайшем контуре."""
+        pl = self.pl
+        assert pl
+        pts: list[P3] = [(x, y, z) for x in (0.0, pl.l) for y in (0.0, pl.w) for z in ((0.0,) if self.flat else (0.0, pl.h))]
+        d = pl.door
+        a, b = pl.point(d), (1, 0) if d.wall in "SN" else (0, 1)
+        for s in (0.0, d.w):
+            pts += [(a[0] + b[0] * s, a[1] + b[1] * s, z) for z in ((0.0,) if self.flat else (0.0, d.h))]
+        for o in pl.openings:
+            p = pl.point(o)
+            pts.append((p[0], p[1], 0.0) if self.flat else p)
+        for u in [*pl.units, *([pl.pit] if pl.pit else [])]:
+            if not u.placed:
+                continue
+            x0, y0, x1, y1 = u.rect
+            pts += [(x, y, z) for x in (x0, x1) for y in (y0, y1) for z in ((0.0,) if self.flat else (u.z, u.z + u.h))]
+            for s in u.solids:
+                if s.tone in ("motor", "tank", "meter") and s.r and abs(s.a[2] - s.b[2]) > 0.05:
+                    p = u.world(s.b)
+                    pts.append((p[0], p[1], 0.0) if self.flat else p)
+        if not self.flat:
+            pts += [p for r in pl.routes for p in r.pts]
+        best = min(pts, key=lambda p: (self.scr(p) - pos).manhattanLength())
+        if (self.scr(best) - pos).manhattanLength() < 14:
+            return best, True
+        if self.flat:
+            g = self.ground(pos)
+            lim = 10 / self.k
+            for r in [(0.0, 0.0, pl.l, pl.w), *(u.rect for u in pl.units if u.placed)]:
+                if r[1] - lim <= g[1] <= r[3] + lim:
+                    for x in (r[0], r[2]):
+                        if abs(g[0] - x) < lim:
+                            return (x, round(g[1], 2), 0.0), False
+                if r[0] - lim <= g[0] <= r[2] + lim:
+                    for y in (r[1], r[3]):
+                        if abs(g[1] - y) < lim:
+                            return (round(g[0], 2), y, 0.0), False
+            return (round(g[0], 2), round(g[1], 2), 0.0), False
+        for pg, _, ps, n in reversed(self.drawn):
+            if pg.containsPoint(pos, Qt.FillRule.OddEvenFill):
+                return self.hit(pos, ps[0], n), False
+        for n, p0 in (((0.0, 0.0, 1.0), (0.0, 0.0, 0.0)), ((1.0, 0.0, 0.0), (0.0, 0.0, 0.0)), ((-1.0, 0.0, 0.0), (pl.l, 0.0, 0.0)), ((0.0, 1.0, 0.0), (0.0, 0.0, 0.0)), ((0.0, -1.0, 0.0), (0.0, pl.w, 0.0))):
+            if dot(n, self.V) < -0.02:
+                p = self.hit(pos, p0, n)
+                if -0.01 <= p[0] <= pl.l + 0.01 and -0.01 <= p[1] <= pl.w + 0.01 and -0.01 <= p[2] <= pl.h + 0.01:
+                    return p, False
+        return best, True
+
+    def hit(self, pos: QPointF, p0: P3, n: P3) -> P3:
+        """Пересечение луча взгляда с плоскостью."""
+        a, b = (pos.x() - self.o.x()) / self.k, -(pos.y() - self.o.y()) / self.k
+        p = (self.c[0] + a * self.R[0] + b * self.U[0], self.c[1] + a * self.R[1] + b * self.U[1], self.c[2] + b * self.U[2])
+        t = dot(sub(p0, p), n) / dot(self.V, n)
+        return p[0] + t * self.V[0], p[1] + t * self.V[1], p[2] + t * self.V[2]
+
+    def mousePressEvent(self, e: Any) -> None:
+        if not self.pl:
+            return
+        self.setFocus()
+        self.press, self.moved = e.position(), False
+        self.last = e.position()
+        self.turning = not self.flat and e.button() == Qt.MouseButton.LeftButton and not e.modifiers() & Qt.KeyboardModifier.ShiftModifier
+        if self.measure and e.button() == Qt.MouseButton.LeftButton:
+            return
+        self.grab = self.at(e.position()) if e.button() == Qt.MouseButton.LeftButton else ""
+        self.sel = self.grab if e.button() == Qt.MouseButton.LeftButton else self.sel
+        self.picked.emit(self.sel)
+        if self.grab:
+            u, o = self.pl.unit(self.grab), self.pl.opening(self.grab)
+            z = o.z if o else 0.0
+            g = self.ground(e.position(), z)
+            if u and u.placed:
+                self.start = g, u.x or 0.0, u.y or 0.0
+            elif o:
+                p = self.pl.point(o)
+                self.start = g, p[0], p[1]
+            else:
+                self.grab = ""
+        self.update()
+
+    def mouseMoveEvent(self, e: Any) -> None:
+        if not self.pl or not hasattr(self, "k"):
+            return
+        pos = e.position()
+        if self.press is None or self.measure and not self.moved and (pos - self.press).manhattanLength() < 5:
+            if self.measure:
+                self.cur = self.snap(pos)
+                self.update()
+            else:
+                h = self.at(pos)
+                if h != self.hover:
+                    self.hover = h
+                    self.setCursor(Qt.CursorShape.OpenHandCursor if h else Qt.CursorShape.ArrowCursor)
+                    u, o = self.pl.unit(h), self.pl.opening(h)
+                    self.setToolTip(u.name + (f"\n{u.size}" if u.size else "") if u else o.name if o else "")
+                    self.update()
+            return
+        if not self.moved and (pos - self.press).manhattanLength() < 4:
+            return
+        self.moved = True
+        d = pos - self.last
+        self.last = pos
+        if self.grab and not (not self.flat and self.pitch < 6):
+            self.drag(pos, bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier))
+        elif getattr(self, "turning", False):
+            self.yaw = (self.yaw - d.x() * 0.4) % 360
+            self.pitch = min(max(self.pitch + d.y() * 0.4, 0.0), 90.0)
+        else:
+            self.pan += d
+        self.update()
+
+    def drag(self, pos: QPointF, fine: bool) -> None:
+        pl = self.pl
+        assert pl and self.start and self.rules
+        u, o = pl.unit(self.grab), pl.opening(self.grab)
+        g = self.ground(pos, o.z if o else 0.0)
+        x, y = self.start[1] + g[0] - self.start[0][0], self.start[2] + g[1] - self.start[0][1]
+        step = 0.01 if fine else SNAP
+        if o:
+            self.slide(o, g[0], g[1], step)
+        elif u and u.kind == "panel":
+            self.hang(u, x + u.dims[0] / 2, y + u.dims[1] / 2, step)
+        elif u:
+            w, h = u.dims
+
+            def stick(v: float, far: float) -> float:
+                """К стене — на обычный зазор."""
+                v = round(v / step) * step
+                return v if fine else room.BACK if abs(v - room.BACK) < STICK else far if abs(far - v) < STICK else v
+            x, y = stick(x, pl.l - w - room.BACK), stick(y, pl.w - h - room.BACK)
+            u.x, u.y, u.manual = round(min(max(x, -w / 2), pl.l - w / 2), 3), round(min(max(y, -h / 2), pl.w - h / 2), 3), True
+        room.refresh(pl, self.rules)
+        self.moving.emit()
+
+    def wall_of(self, x: float, y: float) -> tuple[str, float]:
+        """Ближайшая стена и место вдоль неё."""
+        pl = self.pl
+        assert pl
+        d = {"W": abs(x), "E": abs(pl.l - x), "S": abs(y), "N": abs(pl.w - y)}
+        w = min(d, key=lambda k: d[k])
+        return w, x if w in "SN" else y
+
+    def slide(self, o: Opening, x: float, y: float, step: float) -> None:
+        pl = self.pl
+        assert pl
+        w, a = self.wall_of(x, y)                          # середина проёма — под курсором
+        a -= o.w / 2
+        o.wall, o.at, o.manual = w, round(min(max(round(a / step) * step, 0.0 if o.w else 0.1), pl.side(w) - (o.w or 0.1)), 3), True
+
+    def hang(self, u: Unit, x: float, y: float, step: float) -> None:
+        """Щит всегда на стене: переходит на ближайшую и поворачивается к ней спиной."""
+        pl = self.pl
+        assert pl
+        w, a = self.wall_of(x, y)
+        a = round(min(max(round((a - u.l / 2) / step) * step, 0.0), pl.side(w) - u.l), 3)
+        u.rot = {"S": 0, "E": 90, "N": 180, "W": 270}[w]
+        u.x, u.y = {"S": (a, 0.0), "N": (a, pl.w - u.b), "W": (0.0, a), "E": (pl.l - u.b, a)}[w]
+        u.manual = True
+
+    def mouseReleaseEvent(self, e: Any) -> None:
+        if self.press is None:
+            return
+        moved, self.press = self.moved, None
+        if self.measure and not moved and e.button() == Qt.MouseButton.LeftButton:
+            p = self.snap(e.position())[0]
+            self.points.append(p)
+            if len(self.points) == 2:
+                self.sizes.append((self.points[0], self.points[1]))
+                self.points.clear()
+                self.measured.emit()
+        elif self.grab and moved:
+            self.dropped.emit(self.grab)
+        self.grab, self.moved = "", False
+        self.update()
+
+    def mouseDoubleClickEvent(self, e: Any) -> None:
+        if not self.measure and not self.at(e.position()):
+            self.whole()
+
+    def wheelEvent(self, e: Any) -> None:
+        if not self.pl or not hasattr(self, "k"):
+            return
+        f = 1.15 ** (e.angleDelta().y() / 120)
+        z = min(max(self.zoom * f, 0.4), 12.0)
+        f, self.zoom = z / self.zoom, z
+        p = e.position() - QPointF(self.width() / 2, self.height() / 2)
+        self.pan = p - (p - self.pan) * f
+        self.update()
+
+    def nudge(self, dx: float, dy: float) -> None:
+        """Стрелки: сдвиг на 5 см, с Shift — на 1 см."""
+        pl = self.pl
+        u, o = (pl.unit(self.sel), pl.opening(self.sel)) if pl else (None, None)
+        if u and u.placed and u.kind != "panel":
+            u.x, u.y, u.manual = round((u.x or 0) + dx, 3), round((u.y or 0) + dy, 3), True
+        elif u and u.placed and pl:
+            along = dx if u.rot % 180 == 0 else dy
+            w = u.dims
+            u.x, u.y, u.manual = round(min(max((u.x or 0) + (along if u.rot % 180 == 0 else 0), 0), pl.l - w[0]), 3), round(min(max((u.y or 0) + (along if u.rot % 180 else 0), 0), pl.w - w[1]), 3), True
+        elif o and pl:
+            o.at, o.manual = round(min(max(o.at + (dx if o.wall in "SN" else dy), 0.0), pl.side(o.wall) - o.w), 3), True
+        else:
+            return
+        self.dropped.emit(self.sel)
+
+    def keyPressEvent(self, e: Any) -> None:
+        k, K = e.key(), Qt.Key
+        s = 0.01 if e.modifiers() & Qt.KeyboardModifier.ShiftModifier else SNAP
+        step = {K.Key_Left: (-s, 0.0), K.Key_Right: (s, 0.0), K.Key_Up: (0.0, s), K.Key_Down: (0.0, -s)}.get(k)
+        if step and self.sel:
+            self.nudge(*step)
+        elif k == K.Key_R and self.sel:
+            self.turned.emit(self.sel)
+        elif k == K.Key_Escape:
+            if self.points:
+                self.points.clear()
+            else:
+                self.sel = ""
+                self.picked.emit("")
+            self.update()
+        else:
+            super().keyPressEvent(e)

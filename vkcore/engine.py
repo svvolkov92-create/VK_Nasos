@@ -1059,6 +1059,12 @@ def compute(src: Project, norms: Norms, db: EquipDB, rules: Rules) -> Result:
             bad = overlaps(c.r.scheme)
             if bad:
                 c.check(WARN, "layout:overlap", f"После сдвига мышью на схеме есть наложения: {len(bad)}", "; ".join(f"{a} ↔ {b}" for a, b in bad[:2]), "", "", "Отодвиньте подписи или верните их на место двойным щелчком в режиме «Двигать».", "scheme")
+        if p.data["room"]["sheet"]:
+            from . import room
+            pl = c.r.x["room"] = room.make(p, c.r, norms, db.items)
+            bad = [a for a in pl.problems if a.level == "norm"] if pl else []
+            if bad:
+                c.check(WARN, "room:pass", f"План размещения: нарушено проходов — {len(bad)}", bad[0].text, "", bad[0].ref, "Передвиньте агрегаты на плане или измените размеры помещения.", "room")
         old = [q for q, t in c.r.x["status"].items() if t == "old"]
         if old:
             c.check(WARN, "spec:old", f"Подбор арматуры устарел: изменился диаметр, позиций {len(old)}", "поз. " + ", ".join(old), "", "", "Выберите марку заново на странице «Подбор оборудования».", "select")

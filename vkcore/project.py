@@ -36,6 +36,7 @@ class Project:
         self.variants: list[dict] = []               # сравнения вариантов: что рассматривали, что выбрали и почему
         self.remarks: list[dict] = []                # замечания на схеме
         self.fills: dict[str, str] = {}              # пустые места документов, заполненные вручную: {документ|строка: значение}
+        self.layout: dict[str, Any] = {}             # компоновка помещения: {"units": {ключ: место, поворот, размеры}, "ports": вводы и выводы, "door": дверь}
         self.summary: dict[str, str] = {}            # состояние для списка объектов: objects.summary()
         self.path: Path | None = None
 
@@ -69,7 +70,7 @@ class Project:
     def input_hash(self) -> str:
         """Отпечаток всего, что влияет на документы: по нему выпуск помечается устаревшим."""
         keep = (self.data, self.meta, self.over, {k: v.get("model") for k, v in self.selection.items()}, self.elements,
-                self.added, self.comments, self.pipes, *([self.shifts] if self.shifts else []), *([self.variants] if self.variants else []), *([self.fills] if self.fills else []))
+                self.added, self.comments, self.pipes, *([self.shifts] if self.shifts else []), *([self.variants] if self.variants else []), *([self.fills] if self.fills else []), *([self.layout] if self.layout and self.data["room"].get("sheet") else []))
         raw = json.dumps(keep, ensure_ascii=False, sort_keys=True, default=str)
         return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
@@ -78,7 +79,7 @@ class Project:
         p = Project.from_dict(self.to_dict())
         for k in ("obj.code", "obj.name", "obj.address", "tu.number", "tu.date"):
             p.set(k, None)
-        p.comments, p.issues, p.tasks, p.path, p.variants, p.remarks, p.fills, p.summary = {}, [], {}, None, [], [], {}, {}
+        p.comments, p.issues, p.tasks, p.path, p.variants, p.remarks, p.fills, p.summary, p.layout = {}, [], {}, None, [], [], {}, {}, {}
         return p
 
     # --------------------------------------------------------------- файл
@@ -87,7 +88,7 @@ class Project:
                 "data": copy.deepcopy(self.data), "meta": copy.deepcopy(self.meta), "overrides": dict(self.over),
                 "selection": copy.deepcopy(self.selection), "elements": copy.deepcopy(self.elements), "added": copy.deepcopy(self.added), "shifts": copy.deepcopy(self.shifts),
                 "comments": dict(self.comments), "pipes": copy.deepcopy(self.pipes), "issues": copy.deepcopy(self.issues),
-                "tasks": copy.deepcopy(self.tasks), "norms": copy.deepcopy(self.norms), "variants": copy.deepcopy(self.variants), "remarks": copy.deepcopy(self.remarks), "fills": dict(self.fills), "summary": dict(self.summary)}
+                "tasks": copy.deepcopy(self.tasks), "norms": copy.deepcopy(self.norms), "variants": copy.deepcopy(self.variants), "remarks": copy.deepcopy(self.remarks), "fills": dict(self.fills), "layout": copy.deepcopy(self.layout), "summary": dict(self.summary)}
 
     @classmethod
     def from_dict(cls, raw: dict) -> Project:
@@ -108,7 +109,7 @@ class Project:
                 p.data[g][k] = None
                 del p.meta[key]
         p.over = dict(raw.get("overrides", {}))
-        for attr in ("selection", "elements", "added", "shifts", "comments", "pipes", "issues", "tasks", "norms", "variants", "remarks", "fills", "summary"):
+        for attr in ("selection", "elements", "added", "shifts", "comments", "pipes", "issues", "tasks", "norms", "variants", "remarks", "fills", "layout", "summary"):
             setattr(p, attr, copy.deepcopy(raw.get(attr, getattr(p, attr))))
         return p
 

@@ -22,6 +22,7 @@ from .pages_in import ConsumersPage, G, ZonesPage
 from .pages_objects import ObjectsPage
 from .pages_out import CalcPage, DocsPage, JournalPage, SchemePage
 from .pages_ref import DbPage, NormsPage, RulesPage
+from .pages_room import RoomPage
 from .pages_select import SelectPage
 from .pages_start import QuickPage
 from .preview import Preview, SchemeWindow, fill_makers
@@ -38,7 +39,7 @@ EXT = "Проект ВК-Конструктора (*.vkproj)"
 SUBS = {"tu": "Напор из ТУ обязательно привяжите к отметке.", "inlet": "DN можно задать или поручить программе.", "fire": "Число струй программа сверяет с табл. 7.1 СП 10.13130, решение подтверждаете вы.", "gvs": "Теплообменник и тепловую схему считает раздел ТМ.",
         "ps": "Группа насосов ставится на каждую зону, которой не хватает напора сети.", "wt": "Технологию очистки программа не подбирает."}
 REF = {"db", "norms", "rules", "objects"}                                  # справочники: схема им не нужна
-MODES = {"select": "data", "calc": "split", "cons": "data"}  # как открывать страницу в первый раз; остальные — «вместе»
+MODES = {"select": "data", "calc": "split", "cons": "data", "room": "data"}  # как открывать страницу в первый раз; остальные — «вместе»
 
 
 class Stack(QStackedWidget):
@@ -195,7 +196,7 @@ class Window(QMainWindow):
         self.db, self.norms, self.rules = DbPage(st), NormsPage(st), RulesPage(st)
         items: list[tuple[str, str, Any]] = [
             ("objects", "Мои объекты", self.objs), ("home", "Обзор", self.home), ("quick", "Быстрый старт", self.quick), ("obj", "Объект", form("obj")), ("bld", "Здание", form("bld")), ("tu", "Технические условия", form("tu")), ("inlet", "Вводы", form("inlet")), ("zones", "Зоны", ZonesPage(st)), ("cons", "Потребители", ConsumersPage(st)),
-            ("gvs", "ГВС и циркуляция", form("gvs")), ("fire", "Пожаротушение", form("fire")), ("wt", "Водоподготовка", form("wt")), ("ps", "Насосная", form("ps")), ("room", "Помещение", form("room")), ("pref", "Предпочтения", form("pref")),
+            ("gvs", "ГВС и циркуляция", form("gvs")), ("fire", "Пожаротушение", form("fire")), ("wt", "Водоподготовка", form("wt")), ("ps", "Насосная", form("ps")), ("room", "Помещение", RoomPage(st)), ("pref", "Предпочтения", form("pref")),
             ("calc", "Расчёт", self.calc), ("select", "Подбор оборудования", self.sel), ("scheme", "Правки и замечания", self.sch), ("journal", "Журнал проверок", self.jour), ("docs", "Документы", self.docs),
             ("db", "База оборудования", self.db), ("norms", "Нормы", self.norms), ("rules", "Правила схемы", self.rules)]
         for key, title, w in items:

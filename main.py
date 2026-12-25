@@ -98,6 +98,16 @@ def selftest(out: Path, shot: Path | None) -> int:
         lines.append(f"OK просмотр: документов {len(docs_)}, {(time.perf_counter() - t) * 1000:.0f} мс")
         t = time.perf_counter()
         lines.append(f"OK варианты: {len(VariantsDialog(w.st, w).c['heads'])}, {(time.perf_counter() - t) * 1000:.0f} мс")
+        w.go("room")
+        page = w.stack.currentWidget()
+        page.set_view("3d")
+        app.processEvents()
+        t = time.perf_counter()
+        for _ in range(10):
+            page.view.yaw += 9
+            page.view.repaint()
+        lines.append(f"OK помещение: агрегатов {len(page.pl.units)}, замечаний {len(page.pl.problems)}, кадр 3D {(time.perf_counter() - t) * 100:.0f} мс")
+        page.set_view("plan")
         if shot:
             w.grab().save(str(shot))
         w.st.set_dirty(False)

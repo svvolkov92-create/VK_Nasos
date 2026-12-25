@@ -2,7 +2,7 @@
 import os
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 D = lambda *a: os.path.join(ROOT, *a)
-datas = [(D("data", f), "data") for f in ("norms.json", "rules.json", "superseded.json", "note.txt", "equipment.sqlite", "guide.html", "licenses.txt", "icon.ico", "font_metrics.json")]
+datas = [(D("data", f), "data") for f in ("norms.json", "rules.json", "superseded.json", "sizes.json", "note.txt", "equipment.sqlite", "guide.html", "licenses.txt", "icon.ico", "font_metrics.json")]
 datas += [(D("data", "templates"), "data/templates"), (D("data", "ui"), "data/ui"), (D("examples"), "data/examples")]
 if os.path.exists(D("data", "fonts", "GOST_type_B.ttf")):
     datas.append((D("data", "fonts"), "data/fonts"))

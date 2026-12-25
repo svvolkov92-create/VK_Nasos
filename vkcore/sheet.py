@@ -369,6 +369,9 @@ def compose(p: Project, r: Result, wanted: str = "", rest: list[Page] | None = N
         ins = insert.page(p, r)
         if ins:
             pages.append(ins)
+    if r.x.get("room"):
+        from . import room_sheet
+        pages.append(room_sheet.page(r.x["room"]))
     for i, pg in enumerate(pages, 1):
         frame(pg, p, i, len(pages), small=pg in spec[1:])
     return pages
