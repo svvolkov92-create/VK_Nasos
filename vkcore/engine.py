@@ -822,6 +822,9 @@ class Calc:
                 lo = pl.loss.get(g.key)
                 if lo:
                     self.step("Обвязка насосной", f"{g.sysm}: потери по плану помещения", "Δh_обв = Σ(λ·l/d + Σζ)·v²/2g + Σ(Q/Kv)²", text(lo) + f" = {fmt(lo.total)}", f"{fmt(x['hint'][g.key], 1)} м", "", "; ".join(t for t, _ in lo.parts) + ". Округлено вверх до 0,1 м.")
+        hard = [a for a in pl.problems if a.level == "clash"]
+        if hard:
+            self.check(ERROR, "room:clash", f"Коллизии в помещении: {len(hard)}", "; ".join(a.text for a in hard[:3]), "не допускаются", "", "Передвиньте отмеченное на плане или нажмите «Расставить заново».", "room")
         bad = [a for a in pl.problems if a.level == "norm"]
         if bad and (known or d["room"]["sheet"]):
             self.check(WARN, "room:pass", f"План размещения: нарушено проходов — {len(bad)}", bad[0].text, "", bad[0].ref, "Передвиньте агрегаты на плане или измените размеры помещения.", "room")

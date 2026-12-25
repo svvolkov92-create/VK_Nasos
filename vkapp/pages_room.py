@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QPushButton, QScrollArea, QSplitter, QVBoxLayout, QWidget
 
@@ -21,6 +21,7 @@ from .widgets import Edit, Form, IconButton, Page, RowButton, button, label
 TIP = {"plan": "Тяните агрегат, ввод, вывод или дверь. R — повернуть, стрелки — сдвинуть на 5 см, Shift — точнее. Колесо — масштаб.",
        "3d": "По пустому месту — повернуть, Shift или правая кнопка — сдвинуть. Агрегаты и вводы двигаются и здесь.",
        "measure": "Щёлкните две точки. Квадратик — точка попала на угол, ось или край. Esc — отменить начатый размер."}
+PLACE = ("x", "y", "z", "at")
 SIZES = (("l", "Длина"), ("b", "Глубина"), ("h", "Высота"))
 
 
@@ -29,6 +30,7 @@ class RoomPage(Page):
         super().__init__("Помещение", "", False)
         self.st = st
         self.pl: Plan | None = None
+        self.base: set[str] = set()            # коллизии, которые уже были
         self.rules: room.Rules | None = None
         self.shown = ""                        # чьи числа сейчас в карточке
         sp = QSplitter(Qt.Orientation.Horizontal)
@@ -110,7 +112,10 @@ class RoomPage(Page):
         for n, (k, t) in enumerate((("x", "Слева"), ("y", "Снизу"), *SIZES, ("z", "Ось"), ("at", "От угла"))):
             e = Edit(F(k, t, lo=0, nd=2), plain=True)
             e.setMinimumWidth(60)
-            e.changed.connect(lambda v, k=k: self.typed(k, v))
+            if k in PLACE:                                   # место — когда число дописано: иначе «2» от «2,5» сдвинуло бы агрегат
+                e.w.editingFinished.connect(lambda k=k: self.entered(k))
+            else:
+                e.changed.connect(lambda v, k=k: self.typed(k, v))
             q = label(t + ", м", "sub")
             q.setFixedWidth(88)
             g.addWidget(q, 2 + n // 2, 2 * (n % 2))
@@ -193,6 +198,9 @@ class RoomPage(Page):
         self.view.moving.connect(self.on_move)
         self.view.dropped.connect(self.store)
         self.view.turned.connect(self.turn)
+        self.view.refused.connect(self.refuse)
+        self.calm = QTimer(self, singleShot=True, interval=7000)
+        self.calm.timeout.connect(self.tip)
         self.view.measured.connect(lambda: self.b_erase.setEnabled(bool(self.view.sizes)))
         self.b_erase.setEnabled(False)
         self.set_view(self.st.cfg.get("room_view", "plan"))
@@ -213,6 +221,7 @@ class RoomPage(Page):
         self.tip()
 
     def tip(self) -> None:
+        self.hint.setStyleSheet("")
         self.hint.setText(TIP["measure" if self.b_measure.isChecked() else "plan" if self.view.flat else "3d"])
 
     def show_pipes(self, on: bool) -> None:
@@ -235,10 +244,12 @@ class RoomPage(Page):
         self.pl = st.result.x.get("room") or room.make(st.project, st.result, st.norms, st.db.items)
         self.rules = room.Rules(st.norms, self.pl.deep) if self.pl else None
         self.view.show_plan(self.pl, self.rules)
+        self.view.loose = not self.frozen()
         pl = self.pl
+        self.base = {c.text for c in pl.clash} if pl else set()
         self.own.setVisible(bool(pl and pl.auto_size))
         if pl and pl.auto_size:
-            self.own_text.setText(f"Размеры не заданы. Программа взяла наименьшее помещение, куда всё встаёт с проходами: {fmt(pl.l, 1, True)} × {fmt(pl.w, 1, True)} м.")
+            self.own_text.setText(f"Размеры не заданы. Программа взяла наименьшее помещение, куда всё встаёт с проходами и без коллизий: {fmt(pl.l, 1, True)} × {fmt(pl.w, 1, True)} м.")
         self.show_list()
         self.show_faults()
         self.show_stuff()
@@ -256,13 +267,16 @@ class RoomPage(Page):
         self.faults.setVisible(pl is not None)
         if not pl:
             return
-        bad, tips = [a for a in pl.problems if a.level == "norm"], [a for a in pl.problems if a.level != "norm"]
-        head = label(f"Нарушено проходов: {len(bad)}" if bad else "Проходы выдержаны", "h2")
-        head.setStyleSheet(f"color: {C.ERR if bad else C.OK}")
-        self.fv.addWidget(head)
-        for a in [*bad, *tips]:
+        hard, bad, tips = ([a for a in pl.problems if a.level == k] for k in ("clash", "norm", "tip"))
+        for n, yes, no in ((len(hard), "Коллизии", "Коллизий нет"), (len(bad), "Нарушено проходов", "Проходы выдержаны")):
+            head = label(f"{yes}: {n}" if n else no, "h2")
+            head.setStyleSheet(f"color: {C.ERR if n else C.OK}")
+            self.fv.addWidget(head)
+        if hard:
+            self.fv.addWidget(label("С коллизиями документы не выпускаются.", "sub", True))
+        for a in [*hard, *bad, *tips]:
             q = label(a.text + (f"\n{a.ref}" if a.ref else ""), wrap=True)
-            q.setStyleSheet(f"color: {C.INK if a.level == 'norm' else C.MUT}; padding-left: 6px; border-left: 3px solid {C.ERR if a.level == 'norm' else C.WRN_LN};")
+            q.setStyleSheet(f"color: {C.MUT if a.level == 'tip' else C.INK}; padding-left: 6px; border-left: 3px solid {C.WRN_LN if a.level == 'tip' else C.ERR};")
             q.setCursor(Qt.CursorShape.PointingHandCursor)
             q.mousePressEvent = lambda _e, k=a.keys[0]: self.choose(k)          # type: ignore[method-assign]
             self.fv.addWidget(q)
@@ -361,16 +375,46 @@ class RoomPage(Page):
     def store(self, key: str) -> None:
         """Запомнить место после протяжки."""
         pl, p = self.pl, self.st.project
-        if not pl:
+        if not pl or not self.rules:
             return
         o = pl.opening(key)
+        moves = self.view.loose and o is not None and not o.out          # под новый ввод или дверь агрегаты переставятся: проверять рано
+        if not moves:
+            room.refresh(pl, self.rules)
+            why = self.collides()
+            if why:
+                self.st.recompute()                          # план в памяти уже сдвинут: собрать его заново по проекту
+                self.refuse(why)
+                return
         if key == "door":
             p.layout["door"] = {"wall": pl.door.wall, "at": pl.door.at}
         elif o:
             p.layout.setdefault("ports", {})[key] = {"wall": o.wall, "at": o.at, "z": round(o.z, 3)}
         else:
             room.keep(p, pl)
+        self.attempt() if moves else self.apply()
+
+    def collides(self) -> str:
+        """Коллизия, которой до этой правки не было."""
+        return next((c.text for c in self.pl.clash if c.text not in self.base), "") if self.pl else ""
+
+    def attempt(self) -> None:
+        """Применить правку, а если от неё появилась коллизия — вернуть как было."""
+        base = self.base
         self.apply()
+        self.base = base
+        why = self.collides()
+        if why:
+            self.st.undo()
+            self.st.future.clear()
+            self.refuse(why)
+        elif self.pl:
+            self.base = {c.text for c in self.pl.clash}
+
+    def refuse(self, why: str) -> None:
+        self.hint.setText(f"Сюда нельзя: {why[0].lower() + why[1:]}. Вернул на свободное место.")
+        self.hint.setStyleSheet(f"color: {C.ERR}; font-weight: 600")
+        self.calm.start()
 
     def apply(self) -> None:
         self.st.touch()
@@ -378,6 +422,15 @@ class RoomPage(Page):
 
     def unit(self) -> Unit | None:
         return self.pl.unit(self.view.sel) if self.pl else None
+
+    def entered(self, k: str) -> None:
+        """Число места дописано: применить и показать, что вышло."""
+        u, o, v = self.unit(), self.pl.opening(self.view.sel) if self.pl else None, self.eds[k].value
+        now = getattr(u or o, k, None)
+        if v is not None and now is not None and abs(v - now) > 0.0051:
+            self.typed(k, v)
+        self.shown = ""
+        self.show_item()
 
     def typed(self, k: str, v: float | None) -> None:
         pl, u, key = self.pl, self.unit(), self.view.sel
@@ -416,13 +469,13 @@ class RoomPage(Page):
     def flip(self) -> None:
         a = self.st.project.layout.setdefault("units", {}).setdefault(self.view.sel, {})
         a["flip"] = not a.get("flip")
-        self.apply()
+        self.attempt()
 
     def away(self, key: str, off: bool) -> None:
         self.st.project.layout.setdefault("units", {}).setdefault(key, {})["off"] = off
         if off:
             self.view.sel = ""
-        self.apply()
+        self.attempt()
 
     def default(self) -> None:
         a = self.st.project.layout.get("units", {}).get(self.view.sel, {})

@@ -6,11 +6,13 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from math import ceil
 from typing import TYPE_CHECKING, Any
 
 from . import hydraulics as HY
+from .clash import Body, Obstacles
 from .insert import BOLTS
 from .norms import interp
 from .units import M_PER_MPA, fmt
@@ -85,23 +87,6 @@ def up(v: float) -> float:
 
 
 # ------------------------------------------------------------------------------ прокладка
-def hits(p: tuple[float, float], q: tuple[float, float], rs: list[Rect]) -> int:
-    x0, x1, y0, y1 = min(p[0], q[0]) - 0.02, max(p[0], q[0]) + 0.02, min(p[1], q[1]) - 0.02, max(p[1], q[1]) + 0.02
-    return sum(r[2] > x0 and r[0] < x1 and r[3] > y0 and r[1] < y1 for r in rs)
-
-
-def path(a: P3, b: P3, lane: float, low: list[Rect], panels: list[Rect]) -> list[P3]:
-    """От a к b прямыми углами: рядом и без помех — низом, иначе под потолком, но не над щитами."""
-    corners = [(b[0], a[1]), (a[0], b[1])]
-    c = min(corners, key=lambda c: hits(a[:2], c, low) + hits(c, b[:2], low))
-    if abs(a[0] - b[0]) + abs(a[1] - b[1]) < 2.0 and max(a[2], b[2]) < LOW and not hits(a[:2], c, low) + hits(c, b[:2], low):
-        pts = [a, (*c, a[2]), (b[0], b[1], a[2]), b]
-    else:
-        c = min(corners, key=lambda c: hits(a[:2], c, panels) + hits(c, b[:2], panels))
-        pts = [a, (a[0], a[1], lane), (*c, lane), (b[0], b[1], lane), b]
-    return tidy(pts)
-
-
 def tidy(pts: list[P3]) -> list[P3]:
     """Без нулевых кусков и лишних точек на прямой."""
     out: list[P3] = []
@@ -119,44 +104,16 @@ def way(a: P3, b: P3) -> tuple[int, int, int]:
     return tuple((d > 0.002) - (d < -0.002) for d in (b[0] - a[0], b[1] - a[1], b[2] - a[2]))      # type: ignore[return-value]
 
 
-def tap(t: Tree, b: P3) -> tuple[int, P3]:
-    """Ближайшее к b место готовой сети: номер куска (узла, которым он кончается) и точка. У самого угла врезаются в угол."""
-    best: tuple[float, int, P3] | None = None
-    for i, n in enumerate(t.nodes):
-        if n.up < 0:
-            continue
-        a, c = t.nodes[n.up].p, n.p
-        if abs(a[2] - c[2]) > 0.01:                          # в стояк не врезаемся
-            continue
-        p: P3 = (min(max(b[0], min(a[0], c[0])), max(a[0], c[0])), min(max(b[1], min(a[1], c[1])), max(a[1], c[1])), a[2])
-        for q in (a, c):
-            if abs(q[0] - p[0]) + abs(q[1] - p[1]) < 0.2:
-                p = q
-        s = abs(p[0] - b[0]) + abs(p[1] - b[1]) + 0.3 * abs(p[2] - b[2])
-        if best is None or s < best[0] - 1e-6:
-            best = s, i, p
-    if best:
-        return best[1], best[2]
-    return 0, t.nodes[0].p
-
-
-def grow(t: Tree, k: int, b: P3, lane: float, low: list[Rect], panels: list[Rect], wall: P3 | None = None, arm: tuple[int, int, int] | None = None) -> list[P3]:
-    """Добавляет линию k до точки b, а от неё — прямо в стену, если линия уходит из помещения. Возвращает проложенный кусок."""
-    if len(t.nodes) == 1:
-        at = 0
-    else:
-        i, p = tap(t, b)
-        n = t.nodes[i]
-        if p == n.p:
-            at = i
-        elif n.up >= 0 and p == t.nodes[n.up].p:
-            at = n.up
-        else:                                                # врезка посередине: кусок делится
-            t.nodes.append(Node(p, n.up, set(n.links)))
-            n.up = at = len(t.nodes) - 1
-    pts = path(t.nodes[at].p, b, lane, low, panels)
-    if wall:
-        pts = tidy([*pts, wall])
+def lay(t: Tree, k: int, i: int, pts: list[P3], arm: tuple[int, int, int] | None = None) -> None:
+    """Добавляет линию k трассой pts. i — кусок сети (узел, которым он кончается), на котором лежит начало трассы."""
+    n, p = t.nodes[i], pts[0]
+    if p == n.p:
+        at = i
+    elif n.up >= 0 and p == t.nodes[n.up].p:
+        at = n.up
+    else:                                                    # врезка посередине: кусок делится
+        t.nodes.append(Node(p, n.up, set(n.links)))
+        n.up = at = len(t.nodes) - 1
     for p in pts[1:]:
         t.nodes.append(Node(p, at))
         at = len(t.nodes) - 1
@@ -165,7 +122,6 @@ def grow(t: Tree, k: int, b: P3, lane: float, low: list[Rect], panels: list[Rect
     while at >= 0:
         t.nodes[at].links.add(k)
         at = t.nodes[at].up
-    return pts
 
 
 # ------------------------------------------------------------------------------ диаметры и расходы
@@ -240,6 +196,8 @@ class Fitter:
         self.parts: list[Part] = []
         self.length: Counter[float] = Counter()              # DN → метры трубы
         self.rods: Counter[str] = Counter()
+        self.tubes: list[tuple[Any, ...]] = []               # все трубы помещения: крепления их обходят
+        self.room: Obstacles | None = None
 
     def pipe(self, dn: float) -> HY.Pipe | None:
         return self.by_dn.get(dn) or (self.by_dn[min(self.by_dn, key=lambda a: abs(a - dn))] if self.by_dn else None)
@@ -320,41 +278,56 @@ class Fitter:
         return next((b if self.insul else a for d, a, b in self.n["hang_steel"] if d >= dn), self.n["hang_steel"][-1][2 if self.insul else 1])
 
     def hang(self, a: P3, b: P3, dn: float) -> None:
-        pl, r = self.pl, self.rad(dn)
         ln = sum(abs(x - y) for x, y in zip(a, b, strict=True))
         up = abs(a[2] - b[2]) > 0.01
         if ln < (self.n["hang_riser"] if up else 0.5):
             return
         n = ceil(ln / (self.n["hang_riser"] if up else self.step(dn)) - 1e-6)
-        s = fmt(dn, 0)
         for i in range(n):
-            k = (i + 0.5) / n
-            x, y, z = (a[j] + (b[j] - a[j]) * k for j in range(3))
-            w = way(a, b)
-            c = 0.02
-            ring = ((x - w[0] * c, y - w[1] * c, z - w[2] * c), (x + w[0] * c, y + w[1] * c, z + w[2] * c), r + 0.008, "hanger")
-            wall = min(((x, (-1, 0)), (pl.l - x, (1, 0)), (y, (0, -1)), (pl.w - y, (0, 1))), key=lambda t: t[0])
-            arm = ((x, y, z), (x + wall[1][0] * wall[0], y + wall[1][1] * wall[0], z), 0.012, "hanger")
-            if up:
-                near = wall[0] < 0.6
-                name = f"Хомут для стояка DN {s}" + (" на кронштейне к стене" if near else " на стойке")
-                self.add("clip", name)
-                self.parts.append(Part("clip", name, [ring, *([arm] if near else [])]))
-            elif z >= LOW:
-                rz = pl.h - z
-                name = f"Подвес DN {s}: хомут, шпилька {rod(dn)}"
-                self.add("hanger", name, note="к перекрытию")
-                self.parts.append(Part("hanger", f"{name}, {fmt(rz * 1000, 0)} мм", [ring, ((x, y, z), (x, y, pl.h), 0.007, "hanger")]))
-                self.add("anchor", f"Анкер {rod(dn)} в перекрытие")
-                self.rods[rod(dn)] += rz
-            elif wall[0] < 0.4:
-                name = f"Кронштейн настенный с хомутом DN {s}"
-                self.add("bracket", name)
-                self.parts.append(Part("bracket", name, [ring, arm]))
-            else:
-                name = f"Опора напольная с хомутом DN {s}"
-                self.add("stand", name)
-                self.parts.append(Part("stand", f"{name}, {fmt(z * 1000, 0)} мм", [ring, ((x, y, 0.0), (x, y, z), 0.018, "hanger")]))
+            tries = self.places(a, b, dn, (i + 0.5) / n, 0.45 / n)
+            first = next(tries)
+            self.support(*next((v for v in (first, *tries) if self.free(v[2])), first), dn)
+
+    def places(self, a: P3, b: P3, dn: float, mid: float, half: float) -> Iterator[tuple[str, str, list[tuple[P3, P3, float, str]], float]]:
+        """Крепление на своём месте, а если там занято — рядом, в пределах своего шага."""
+        ln = sum(abs(x - y) for x, y in zip(a, b, strict=True))
+        for spare in (False, True):                          # сначала обычное крепление по всему шагу, потом запасное
+            for d in range(int(ln * half / 0.05) + 1):
+                for k in dict.fromkeys((mid + d * 0.05 / ln, mid - d * 0.05 / ln)):
+                    x, y, z = (a[j] + (b[j] - a[j]) * k for j in range(3))
+                    every = self.ways((x, y, z), way(a, b), dn, abs(a[2] - b[2]) > 0.01)
+                    yield from every[1:] if spare else every[:1]
+
+    def free(self, solids: list[tuple[P3, P3, float, str]]) -> bool:
+        return self.room is None or not any(self.room.hits(Body("", "", a, b, r)) for a, b, r, _ in solids[1:])
+
+    def ways(self, p: P3, w: tuple[int, int, int], dn: float, up: bool) -> list[tuple[str, str, list[tuple[P3, P3, float, str]], float]]:
+        """Чем можно закрепить трубу в этой точке, от обычного способа к запасному: вид, название, тела, длина шпильки."""
+        pl, r, s, c = self.pl, self.rad(dn), fmt(dn, 0), 0.02
+        x, y, z = p
+        ring = ((x - w[0] * c, y - w[1] * c, z - w[2] * c), (x + w[0] * c, y + w[1] * c, z + w[2] * c), r + 0.008, "hanger")
+        wall = min(((x, (-1, 0)), (pl.l - x, (1, 0)), (y, (0, -1)), (pl.w - y, (0, 1))), key=lambda t: t[0])
+        arm = (p, (x + wall[1][0] * wall[0], y + wall[1][1] * wall[0], z), 0.012, "hanger")
+        if up:
+            near = [("clip", f"Хомут для стояка DN {s} на кронштейне к стене", [ring, arm], 0.0)] if wall[0] < 0.6 else []
+            return [*near, ("clip", f"Хомут для стояка DN {s} на стойке", [ring], 0.0)]
+        hang = ("hanger", f"Подвес DN {s}: хомут, шпилька {rod(dn)}", [ring, (p, (x, y, pl.h), 0.007, "hanger")], pl.h - z)
+        hold = ("bracket", f"Кронштейн настенный с хомутом DN {s}", [ring, arm], 0.0)
+        stand = ("stand", f"Опора напольная с хомутом DN {s}", [ring, ((x, y, 0.0), p, 0.018, "hanger")], z)
+        side = [hold] if wall[0] < 0.4 else []
+        past = []                                            # прямо над трубой идёт другая: шпильку выносят вбок на траверсе
+        for d in (0.12 + r, -0.12 - r, 0.25 + r, -0.25 - r):
+            q = (x, y + d, z) if w[0] else (x + d, y, z)
+            if 0.02 < q[0] < pl.l - 0.02 and 0.02 < q[1] < pl.w - 0.02:
+                past.append(("hanger", f"Подвес DN {s} на траверсе: хомут, шпилька {rod(dn)}", [ring, (p, q, 0.012, "hanger"), (q, (q[0], q[1], pl.h), 0.007, "hanger")], pl.h - z))
+        return [hang, *side, *past, stand] if z >= LOW else [*side, stand, hang, *past]
+
+    def support(self, kind: str, name: str, solids: list[tuple[P3, P3, float, str]], long: float, dn: float) -> None:
+        self.add(kind, name, note="к перекрытию" if kind == "hanger" else "")
+        self.parts.append(Part(kind, name + (f", {fmt(long * 1000, 0)} мм" if long else ""), solids))
+        if kind == "hanger":
+            self.add("anchor", f"Анкер {rod(dn)} в перекрытие")
+            self.rods[rod(dn)] += long
 
     # ---------------------------------------------------------------- агрегаты и стены
     def unit(self, u: Unit) -> None:
@@ -395,19 +368,19 @@ def num(s: str) -> float:
     return float(d) if d else 0.0
 
 
-# ------------------------------------------------------------------------------ пересечения
-def clashes(pl: Plan, rad: Any) -> list[tuple[str, str, P3]]:
-    """Места, где трубы разных линий проходят друг сквозь друга."""
-    es = [(ti, t.sysm, t.nodes[n.up].p, n.p, rad(dn_of(pl, n))) for ti, t in enumerate(pl.trees) for n in t.nodes if n.up >= 0]
+# ------------------------------------------------------------------------------ для проверки пересечений
+def tubes(pl: Plan, rad: Any, end: Any) -> list[tuple[Any, ...]]:
+    """Куски труб в том виде, в каком их проверяет clash.find()."""
     out = []
-    for i, (ta, sa, a0, a1, ra) in enumerate(es):
-        for tb, sb, b0, b1, rb in es[i + 1:]:
-            if ta == tb:
+    for ti, t in enumerate(pl.trees):
+        for n in t.nodes:
+            if n.up < 0:
                 continue
-            gaps = [max(min(b0[k], b1[k]) - max(a0[k], a1[k]), min(a0[k], a1[k]) - max(b0[k], b1[k]), 0.0) for k in range(3)]
-            if sum(g * g for g in gaps) < (ra + rb) ** 2:
-                out.append((sa, sb, tuple(max(min(a0[k], a1[k]), min(b0[k], b1[k])) for k in range(3))))
-    return out      # type: ignore[return-value]
+            refs = list(dict.fromkeys(r for k in sorted(n.links) for r in (pl.links[k].a, pl.links[k].b)))
+            keys = [r.rpartition(".")[0] or r for r in refs]
+            ports = [(k, end(pl, r)) for k, r in zip(keys, refs, strict=True) if "." in r]
+            out.append((ti, t.sysm, t.nodes[n.up].p, n.p, rad(dn_of(pl, n)), list(dict.fromkeys(keys)), [a for a in ports if a[1]]))
+    return out
 
 
 # ------------------------------------------------------------------------------ потери
@@ -479,4 +452,4 @@ def text(lo: Loss) -> str:
     return " + ".join(fmt(v, 2, True) for _, v in lo.parts)
 
 
-__all__ = ["Tree", "Node", "Item", "Part", "Loss", "Fitter", "grow", "joints", "losses", "text"]
+__all__ = ["Tree", "Node", "Item", "Part", "Loss", "Fitter", "joints", "lay", "losses", "text"]

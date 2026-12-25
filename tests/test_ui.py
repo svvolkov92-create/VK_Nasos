@@ -1027,7 +1027,7 @@ def test_room_drag_into_a_wall_warns(env, win):
     pg = room_page(env, win)
     v, u = pg.view, pg.pl.unit("fire")
     c = ((u.rect[0] + u.rect[2]) / 2 + 0.25, (u.rect[1] + u.rect[3]) / 2, 0.0)
-    pull(v, v.scr(c), v.scr((c[0], 0.9, 0.0)))
+    pull(v, v.scr(c), v.scr((c[0], c[1] - 0.4, 0.0)))
     assert any(a.level == "norm" and "fire" in a.keys and "до стены" in a.text for a in pg.pl.problems) and "fire" in v.bad()
     pg.again()
     assert not any(a.level == "norm" for a in pg.pl.problems)
@@ -1048,8 +1048,13 @@ def test_room_inlet_goes_to_another_wall(env, win):
 def test_room_numbers_set_place_and_size(env, win):
     pg = room_page(env, win)
     pg.choose("fire")
-    type_in(pg.eds["x"], "2,5")
-    assert pg.pl.unit("fire").x == 2.5 and pg.eds["x"].w.text() == "2,5"
+    type_in(pg.eds["x"], "1,5")
+    assert pg.pl.unit("fire").x != 1.5                          # ещё не дописано
+    QTest.keyClick(pg.eds["x"].w, Qt.Key.Key_Return)
+    assert pg.pl.unit("fire").x == 1.5 and pg.eds["x"].w.text() == "1,5"
+    type_in(pg.eds["x"], "3,7")                                 # там уже стоят другие насосы
+    QTest.keyClick(pg.eds["x"].w, Qt.Key.Key_Return)
+    assert pg.pl.unit("fire").x == 1.5 and pg.eds["x"].w.text() == "1,5" and "Сюда нельзя" in pg.hint.text()
     type_in(pg.eds["l"], "2")
     assert pg.pl.unit("fire").l == 2.0 and pg.b_def.isVisible()
     pg.default()
@@ -1158,3 +1163,32 @@ def test_room_shows_the_losses_the_calculation_uses(env, win):
     text = " ".join(q.text() for q in pg.stuff.findChildren(QLabel))
     for k in ("zone0", "zone1", "fire"):
         assert used[k] == pg.pl.loss[k].used and f"{pg.pl.unit(k).name}: {fmt(used[k], 1, True)} м" in text
+
+
+def test_room_refuses_a_collision(env, win):
+    """На другой агрегат не поставить ни мышью, ни числом, ни стрелкой: возвращается на свободное место."""
+    pg = room_page(env, win)
+    v, u, o = pg.view, pg.pl.unit("fire"), pg.pl.unit("zone0")
+    c = ((u.rect[0] + u.rect[2]) / 2 + 0.25, (u.rect[1] + u.rect[3]) / 2, 0.0)
+    pull(v, v.scr(c), v.scr(((o.rect[0] + o.rect[2]) / 2, (o.rect[1] + o.rect[3]) / 2, 0.0)))
+    assert not pg.pl.clash and "Сюда нельзя" in pg.hint.text()
+    assert not any(k.code == "room:clash" for k in win.st.result.journal)
+    pg.choose("fire")
+    was = pg.pl.unit("fire").x, pg.pl.unit("fire").y
+    pg.pl.unit("fire").x, pg.pl.unit("fire").y = o.x, o.y       # тот же отказ, если место пришло стрелкой или поворотом
+    pg.store("fire")
+    assert not pg.pl.clash and (pg.pl.unit("fire").x, pg.pl.unit("fire").y) == was
+
+
+def test_room_shows_a_collision_made_by_size(env, win):
+    """Размер — это факт: он принимается, но коллизия видна, и выпуск закрыт."""
+    pg = room_page(env, win)
+    pg.store("fire")
+    pg.choose("fire")
+    type_in(pg.eds["l"], "8")
+    assert any(a.level == "clash" and a.p for a in pg.pl.problems) and "fire" in pg.view.bad()
+    pg.view.repaint()
+    from PySide6.QtWidgets import QLabel
+    assert any(q.text().startswith("Коллизии:") for q in pg.faults.findChildren(QLabel))
+    win.go("docs")
+    assert any(c.code == "room:clash" for c in win.st.result.journal)

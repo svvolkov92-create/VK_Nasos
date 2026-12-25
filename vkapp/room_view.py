@@ -84,6 +84,7 @@ class RoomView(QWidget):
     dropped = Signal(str)                      # отпустили: положение надо запомнить
     turned = Signal(str)                       # повернуть на 90°
     measured = Signal()
+    refused = Signal(str)                      # сюда поставить нельзя: почему
 
     def __init__(self) -> None:
         super().__init__()
@@ -108,6 +109,9 @@ class RoomView(QWidget):
         self.grab = ""
         self.start: tuple[P3, float, float] | None = None
         self.moved = False
+        self.before: set[str] = set()          # пересечения до протяжки
+        self.safe: tuple[Any, ...] = ()        # последнее место без новых пересечений
+        self.loose = False                     # агрегаты никто не двигал: программа переставит их сама
         self.cache: dict[str, tuple[Any, list[Face]]] = {}
         self.drawn: list[tuple[QPolygonF, str, list[P3], P3]] = []      # что нарисовано, от дальнего к ближнему
 
@@ -294,7 +298,7 @@ class RoomView(QWidget):
                     q.drawPolygon(self.poly([at(d.at, 0, 0), at(d.at + d.w, 0, 0), at(d.at + d.w, 0, d.h), at(d.at, 0, d.h)]))
 
     def bad(self) -> set[str]:
-        return {k for a in self.pl.problems if a.level == "norm" for k in a.keys} if self.pl else set()
+        return {k for a in self.pl.problems if a.level != "tip" for k in a.keys} if self.pl else set()
 
     def paint_bodies(self, q: QPainter) -> None:
         bad = self.bad()
@@ -384,6 +388,14 @@ class RoomView(QWidget):
                 (ax, ay), (bx, by) = a.line
                 q.setPen(QPen(QColor(C.ERR), 2, Qt.PenStyle.DashLine))
                 q.drawLine(self.scr((ax, ay, 0.02)), self.scr((bx, by, 0.02)))
+        for a in pl.problems:                                 # крест там, где тела пересеклись
+            if a.p:
+                p = self.scr((a.p[0], a.p[1], 0.0) if self.flat else a.p)
+                for w in (5, 2.4):
+                    q.setPen(QPen(QColor("#ffffff" if w == 5 else C.ERR), w))
+                    q.drawEllipse(p, 9, 9)
+                    q.drawLine(p + QPointF(-4, -4), p + QPointF(4, 4))
+                    q.drawLine(p + QPointF(-4, 4), p + QPointF(4, -4))
         if self.flat and not self.measure:
             self.paint_ties(q)
 
@@ -576,6 +588,7 @@ class RoomView(QWidget):
                 self.start = g, p[0], p[1]
             else:
                 self.grab = ""
+            self.before, self.safe = {c.text for c in self.pl.clash}, self.spot()
         self.update()
 
     def mouseMoveEvent(self, e: Any) -> None:
@@ -632,8 +645,38 @@ class RoomView(QWidget):
             u.x, u.y, u.manual = round(min(max(x, -w / 2), pl.l - w / 2), 3), round(min(max(y, -h / 2), pl.w - h / 2), 3), True
             if not fine:
                 room.align(pl, u, 0.06)
-        room.refresh(pl, self.rules)
+        room.refresh(pl, self.rules, True)
+        if not self.fresh_clash():
+            self.safe = self.spot()
         self.moving.emit()
+
+    def spot(self) -> tuple[Any, ...]:
+        """Где сейчас то, что тянут."""
+        u, o = (self.pl.unit(self.grab), self.pl.opening(self.grab)) if self.pl else (None, None)
+        return (u.x, u.y, u.rot, u.manual) if u else (o.wall, o.at, o.z, o.manual) if o else ()
+
+    def fresh_clash(self) -> list[str]:
+        """Пересечения, которых до протяжки не было."""
+        return [c.text for c in self.pl.clash if c.text not in self.before] if self.pl else []
+
+    def land(self) -> None:
+        """Отпустили: на коллизию поставить нельзя — вернуть на последнее свободное место."""
+        pl = self.pl
+        assert pl and self.rules
+        o = pl.opening(self.grab)
+        if self.loose and o and not o.out:                   # агрегаты ещё переставятся под новое место ввода и двери
+            return
+        room.refresh(pl, self.rules)
+        why = self.fresh_clash()
+        if not why:
+            return
+        u = pl.unit(self.grab)
+        if u:
+            u.x, u.y, u.rot, u.manual = self.safe
+        elif o:
+            o.wall, o.at, o.z, o.manual = self.safe
+        room.refresh(pl, self.rules)
+        self.refused.emit(why[0])
 
     def wall_of(self, x: float, y: float) -> tuple[str, float]:
         """Ближайшая стена и место вдоль неё."""
@@ -672,6 +715,7 @@ class RoomView(QWidget):
                 self.points.clear()
                 self.measured.emit()
         elif self.grab and moved:
+            self.land()
             self.dropped.emit(self.grab)
         self.grab, self.moved = "", False
         self.update()

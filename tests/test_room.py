@@ -144,9 +144,9 @@ def test_overlap_wall_and_passage_are_reported(e):
     p, pl = moved(e, "zone0", 0.0, 0.0)
     room.keep(p, pl)
     p.layout["units"]["zone1"].update(x=0.1, y=0.1, rot=0)
-    assert any("стоят друг на друге" in a.text and {"zone0", "zone1"} == set(a.keys) for a in norm(plan(e, p)))
+    assert any("стоят друг на друге" in a.text and {"zone0", "zone1"} == set(a.keys) for a in plan(e, p).problems if a.level == "clash")
     _, pl = moved(e, "zone0", -0.5, 1.0)
-    assert any("выходит за стену" in a.text for a in norm(pl))
+    assert any("выходит за стену" in a.text for a in pl.problems if a.level == "clash")
     _, pl = moved(e, "fire", 0.4, 2.0)
     a = next(a for a in norm(pl) if a.keys == ["fire"])
     assert "0,4 м" in a.text and "СП 10.13130.2020, п. 12.16" in a.ref

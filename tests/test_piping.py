@@ -8,6 +8,7 @@ from conftest import ROOT, Env
 from vkcore import docs, piping, room, sheet
 from vkcore import hydraulics as HY
 from vkcore.project import Project
+from vkcore.route import Router
 from vkcore.why import why
 
 
@@ -36,11 +37,11 @@ def tubes(e, mat="Сталь оцинкованная"):
 def bare(e, links, ends, mat="Сталь оцинкованная", insul=True, l=12.0, w=12.0, h=3.0):          # noqa: E741
     """Одно дерево труб без агрегатов: линии из точки (1, 1, 1) в точки ends."""
     pl = room.Plan(l, w, h, [], [], room.Opening("door", "Дверь", "E", 5.0, w=0.9, h=2.1), links)
-    t = piping.Tree("a", "В0", [piping.Node((1.0, 1.0, 1.0))])
-    pl.trees = [t]
-    for i, b in enumerate(ends):
-        piping.grow(t, i, b, 2.5, [], [])
     f = piping.Fitter(pl, mat, tubes(e, mat), {}, e.norms, insul)
+    at = {"a": (1.0, 1.0, 1.0), **{a.b: p for a, p in zip(links, ends, strict=True)}}
+    trees, _ = Router(pl, f.rad, at.get, lambda ref: None).run(lambda o: [])
+    t = trees["a"]
+    pl.trees = [t]
     f.tree(t)
     pl.parts, pl.bom = f.parts, f.bom()
     return pl, f, t
@@ -48,20 +49,20 @@ def bare(e, links, ends, mat="Сталь оцинкованная", insul=True, 
 
 # ---------------------------------------------------------------- сеть и фитинги
 def test_one_line_by_hand(e):
-    """Подъём на 1,5 м, 6 м и 4 м под потолком, спуск на 1,5 м: 13 м трубы, 3 отвода."""
+    """Подъём на 1,75 м, 6 м и 4 м под потолком, спуск на 1,75 м: 13,5 м трубы, 3 отвода."""
     pl, f, t = bare(e, [room.Link("a", "b", "В0", 50, "", 0.003, 0.003)], [(7.0, 5.0, 1.0)])
-    assert pl.pipes() == {("В0", 50): pytest.approx(13.0)}
+    assert pl.pipes() == {("В0", 50): pytest.approx(13.5)}
     assert count(pl, "elbow") == 3 and count(pl, "tee") == 0
     p = next(a for a in tubes(e) if a.dn == 50)
     v = HY.velocity(0.003, p.d)
-    assert piping.line(f, t, 0, False) == pytest.approx(HY.friction(p, 0.003) * 13.0 / p.d * v * v / 19.61 + 3 * 0.3 * v * v / 19.61, rel=1e-3)
+    assert piping.line(f, t, 0, False) == pytest.approx(HY.friction(p, 0.003) * 13.5 / p.d * v * v / 19.61 + 3 * 0.3 * v * v / 19.61, rel=1e-3)
 
 
 def test_second_line_taps_into_the_first(e):
     """Вторая линия врезается, а не идёт от начала: тройник, магистраль — своим диаметром, расход на общем куске складывается."""
     a, b = room.Link("a", "b", "В0", 50, "", 0.002, 0.0, 80), room.Link("a", "c", "В0", 40, "", 0.001, 0.0, 80)
     pl, f, t = bare(e, [a, b], [(9.0, 1.0, 1.0), (5.0, 4.0, 1.0)])
-    assert pl.pipes() == {("В0", 80): pytest.approx(1.5 + 4.0), ("В0", 50): pytest.approx(4.0 + 1.5), ("В0", 40): pytest.approx(3.0 + 1.5)}
+    assert pl.pipes() == {("В0", 80): pytest.approx(1.75 + 4.0), ("В0", 50): pytest.approx(4.0 + 1.75), ("В0", 40): pytest.approx(3.0 + 1.75)}
     assert count(pl, "tee") == 1 and count(pl, "reducer") == 1 and count(pl, "elbow") == 3
     n = next(n for n in t.nodes if len(n.links) == 2 and n.up >= 0)
     assert piping.flow_of(pl, n, False) == pytest.approx(0.003)
@@ -105,15 +106,6 @@ def test_low_pipe_stands_on_floor_or_wall(e):
     f.hang((3.0, 0.2, 0.8), (5.0, 0.2, 0.8), 50)
     f.hang((3.0, 5.0, 0.8), (5.0, 5.0, 0.8), 50)
     assert [a.kind for a in f.items] == ["bracket", "stand"]
-
-
-def test_clash_is_found(e):
-    pl = room.Plan(9, 9, 3, [], [], room.Opening("door", "", "E", 1), [room.Link("a", "b", "В0", 50, ""), room.Link("c", "d", "В2", 50, "")])
-    for i, (a, b, s) in enumerate((((1.0, 2.0, 2.0), (5.0, 2.0, 2.0), "В0"), ((3.0, 1.0, 2.0), (3.0, 5.0, 2.0), "В2"))):
-        pl.trees.append(piping.Tree(s, s, [piping.Node(a), piping.Node(b, 0, {i})], {i: 1}))
-    assert [c[:2] for c in piping.clashes(pl, lambda dn: 0.03)] == [("В0", "В2")]
-    pl.trees[1].nodes[0].p, pl.trees[1].nodes[1].p = (3.0, 1.0, 2.2), (3.0, 5.0, 2.2)
-    assert not piping.clashes(pl, lambda dn: 0.03)
 
 
 # ---------------------------------------------------------------- всё пересчитывается вместе
