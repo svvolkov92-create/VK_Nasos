@@ -127,6 +127,15 @@ def test_collect_and_diffs(env, shelf):
     assert papers.letter([], "", "") == ""
 
 
+def test_own_file_is_read_once(env, shelf, monkeypatch):
+    """База на сетевой папке: на весь проект — одно обращение к файлу своих ссылок."""
+    _, r = full(env)
+    n, was = [], Shelf.mine.fget
+    monkeypatch.setattr(Shelf, "mine", property(lambda self: (n.append(1), was(self))[1]))
+    papers.collect(r, shelf, DAY)
+    assert len(n) == 1
+
+
 def test_registry_xlsx(env, shelf, tmp_path):
     p, r = full(env)
     shelf.add("Антарус", "MLV 10-3", PASS, "=1+1", "https://example.com/a b.pdf")

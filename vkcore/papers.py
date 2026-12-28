@@ -183,13 +183,14 @@ class Shelf:
             return f"https://ridan.ru/product/{code}"
         return self.sites.get(maker, "")
 
-    def find(self, maker: str, model: str, kind: str, name: str = "", rec: dict[str, Any] | None = None, today: date | None = None) -> list[Paper]:
-        """Документы на марку. Чего из обязательного нет — строка «запросить»."""
+    def find(self, maker: str, model: str, kind: str, name: str = "", rec: dict[str, Any] | None = None, today: date | None = None, mine: dict[str, Any] | None = None) -> list[Paper]:
+        """Документы на марку. Чего из обязательного нет — строка «запросить». mine — своя полка, если марок много: файл на сетевой папке читают один раз."""
         if not model:
             return []
         day, rec, clean = today or date.today(), rec or {}, re.sub(r"[«»\"]", "", model).strip()
+        mine = mine or self.mine
         out: list[Paper] = []
-        for a in self.mine["own"]:
+        for a in mine["own"]:
             if a["maker"] == maker and (a.get("model") == model or a.get("start") and stem(model) == a["start"]):
                 out.append(Paper(a["id"], a["kind"], a["name"], a["state"], a["url"], a.get("ed", ""), a.get("till", ""), "вся серия" if a.get("start") else "эта марка", own=True))
         for a in self.shipped:
@@ -205,7 +206,7 @@ class Shelf:
                 best[k] = p
         out = list(best.values())
         for p in out:
-            if p.id in self.mine["checked"] and p.state in ("link", "diff", "own"):
+            if p.id in mine["checked"] and p.state in ("link", "diff", "own"):
                 p.state = "ok"
             if p.till:
                 left = (date.fromisoformat(p.till) - day).days
@@ -232,6 +233,7 @@ def marks(ps: list[Paper]) -> list[tuple[str, Paper]]:
 def collect(r: Result, shelf: Shelf, today: date | None = None) -> list[Item]:
     """Все марки проекта с документами. Одна марка на нескольких позициях — одна запись."""
     out: dict[tuple[str, str], Item] = {}
+    mine = shelf.mine
     for row in r.scheme.spec if r.scheme else []:
         e = r.scheme.el(row.keys[0])
         q = r.positions.get(str(e.params.get("position", "")))
@@ -247,7 +249,7 @@ def collect(r: Result, shelf: Shelf, today: date | None = None) -> list[Item]:
             out[k].keys.append(row.keys[0])
             continue
         rec = q.chosen.rec if q and q.chosen else r.x.get("base", {}).get(k, {})
-        out[k] = Item(maker, model, row.name, kind, [row.pos], [row.keys[0]], e.dn or rec.get("dn"), rec, shelf.find(maker, model, kind, row.name, rec, today))
+        out[k] = Item(maker, model, row.name, kind, [row.pos], [row.keys[0]], e.dn or rec.get("dn"), rec, shelf.find(maker, model, kind, row.name, rec, today, mine))
     return list(out.values())
 
 

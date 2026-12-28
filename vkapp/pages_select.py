@@ -46,6 +46,7 @@ class SelectPage(Page):
         self.rows: list[SpecRow] = []
         self.panels: dict[str, PaperPanel] = {}
         self.shape: object = None
+        self.mine: dict[str, Any] | None = None # свои ссылки, прочитанные один раз на список вариантов
         self.shown: list[Option] = []
         self.tight = False
         self.listed: str | None = None          # для какой позиции собран список изготовителей
@@ -365,6 +366,7 @@ class SelectPage(Page):
         e, r = self.el(), self.st.result
         if e is None or self.cur not in self.panels:
             return
+        self.mine = self.st.shelf.mine
         for a in (self.b_pick, self.b_auto, self.only, self.f_maker, self.hand, self.pill, self.t):
             a.setVisible(True)
         self.need.setText("")
@@ -430,6 +432,7 @@ class SelectPage(Page):
         q = self.st.result.positions.get(str(e.params.get("position", "")))
         kind = q.kind if q else ""
         m0 = self.f_maker.currentData()
+        self.mine = self.st.shelf.mine
         self.shown = [o for o in self.options(e) if (o.ok or not self.only.isChecked()) and (not m0 or o.rec.get("maker") == m0)]
         ch = q.chosen if q else None
         now = (ch.rec.get("maker"), ch.rec["model"]) if ch else (e.maker, e.model)
@@ -472,7 +475,7 @@ class SelectPage(Page):
     def papers_of(self, rec: dict[str, Any]) -> str:
         """Какие документы есть на запись базы: «Пс, РЭ». Каталог есть почти всегда, поэтому не в счёт."""
         e = self.el()
-        ps = self.st.shelf.find(rec.get("maker") or "", rec["model"], "", e.name if e else "", rec)
+        ps = self.st.shelf.find(rec.get("maker") or "", rec["model"], "", e.name if e else "", rec, mine=self.mine)
         return ", ".join(t for t, p in papers.marks(ps) if p.url and p.kind != papers.CAT) or "—"
 
     def fit(self) -> None:

@@ -135,7 +135,8 @@ def test_live_recalc_and_units(env, win):
     e.unit.setCurrentText("МПа")
     assert e.w.text().startswith("0,39")
     type_in(e, "0,5")
-    QTest.qWait(400)                                          # таймер пересчёта, без явного вызова
+    was = win.st.result
+    assert QTest.qWaitFor(lambda: win.st.result is not was, 10_000)      # таймер пересчёта, без явного вызова; на машине сборки бывают задержки
     assert win.st.project.data["tu"]["h_gar"] == pytest.approx(50.986, rel=1e-4)
     assert win.st.result.zones[1].h_pump == pytest.approx(win.st.result.zones[1].h_req - 50.986 + 2.8, abs=1e-2)
     type_in(e, "5x")
