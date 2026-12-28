@@ -19,7 +19,7 @@ for s in json.loads((ROOT / "tools/pumps_source.json").read_text("utf-8"))["seri
                             conn="фланцевое", mass=m.get("mass"), url=s["url"], source=s["source"], date="12.2026",
                             series=s["series"], q=m["q"], h=m["h"], n=m["n"], qh=m.get("pts"), t_max=s["t_max"], u=None if s["series"] == "RW" else 380), False)
 # Тепловодомер ВСХНд: описание типа СИ и карточка; S = 1/(q при потере 0,1 кгс/см²)², q в л/с
-SRC = "all-pribors.ru, описание типа 40606-09; artr.ru"
+SRC = "artr.ru; описание типа 61401-15 (прежний номер 40606-09)"
 EXP = {40: 6.4, 50: 12, 65: 17, 80: 36, 100: 65, 150: 140, 200: 210, 250: 380}
 for dn, qmin, qn, qmax, thr, q01, L, mass, imp in [
         (40, .45, 30, 60, .15, 26, 200, 7.8, 100), (50, .45, 50, 90, .15, 38, 200, 9.8, 100),

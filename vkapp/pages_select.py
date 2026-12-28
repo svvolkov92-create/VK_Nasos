@@ -1,4 +1,4 @@
-"""Подбор и спецификация: все позиции схемы таблицей, под ней — варианты из базы для выбранной позиции."""
+"""Подбор: все позиции схемы таблицей; под раскрытой строкой — документы изготовителя и выбор марки из базы."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -6,35 +6,46 @@ from typing import Any
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QCheckBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
-from vkcore import select
+from vkcore import papers, select
 from vkcore.charts import pump_chart
 from vkcore.equipdb import EquipError
 from vkcore.result import Option
-from vkcore.scheme import El
+from vkcore.scheme import El, SpecRow
 from vkcore.units import M3H, fmt, parse
 
+from .grid import Cell, Col, Grid, Line
 from .groups import FamiliesView, Trio
+from .pages_in import clear
+from .papers_ui import PaperPanel, handle, marks_of
 from .preview import HAND, fill_makers, set_mark, take
 from .state import State
 from .style import C
 from .widgets import Combo, Page, Table, button, label, set_st
 
 GROUPS = [("all", "Все позиции"), ("todo", "Без марки и под вопросом"), ("pumps", "Насосы и счётчики"), ("arm", "Арматура и баки"), ("kip", "Приборы и прочее")]
-PUMP = ["", "Изготовитель", "Марка", "DN", "Режим", "Запас", "КПД", "кВт", "Масса", "Вывод"]
-METER = ["", "Изготовитель", "Марка", "DN", "Потери", "При пожаре", "Qmin", "Qmax", "Масса", "Вывод"]
-OTHER = ["", "Изготовитель", "Марка", "DN", "PN", "Потери", "Присоединение", "Габариты", "Масса", "Вывод"]
-W = {"pump": [24, 108, 116, 40, 118, 62, 52, 52, 62, 180], "meter": [24, 114, 130, 40, 80, 96, 60, 60, 62, 200], "": [24, 108, 180, 44, 44, 70, 124, 120, 62, 180]}
+MODES = {"list": ("Насосы и позиции", "Позиции"), "groups": ("Арматура группами", "Группами")}      # обычная и короткая подпись
+PUMP = ["", "Изготовитель", "Марка", "DN", "Режим", "Запас", "КПД", "кВт", "Масса", "Вывод", "Документы"]
+METER = ["", "Изготовитель", "Марка", "DN", "Потери", "При пожаре", "Qmin", "Qmax", "Масса", "Вывод", "Документы"]
+OTHER = ["", "Изготовитель", "Марка", "DN", "PN", "Потери", "Присоединение", "Габариты", "Масса", "Вывод", "Документы"]
+W = {"pump": [24, 108, 116, 40, 118, 62, 52, 52, 62, 180, 92], "meter": [24, 114, 130, 40, 80, 96, 60, 60, 62, 200, 92], "": [24, 108, 180, 44, 44, 70, 124, 120, 62, 180, 92]}
+
+COLS = [Col("Поз.", 46, right=True), Col("Наименование", 150, 6), Col("Тип, марка", 104, 3), Col("Изготовитель", 92, 2, 600), Col("Кол.", 46, right=True), Col("Документы", 128, 1), Col("", 30)]
+LEGEND = "Пс — паспорт, РЭ — руководство, Ср — сертификат или декларация, СИ — утверждение типа, Кт — каталог. Красный пунктир: файла нет. Жёлтый: сверить марку или срок."
 
 
 class SelectPage(Page):
     shown_el = Signal(str)                      # показать элемент на схеме
 
     def __init__(self, st: State):
-        super().__init__("Подбор оборудования", "Арматуру удобно подбирать группами: серия ставится сразу на все одинаковые изделия. Насосы и отдельные позиции — в списке позиций.", False)
+        super().__init__("Подбор оборудования", "Арматуру удобно подбирать группами: серия ставится сразу на все одинаковые изделия. Щёлкните позицию в списке — под ней откроются документы изготовителя и выбор марки.", False)
         self.st = st
-        self.cur: str | None = None             # ключ первого элемента позиции
+        self.cur: str | None = None             # позиция, у которой открыт выбор марки: ключ её первого элемента
+        self.open: set[str] = set()             # раскрытые позиции
+        self.rows: list[SpecRow] = []
+        self.panels: dict[str, PaperPanel] = {}
+        self.shape: object = None
         self.shown: list[Option] = []
         self.tight = False
         self.listed: str | None = None          # для какой позиции собран список изготовителей
@@ -44,7 +55,7 @@ class SelectPage(Page):
         self.b_mode: dict[str, QPushButton] = {}
         two = QHBoxLayout()
         two.setSpacing(0)
-        for k, t in (("list", "Насосы и позиции"), ("groups", "Арматура группами")):
+        for k, (t, _) in MODES.items():
             b = QPushButton(t)
             b.setObjectName("seg")
             b.setCheckable(True)
@@ -57,8 +68,8 @@ class SelectPage(Page):
             self.flt.addItem(t, k)
         self.flt.currentIndexChanged.connect(lambda _: self.fill())
         bar.addWidget(self.flt)
-        self.count = label("", "sub")
-        bar.addWidget(self.count, 1)
+        self.gap2 = QWidget()
+        bar.addWidget(self.gap2, 1)
         self.l_maker = label("Насосы:")
         bar.addWidget(self.l_maker)
         self.maker = Combo()
@@ -72,20 +83,36 @@ class SelectPage(Page):
         self.gap = QWidget()
         bar.addWidget(self.gap, 1)
         self.box.addLayout(bar)
+        self.tools = QWidget()
+        row = QHBoxLayout(self.tools)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.count = label("", "sub")
+        row.addWidget(self.count, 1)
+        self.b_all, self.b_none = button("Раскрыть все", lambda: self.expand(True)), button("Свернуть все", lambda: self.expand(False))
+        row.addWidget(self.b_all)
+        row.addWidget(self.b_none)
+        self.box.addWidget(self.tools)
         self.fams = FamiliesView(st)
         self.fams.single.connect(self.go)
         self.box.addWidget(self.fams, 1)
-        sp = self.sp = QSplitter(Qt.Orientation.Vertical)
-        self.box.addWidget(sp, 1)
-        self.pos = Table(["Поз.", "Наименование", "Изготовитель", "Марка", "Кол.", "Масса, кг", "Статус"], [48, 300, 116, 160, 48, 82, 128], 1)
-        self.pos.itemSelectionChanged.connect(self.turn)
-        sp.addWidget(self.pos)
-        w = QWidget()
+        self.area = QScrollArea()
+        self.area.setWidgetResizable(True)
+        self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = QWidget()
+        body.setObjectName("body")
+        self.v = QVBoxLayout(body)
+        self.v.setContentsMargins(0, 0, 8, 0)
+        self.v.setSpacing(0)
+        self.area.setWidget(body)
+        self.box.addWidget(self.area, 1)
+        self.hold = QWidget(self)               # здесь ждёт блок выбора марки, пока он не нужен
+        self.hold.hide()
+        w = self.low = QWidget(self.hold)
         v = QVBoxLayout(w)
-        v.setContentsMargins(0, 8, 0, 0)
+        v.setContentsMargins(0, 4, 0, 0)
         v.setSpacing(6)
         top = QHBoxLayout()
-        self.head = label("", "h2", True)
+        self.head = label("Выбор марки", "h2")
         top.addWidget(self.head, 1)
         self.pill = label("", "pill")
         top.addWidget(self.pill, alignment=Qt.AlignmentFlag.AlignTop)
@@ -110,7 +137,7 @@ class SelectPage(Page):
         self.full = False                       # насосы: три карточки или вся таблица
         self.trio = Trio()
         self.trio.take.connect(self.take_rec)
-        v.addWidget(self.trio, 1)
+        v.addWidget(self.trio)
         low = QHBoxLayout()
         self.t = Table(PUMP, W["pump"], 9)
         self.t.itemSelectionChanged.connect(self.chart)
@@ -119,7 +146,7 @@ class SelectPage(Page):
         self.pic = QLabel()
         self.pic.setAlignment(Qt.AlignmentFlag.AlignCenter)
         low.addWidget(self.pic, 2)
-        v.addLayout(low, 1)
+        v.addLayout(low)
         self.hand = QWidget()
         g = QGridLayout(self.hand)
         g.setContentsMargins(0, 0, 0, 0)
@@ -136,9 +163,6 @@ class SelectPage(Page):
         self.b_base.setToolTip("Добавить эту марку в базу, чтобы в следующих проектах выбирать её из таблицы")
         g.addWidget(self.b_base, 0, len(HAND) + 1)
         v.addWidget(self.hand)
-        sp.addWidget(w)
-        sp.setSizes([300, 380])
-        sp.setChildrenCollapsible(False)
         self.set_view("list")
         self.live(st, self.refresh)
 
@@ -147,10 +171,11 @@ class SelectPage(Page):
         self.view_ = k
         for a, b in self.b_mode.items():
             b.setChecked(a == k)
-        self.sp.setVisible(k == "list")
+        self.area.setVisible(k == "list")
+        self.tools.setVisible(k == "list")
         self.fams.setVisible(k == "groups")
-        for w in (self.flt, self.count, self.l_maker, self.maker):
-            w.setVisible(k == "list" and not (self.tight and w in (self.count, self.l_maker)))
+        for w in (self.flt, self.gap2, self.l_maker, self.maker):
+            w.setVisible(k == "list" and not (self.tight and w is self.l_maker))
         self.b_fill.setVisible(k == "groups")
         self.gap.setVisible(k == "groups")
         if k == "groups":
@@ -171,15 +196,13 @@ class SelectPage(Page):
         super().resizeEvent(e)
         if self.tight != (self.width() < 780):
             self.tight = not self.tight
-            for w in (self.count, self.l_maker):
-                w.setVisible(not self.tight and self.view_ == "list")
+            self.l_maker.setVisible(not self.tight and self.view_ == "list")
+            for k, b in self.b_mode.items():
+                b.setText(MODES[k][self.tight])
             self.columns()
-            self.chart()
+            self.fill()
 
     def columns(self) -> None:
-        for i in (2, 5):
-            self.pos.setColumnHidden(i, self.tight)
-        self.pos.setColumnWidth(3, 128 if self.tight else 160)
         for i in (3, 6, 7, 8):
             self.t.setColumnHidden(i, self.tight)
 
@@ -204,42 +227,112 @@ class SelectPage(Page):
         s = r.scheme
         self.b_fill.setEnabled(bool(s))
         if s is None:
-            self.pos.fill([])
+            self.rows, self.cur = [], None
             self.count.setText("")
-            self.cur = None
-            self.detail()
+            self.build({})
             return
         st, f = r.x["status"], self.flt.currentData()
         n = {k: sum(1 for t in st.values() if t == k) for k in select.STATUS}
         self.count.setText(", ".join(f"{t} {n[k]}" for k, t in select.STATUS.items() if n[k]))
-        rows, colors, data, at = [], {}, [], 0
-        for a in s.spec:
-            e = s.el(a.keys[0])
-            t = st[a.pos]
-            if (f == "todo" and t == "ok") or (f not in ("all", "todo") and self.kind(e) != f):
-                continue
-            if self.cur in a.keys:
-                at = len(rows)
-            if t in ("bad", "old", "none"):
-                colors[len(rows)] = C.ERR if t == "bad" else C.WRN if t == "old" else C.MUT
-            rows.append([a.pos, a.name, a.maker, a.model, fmt(a.qty, 0), fmt(a.mass, 2, True) if a.mass else "", select.STATUS[t]])
-            data.append(a.keys)
-        self.pos.fill(rows, colors, data, keep=False)
-        self.pos.blockSignals(True)
-        if rows:
-            self.pos.selectRow(at)
-        self.pos.blockSignals(False)
-        self.turn(False)
+        head = {k: a.keys[0] for a in s.spec for k in a.keys}      # после правки позицию может возглавить другой элемент
+        self.open = {head[k] for k in self.open if k in head}
+        self.cur = head.get(self.cur or "")
+        self.rows = [a for a in s.spec if f == "all" or (st[a.pos] != "ok" if f == "todo" else self.kind(s.el(a.keys[0])) == f)]
+        self.build({k: it for it in papers.collect(r, self.st.shelf) for k in it.keys})
 
-    def turn(self, show: bool = True) -> None:
-        keys = self.pos.current()
-        was, self.cur = self.cur, keys[0] if keys else None
+    def line(self, a: SpecRow, it: papers.Item | None) -> Line:
+        t = self.st.result.x["status"][a.pos]
+        look = "err" if t == "bad" else "wrn" if t == "old" else ""
+        e = self.st.result.scheme.el(a.keys[0])
+        maker, model = (it.maker, it.model) if it else (e.maker, e.model)
+        return Line(a.keys[0], [Cell(a.pos, look="b"), Cell(a.name), Cell(model, select.STATUS[t] if look else "", look) if model else Cell("нет марки", look="mut"), Cell(maker), Cell(fmt(a.qty, 0)),
+                                marks_of(it.papers) if it else Cell("после выбора марки" if not model else "—", look="mut"), Cell(arrow="open" if a.keys[0] in self.open else "shut")], on=a.keys[0] in self.open, pick=True)
+
+    def build(self, items: dict[str, papers.Item]) -> None:
+        """Таблица кусками: строки, под раскрытой — её документы. Блок выбора марки один и переезжает к своей позиции."""
+        lines = [(a, self.line(a, items.get(a.keys[0]))) for a in self.rows]
+        shown = {a.keys[0] for a in self.rows}
+        shape = repr(([(a.node, ln) for a, ln in lines], [(k, items[k].papers if k in items else None) for k in sorted(self.open & shown)], self.cur, self.tight, self.st.style, self.st.result.scheme is None))
+        if shape == self.shape:
+            self.detail()
+            return
+        self.shape = shape
+        at = self.area.verticalScrollBar().value()
+        old = next((g for g in self.grids() if g.hasFocus() and 0 <= g.cur < len(g.lines)), None)
+        focus = old.lines[old.cur].key if old else ""
+        self.low.setParent(self.hold)
+        clear(self.v)
+        self.panels = {}
+        part: list[Line] = []
+        first, node = True, None
+
+        def flush() -> None:
+            nonlocal part, first
+            if part or first:
+                g = Grid(COLS, first, framed=False)
+                g.fill(part)
+                g.act.connect(self.act)
+                self.v.addWidget(g)
+                g.show()
+                part, first = [], False
+                i = next((i for i, ln in enumerate(g.lines) if ln.key == focus and focus), -1)
+                if i >= 0:
+                    g.cur = i
+                    g.setFocus()
+        for a, ln in lines:
+            if a.node != node:
+                node = a.node
+                part.append(Line("", [Cell(node)] + [Cell()] * (len(COLS) - 1), sec=True))
+            part.append(ln)
+            if ln.on:
+                flush()
+                k = ln.key
+                e = self.st.result.scheme.el(k)
+                p = PaperPanel(self.st, items.get(k), self.cur == k, bool(e.kind or not e.model or str(e.params.get("position", "")) in self.st.result.positions), self.tight)
+                p.var.connect(lambda k=k: self.choose(None if self.cur == k else k))
+                self.v.addWidget(p)
+                self.panels[k] = p
+                if self.cur == k:
+                    p.v.addWidget(self.low)
+                    self.low.show()
+                p.show()                           # раскладка показала бы его только в следующем обороте событий
+        flush()
+        self.v.addSpacing(8)
+        self.v.addWidget(label(LEGEND if self.rows else "Подбор появится после расчёта." if self.st.result.scheme is None else "В этом списке пусто.", "sub", True))
+        self.v.addStretch(1)
         self.detail()
-        if show and self.cur and was != self.cur:
-            self.shown_el.emit(self.cur)
+        self.v.activate()
+        self.area.verticalScrollBar().setValue(at)
+
+    def grids(self) -> list[Grid]:
+        return [g for g in self.area.widget().findChildren(Grid) if g.cols is COLS]
+
+    def act(self, key: str, what: str) -> None:
+        if what:
+            handle(self.st, what, [p for it in papers.collect(self.st.result, self.st.shelf) for p in it.papers], self.window())
+            return
+        if key in self.open:
+            self.open.discard(key)
+            self.cur = None if self.cur == key else self.cur
+        else:
+            self.open.add(key)
+            e = self.st.result.scheme.el(key)
+            if not e.model:                        # без марки показывать нечего, кроме выбора
+                self.cur = key
+            self.shown_el.emit(key)
+        self.fill()
+
+    def choose(self, key: str | None) -> None:
+        self.cur = key
+        self.fill()
+
+    def expand(self, on: bool) -> None:
+        self.open = {a.keys[0] for a in self.rows} if on else set()
+        self.cur = None
+        self.fill()
 
     def go(self, key: str) -> None:
-        """Открыть позицию: ключ элемента или группы («zone1», «meter»)."""
+        """Открыть позицию с выбором марки: ключ элемента или группы («zone1», «meter»)."""
         s = self.st.result.scheme
         if s is None:
             return
@@ -250,14 +343,18 @@ class SelectPage(Page):
             self.flt.setCurrentIndex(0)
             self.flt.blockSignals(False)
             self.cur = next((r.keys[0] for r in s.spec if e.key in r.keys), None)
+            if self.cur:
+                self.open.add(self.cur)
             self.fill()
             self.reveal()
             self.later.start()                     # страницу только что открыли: высоты строк ещё не посчитаны
 
     def reveal(self) -> None:
-        it = self.pos.item(self.pos.currentRow(), 0)
-        if it:
-            self.pos.scrollToItem(it, self.pos.ScrollHint.PositionAtCenter)
+        p = self.panels.get(self.cur or "")
+        if p:
+            self.v.activate()
+            g = self.v.itemAt(self.v.indexOf(p) - 1).widget()      # строка самой позиции — последняя в таблице над блоком
+            self.area.verticalScrollBar().setValue(max(p.y() - (g.ys[-1] - g.ys[-2]) - 32, 0))
 
     def el(self) -> El | None:
         s = self.st.result.scheme
@@ -266,18 +363,14 @@ class SelectPage(Page):
     # ---------------------------------------------------------------- варианты
     def detail(self) -> None:
         e, r = self.el(), self.st.result
+        if e is None or self.cur not in self.panels:
+            return
         for a in (self.b_pick, self.b_auto, self.only, self.f_maker, self.hand, self.pill, self.t):
-            a.setVisible(e is not None)
+            a.setVisible(True)
         self.need.setText("")
         self.trio.hide()
         self.b_full.hide()
-        if e is None:
-            self.head.setText("Подбор появится после расчёта" if r.scheme is None else "Выберите позицию")
-            self.t.setRowCount(0)
-            self.pic.clear()
-            return
         q = r.positions.get(str(e.params.get("position", "")))
-        self.head.setText(f"Поз. {e.pos}. " + (q.title if q else e.name))
         t = r.x["status"].get(e.pos, "")
         self.pill.setText(select.STATUS.get(t, ""))
         set_st(self.pill, t)
@@ -292,6 +385,7 @@ class SelectPage(Page):
             self.need.setText("; ".join(f"{t} {fmt(e.params[k] / select.M_BAR, 1)} бар" for k, t in (("at", "Настройка"), ("below", "Настройка ниже"), ("top", "Наибольшее давление")) if e.params.get(k)))
         elif e.params.get("q"):
             self.need.setText(f"Расход участка {fmt(e.params['q'] * 1e3)} л/с" + (f", DN{e.dn:g}, PN{e.pn:g}" if e.dn and e.pn else ""))
+        self.need.setVisible(bool(self.need.text()))
         self.b_auto.setVisible(q is not None)
         self.b_auto.setEnabled(q is not None and q.by_user)
         self.hand.setVisible(q is None)
@@ -318,7 +412,7 @@ class SelectPage(Page):
                 a.setVisible(self.full)
             self.trio.setVisible(not self.full)
             if not self.full:
-                self.trio.fill(q)
+                self.trio.fill(q, self.papers_of)
                 self.pic.hide()
         self.variants()
 
@@ -344,8 +438,9 @@ class SelectPage(Page):
         head = {"pump": PUMP, "meter": METER}.get(kind) or [{"kip": "Предел", "drain": "Мощность"}.get(e.kind, t) if t == "Габариты" else t for t in OTHER]
         blind = e.kind == "drain" and not (e.params.get("q") and e.params.get("h_need"))
         self.t.setHorizontalHeaderLabels(head)
-        for i, w in enumerate(W[kind if kind in W else ""][:-1]):
-            self.t.setColumnWidth(i, w)
+        for i, w in enumerate(W[kind if kind in W else ""]):
+            if i != 9:                              # «Вывод» занимает остаток
+                self.t.setColumnWidth(i, w)
         rows, colors, cur = [], {}, 0
         for i, o in enumerate(self.shown):
             m, r = o.metrics, o.rec
@@ -363,14 +458,26 @@ class SelectPage(Page):
                 a += [f"{fmt(m['dh'])} м", f"{fmt(m['dh_fire'])} м", fmt(r["qmin"], 2, True), fmt(r["qmax"], 0), mass, select.verdict(o, kind)]
             else:
                 a += [fmt(r.get("pn"), 0) if r.get("pn") else "—", f"{fmt(m['dh'])} м" if m.get("dh") is not None else "—", r.get("conn") or "—", r.get("range") or (f"{fmt(r['n'], 2, True)} кВт" if r.get("n") and e.kind == "drain" else r.get("size")) or "—", mass, "; ".join(o.reasons) or ("нет подачи и напора для проверки" if blind else "подходит")]
-            rows.append(a)
+            rows.append([*a, self.papers_of(r)])
             colors[i] = C.OK if sel else C.INK if o.ok else C.OFF
         self.t.fill(rows, colors, list(range(len(rows))), keep=False)
         self.t.horizontalHeaderItem(2).setToolTip("* — запись базы не проверена")
+        self.t.horizontalHeaderItem(10).setToolTip("Какие документы изготовителя есть на эту марку")
+        self.fit()
         self.b_pick.setEnabled(bool(rows))
         if rows:
             self.t.selectRow(cur)
         self.chart()
+
+    def papers_of(self, rec: dict[str, Any]) -> str:
+        """Какие документы есть на запись базы: «Пс, РЭ». Каталог есть почти всегда, поэтому не в счёт."""
+        e = self.el()
+        ps = self.st.shelf.find(rec.get("maker") or "", rec["model"], "", e.name if e else "", rec)
+        return ", ".join(t for t, p in papers.marks(ps) if p.url and p.kind != papers.CAT) or "—"
+
+    def fit(self) -> None:
+        """Таблица вариантов — по содержимому, длинная прокручивается сама."""
+        self.t.setFixedHeight(min(self.t.horizontalHeader().sizeHint().height() + sum(self.t.rowHeight(i) for i in range(self.t.rowCount())) + 4, 330) if self.t.rowCount() else 90)
 
     def chart(self) -> None:
         e, i = self.el(), self.t.current()

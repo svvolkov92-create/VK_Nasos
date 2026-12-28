@@ -42,6 +42,7 @@ class Project:
         self.remarks: list[dict] = []                # замечания на схеме
         self.fills: dict[str, str] = {}              # пустые места документов, заполненные вручную: {документ|строка: значение}
         self.layout: dict[str, Any] = {}             # компоновка помещения: {"units": {ключ: место, поворот, размеры}, "ports": вводы и выводы, "door": дверь}
+        self.papers: dict[str, Any] = {}             # документы изготовителей: {"done": решённые расхождения}
         self.summary: dict[str, str] = {}            # состояние для списка объектов: objects.summary()
         self.path: Path | None = None
 
@@ -84,7 +85,7 @@ class Project:
         p = Project.from_dict(self.to_dict())
         for k in ("obj.code", "obj.name", "obj.address", "tu.number", "tu.date"):
             p.set(k, None)
-        p.comments, p.issues, p.tasks, p.path, p.variants, p.remarks, p.fills, p.summary, p.layout = {}, [], {}, None, [], [], {}, {}, {}
+        p.comments, p.issues, p.tasks, p.path, p.variants, p.remarks, p.fills, p.summary, p.layout, p.papers = {}, [], {}, None, [], [], {}, {}, {}, {}
         return p
 
     # --------------------------------------------------------------- файл
@@ -93,7 +94,7 @@ class Project:
                 "data": copy.deepcopy(self.data), "meta": copy.deepcopy(self.meta), "overrides": dict(self.over),
                 "selection": copy.deepcopy(self.selection), "elements": copy.deepcopy(self.elements), "added": copy.deepcopy(self.added), "shifts": copy.deepcopy(self.shifts),
                 "comments": dict(self.comments), "pipes": copy.deepcopy(self.pipes), "issues": copy.deepcopy(self.issues),
-                "tasks": copy.deepcopy(self.tasks), "norms": copy.deepcopy(self.norms), "variants": copy.deepcopy(self.variants), "remarks": copy.deepcopy(self.remarks), "fills": dict(self.fills), "layout": copy.deepcopy(self.layout), "summary": dict(self.summary)}
+                "tasks": copy.deepcopy(self.tasks), "norms": copy.deepcopy(self.norms), "variants": copy.deepcopy(self.variants), "remarks": copy.deepcopy(self.remarks), "fills": dict(self.fills), "layout": copy.deepcopy(self.layout), "papers": copy.deepcopy(self.papers), "summary": dict(self.summary)}
 
     @classmethod
     def from_dict(cls, raw: dict) -> Project:
@@ -117,7 +118,7 @@ class Project:
         if release(raw.get("program")) < (0, 13):              # до 0.13 схема строилась рядами вниз, обводных линий вокруг насосов по умолчанию не было
             raw = {**raw, "shifts": {k: v for k, v in raw.get("shifts", {}).items() if k.startswith("s:")}}
             p.data["ps"]["bypass"] = True
-        for attr in ("selection", "elements", "added", "shifts", "comments", "pipes", "issues", "tasks", "norms", "variants", "remarks", "fills", "layout", "summary"):
+        for attr in ("selection", "elements", "added", "shifts", "comments", "pipes", "issues", "tasks", "norms", "variants", "remarks", "fills", "layout", "papers", "summary"):
             setattr(p, attr, copy.deepcopy(raw.get(attr, getattr(p, attr))))
         return p
 

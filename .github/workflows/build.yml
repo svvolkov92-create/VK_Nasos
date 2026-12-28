@@ -33,6 +33,10 @@ jobs:
         run: pip install ezdxf openpyxl python-docx pillow fonttools "PySide6-Essentials>=6.8,<6.9" pytest ruff pyinstaller
       - run: ruff check .
       - run: python -m pytest -q
+      - name: Ссылки на документы изготовителей (для сведения)
+        continue-on-error: true
+        timeout-minutes: 8
+        run: python tools/check_papers.py
       - name: Программа (PyInstaller)
         run: pyinstaller installer/vk.spec --noconfirm --distpath build/dist --workpath build/work --log-level WARN
       - name: NSIS

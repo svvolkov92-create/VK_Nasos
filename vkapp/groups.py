@@ -1,6 +1,7 @@
 """Подбор группами: серия или своя марка сразу на все одинаковые изделия; карточки трёх лучших насосов."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import QRectF, Qt, Signal
@@ -168,8 +169,10 @@ class Trio(QWidget):
         self.h.setSpacing(10)
         self.picks: list[Pick] = []
 
-    def fill(self, q: Position) -> None:
+    def fill(self, q: Position, docs: Callable[[dict[str, Any]], str]) -> None:
+        """docs — какие документы изготовителя есть на запись базы."""
         clear(self.h)
+        self.docs = docs
         self.picks = select.top3(q)
         now = (q.chosen.rec.get("maker"), q.chosen.rec["model"]) if q.chosen else None
         for a in self.picks:
@@ -193,6 +196,7 @@ class Trio(QWidget):
         for t, c, s in [*((t, C.OK, "+") for t in a.plus), *((t, C.WRN, "−") for t in a.minus)]:
             q = label(f"<span style='color:{c}'><b>{s}</b></span> {t}", "", True)
             v.addWidget(q)
+        v.addWidget(label(f"Документы: {self.docs(r)}", "sub", True))
         v.addStretch(1)
         b = button("Выбран" if on else "Выбрать", lambda: self.take.emit(a.o.rec), "" if on else "pri")
         b.setEnabled(not on)

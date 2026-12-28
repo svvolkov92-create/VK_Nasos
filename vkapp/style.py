@@ -5,9 +5,9 @@ from typing import Any
 from vkcore.paths import data_dir
 
 UI = (data_dir() / "ui").as_posix()
-LIGHT = dict(INK="#1b1a18", MUT="#68655f", LINE="#dedcd7", LINE2="#c4c0b8", BG="#f3f3f1", SF="#ffffff", HOV="#f8f8f6", GRID="#ecebe7", OFF="#aaa69e", DESK="#e4e2dd",
+LIGHT = dict(INK="#1b1a18", MUT="#68655f", LINE="#dedcd7", LINE2="#c4c0b8", BG="#f3f3f1", SF="#ffffff", HOV="#f8f8f6", GRID="#ecebe7", SEL="#fdf8f3", OFF="#aaa69e", DESK="#e4e2dd",
              ERR="#b02a20", ERR_BG="#fdecea", WRN="#8a5a00", WRN_BG="#fff5e0", WRN_LN="#ecd9a8", OK="#2d7a33", OK_BG="#eaf5eb", OK_LN="#c5e0c7")
-DARK = dict(INK="#eceae6", MUT="#a5a19a", LINE="#3b3a37", LINE2="#5a5853", BG="#1d1c1b", SF="#272624", HOV="#302f2c", GRID="#33322f", OFF="#6f6c66", DESK="#141312",
+DARK = dict(INK="#eceae6", MUT="#a5a19a", LINE="#3b3a37", LINE2="#5a5853", BG="#1d1c1b", SF="#272624", HOV="#302f2c", GRID="#33322f", SEL="#2b2521", OFF="#6f6c66", DESK="#141312",
             ERR="#ff8b80", ERR_BG="#43211e", WRN="#e9b949", WRN_BG="#3b301a", WRN_LN="#5c4a22", OK="#7fce86", OK_BG="#1f3322", OK_LN="#35563a")
 # акцент: цвет, темнее, надписи и фон в светлой теме, надписи и фон в тёмной
 ACCENTS = {"orange": ("Оранжевый", "#e8731a", "#d96710", "#b5520a", "#fdf0e6", "#ffa866", "#42301f"), "blue": ("Синий", "#2f6fc4", "#255da8", "#22569b", "#e9f1fb", "#8db9f0", "#1f2f45"),
@@ -87,6 +87,8 @@ QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }} QScrollBar
 QWidget#strip {{ background: {c.SF}; border-bottom: 1px solid {c.LINE}; }}
 QSplitterHandle {{ background: {c.LINE}; }}
 QWidget#foot {{ background: {c.SF}; border-top: 1px solid {c.LINE}; }}
+QFrame#panel {{ background: {c.SEL}; border: 1px solid {c.LINE}; border-top: 0; border-bottom: 0; }}
+QLabel#bad {{ color: {c.ERR}; }}
 QFrame#float QScrollArea, QFrame#float QWidget#plain, QFrame#plain {{ background: {c.SF}; border: 0; }}
 QFrame#float {{ background: {c.SF}; border: 1px solid {c.LINE2}; border-radius: 8px; }}
 QFrame#need {{ background: {c.ERR_BG}; border: 0; border-bottom: 2px solid {c.ERR}; }}

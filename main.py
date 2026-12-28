@@ -82,6 +82,8 @@ def selftest(out: Path, shot: Path | None) -> int:
         for _ in range(20):
             app.processEvents()
         assert w.st.result.ok and w.preview.pages
+        assert w.papers.items and w.st.shelf.shipped
+        lines.append(f"OK документы изготовителей: в справочнике {len(w.st.shelf.shipped)}, марок в примере {len(w.papers.items)}")
         lines.append(f"OK окно: страниц {len(w.pages)}, листов {len(w.preview.pages)}")
         import time
 

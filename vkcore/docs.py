@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import diff, dxf, sheet, water, water_forms
+from . import diff, dxf, papers, sheet, water, water_forms
 from .charts import pump_chart
 from .docx_kit import MISSING, ORANGE, YELLOW, Blank, HtmlKit, Kit, fields, render
 from .engine import Calc
@@ -521,7 +521,8 @@ def note(p: Project, r: Result, norms: Norms, tpl: Path, text: str, out: Path | 
 
 
 # ------------------------------------------------------------------------- спецификация XLSX
-def spec_xlsx(p: Project, r: Result, out: Path) -> None:
+def spec_xlsx(p: Project, r: Result, out: Path, links: dict[str, str] | None = None) -> None:
+    """links: позиция → документ изготовителя, на него ведёт щелчок по марке."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, Side
     wb = Workbook()
@@ -543,6 +544,8 @@ def spec_xlsx(p: Project, r: Result, out: Path) -> None:
             c.border = Border(s, s, s, s)
             c.font = Font(name="Arial", size=9, bold=rr[0].row == 2 or sec)
             c.alignment = Alignment(wrap_text=True, vertical="center", horizontal="left" if c.column in (2, 3) and not sec else "center")
+            if c.column == 3 and str(rr[0].value) in (links or {}):
+                c.hyperlink, c.font = (links or {})[str(rr[0].value)], Font(name="Arial", size=9, color="0563C1", underline="single")
     for col, (_, w) in zip("ABCDEFGHI", sheet.SPEC_COLS, strict=True):
         ws.column_dimensions[col].width = w / 2.1
     ws.freeze_panes = "A3"
@@ -553,7 +556,7 @@ def spec_xlsx(p: Project, r: Result, out: Path) -> None:
 
 
 # ------------------------------------------------------------------------- выпуск
-KINDS = {"report": "Расчётный отчёт", "dxf": "Принципиальная схема и спецификация, DXF", "spec": "Спецификация, XLSX", "water": "Расчёт расходов воды и баланс, DOCX и XLSX", "protocol": "Протокол подбора оборудования", "quest": "Опросные листы", "tasks": "Задания смежникам", "note": "Текст для ПЗ"}
+KINDS = {"report": "Расчётный отчёт", "dxf": "Принципиальная схема и спецификация, DXF", "spec": "Спецификация, XLSX", "papers": "Реестр паспортов и сертификатов, XLSX", "water": "Расчёт расходов воды и баланс, DOCX и XLSX", "protocol": "Протокол подбора оборудования", "quest": "Опросные листы", "tasks": "Задания смежникам", "note": "Текст для ПЗ"}
 
 
 @dataclass
@@ -568,6 +571,16 @@ class Doc:
         k = HtmlKit(pictures)
         self.make(k)
         return k.html()
+
+
+def papers_html(p: Project, r: Result, base: Path, k: HtmlKit) -> None:
+    items = papers.collect(r, papers.Shelf(base))
+    k.title = "Паспорта и руководства на оборудование"
+    k.table(papers.HEAD, [[*a[:5], "есть" if a[5] else "—", a[6]] for a in papers.rows(items)], [8, 20, 35, 45, 25, 15, 42])
+    ds = papers.diffs(items)
+    if ds:
+        k.h("Расхождения с документами изготовителей", 2)
+        k.table(papers.HEAD2, papers.diff_rows(ds, set(p.papers.get("done", []))), [8, 40, 60, 22, 60])
 
 
 def preview(src: Project, r: Result, norms: Norms, base: Path) -> list[Doc]:
@@ -586,6 +599,7 @@ def preview(src: Project, r: Result, norms: Norms, base: Path) -> list[Doc]:
         k.title = "Спецификация оборудования, изделий и материалов"
         k.table([c for c, _ in sheet.SPEC_COLS], [list(a) for a in sheet.spec_rows(r.scheme.spec, sheet.extras(p, r))], [w for _, w in sheet.SPEC_COLS])
     out = [Doc("report", KINDS["report"], lambda k: report(p, r, norms, tpl, k)), Doc("spec", "Спецификация", spec)]
+    out.append(Doc("papers", "Реестр паспортов и сертификатов", lambda k: papers_html(p, r, base, k)))
     if r.x["water"]:
         out.append(Doc("water", "Расчёт расходов воды и баланс", lambda k: water_html(p, r, k)))
     out += [Doc("note", KINDS["note"], lambda k: note(p, r, norms, tpl, (base / "note.txt").read_text(encoding="utf-8"), k)), Doc("protocol", KINDS["protocol"], lambda k: protocol(p, r, tpl, k))]
@@ -710,7 +724,12 @@ def issue(p: Project, r: Result, norms: Norms, base: Path, folder: Path, kinds: 
     if "spec" in kinds:
         say(KINDS["spec"])
         f = dst / f"{code} Спецификация.xlsx"
-        spec_xlsx(p, r, f)
+        spec_xlsx(p, r, f, papers.links(papers.collect(r, papers.Shelf(base))))
+        files.append(f)
+    if "papers" in kinds:
+        say(KINDS["papers"])
+        f = dst / f"{code} Реестр паспортов.xlsx"
+        papers.xlsx(p, papers.collect(r, papers.Shelf(base)), f)
         files.append(f)
     if "water" in kinds and r.x["water"]:
         say(KINDS["water"])

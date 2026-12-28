@@ -1,0 +1,900 @@
+{
+ "sites": {
+  "Ридан": "https://ridan.ru/",
+  "Антарус": "https://www.antarus.su/",
+  "АДЛ": "https://adl.ru/",
+  "Росма": "https://rosma.spb.ru/",
+  "DN.ru": "https://dn.ru/",
+  "ОВЕН": "https://owen.ru/",
+  "VALTEC": "https://valtec.ru/",
+  "CNP": "https://www.cnprussia.ru/",
+  "DAB": "https://www.dabpumps.com/",
+  "ПО «Спецавтоматика»": "https://sa-biysk.ru/",
+  "Rubooster": "https://rubooster.ru/",
+  "Weser": "https://www.weser.ru/",
+  "БД": "https://bdrosma.ru/"
+ },
+ "papers": [
+  {
+   "id": "тепловодомер-всхнд-руководство",
+   "maker": "Тепловодомер",
+   "mask": "^ВСХНд",
+   "kind": "Руководство",
+   "name": "РЭ 4213-201-18151455-2014 на ВСХН, ВСХНд, ВСГН, ВСТН",
+   "state": "ok",
+   "url": "https://dn.ru/storage/certificates/vodomer/schetchik_vody/ruk-vodomer-vshn-vshnd-vsgn-vstn.pdf",
+   "ed": "2022",
+   "note": "Паспорт изготовитель прикладывает к каждому счётчику"
+  },
+  {
+   "id": "тепловодомер-всхнд-описание-типа",
+   "maker": "Тепловодомер",
+   "mask": "^ВСХНд",
+   "kind": "Описание типа",
+   "name": "Утверждение типа, госреестр 61401-15",
+   "state": "ok",
+   "url": "https://all-pribors.ru/docs/61401-15.pdf",
+   "ed": "срок уточнить",
+   "note": "DN40–250",
+   "reg": "61401-15",
+   "dn": [
+    40,
+    250
+   ]
+  },
+  {
+   "id": "декаст-вскм-вкм-описание-типа",
+   "maker": "Декаст",
+   "mask": "^(ВСКМ|ВКМ)",
+   "kind": "Описание типа",
+   "name": "Утверждение типа, госреестр 88674-23",
+   "state": "ok",
+   "url": "https://dn.ru/storage/certificates/decast-metronic/opisanie_dekast_water.pdf",
+   "ed": "приказ от 22.08.2024",
+   "note": "ДГ1, ДГ2, ДГ3 — исполнения импульсного выхода. В заказе указать одно из них",
+   "reg": "88674-23",
+   "dn": [
+    15,
+    50
+   ]
+  },
+  {
+   "id": "декаст-вскм-вкм-каталог",
+   "maker": "Декаст",
+   "mask": "^(ВСКМ|ВКМ)",
+   "kind": "Каталог",
+   "name": "Каталог продукции «Декаст»",
+   "state": "ok",
+   "url": "https://www.c-o-k.ru/library/instructions/dekast/pribory-i-instrumenty/37854/139220.pdf",
+   "ed": "без даты",
+   "note": "Интервал между поверками 6 лет"
+  },
+  {
+   "id": "адл-гранар-kr14-каталог",
+   "maker": "АДЛ",
+   "mask": "Гранар KR14",
+   "kind": "Каталог",
+   "name": "Задвижка «Гранар» KR14, PN16/25",
+   "state": "ok",
+   "url": "https://dn.ru/storage/certificates/adl/zadvizhki/granar-serii-kr14.pdf",
+   "ed": "03.2025",
+   "note": "DN50–600",
+   "dn": [
+    50,
+    600
+   ]
+  },
+  {
+   "id": "адл-гранар-kr14-паспорт",
+   "maker": "АДЛ",
+   "mask": "Гранар KR14",
+   "kind": "Паспорт",
+   "name": "Паспорт задвижки «Гранар» KR11, KR12",
+   "state": "diff",
+   "url": "https://chelny.dn.ru/storage/certificates/granar/granar-pasport-zadvizhka-kr.pdf",
+   "ed": "2014",
+   "on": "KR11, KR12",
+   "note": "Другая серия. Сертификат в паспорте действовал до 27.03.2017",
+   "act": "Запросить действующий паспорт KR14: passport.adl.ru"
+  },
+  {
+   "id": "адл-гранар-kr-сертификат",
+   "maker": "АДЛ",
+   "mask": "Гранар KR",
+   "kind": "Сертификат",
+   "name": "Декларация ТР ТС 010/2011 на задвижки «Гранар» KR",
+   "state": "link",
+   "url": "https://adl.ru/files/33afa178-0075-11e6-879d-001f296a5bc2/adl_zadvizhki_granar_kr_sootv_tr_ts_010.pdf",
+   "ed": "срок уточнить"
+  },
+  {
+   "id": "адл-гранар-kr20-каталог",
+   "maker": "АДЛ",
+   "mask": "Гранар KR20",
+   "kind": "Каталог",
+   "name": "Задвижка «Гранар» KR20, технические характеристики",
+   "state": "link",
+   "url": "https://adl.ru/files/5a6b8bb0-6deb-11e6-aa31-001f296a5bc2/kr20.pdf",
+   "note": "Концевых выключателей на странице изготовителя нет"
+  },
+  {
+   "id": "адл-гранвэл-зпвс-каталог",
+   "maker": "АДЛ",
+   "mask": "Гранвэл ЗПВС",
+   "kind": "Каталог",
+   "name": "Затворы «Гранвэл», каталог АДЛ",
+   "state": "ok",
+   "url": "https://www.vtkgroup.ru/wp-content/uploads/katalog-granvel.pdf",
+   "ed": "05.2017",
+   "note": "ЗПВС-FL-3, DN25–200, PN16",
+   "dn": [
+    25,
+    200
+   ]
+  },
+  {
+   "id": "адл-гранвэл-зпв-сл-руководство",
+   "maker": "АДЛ",
+   "mask": "Гранвэл ЗПВ[СЛ]",
+   "kind": "Руководство",
+   "name": "Инструкция по монтажу и эксплуатации «Гранвэл»",
+   "state": "link",
+   "url": "https://adl.ru/files/60ce1cf6-f0cb-11e5-8943-001f296a5bc2/granval-instrukciya-po-montazhu-i-ekspluatacii.pdf",
+   "note": "Паспорт запросить: passport.adl.ru"
+  },
+  {
+   "id": "адл-гранвэл-зпв-сл-сертификат",
+   "maker": "АДЛ",
+   "mask": "Гранвэл ЗПВ[СЛ]",
+   "kind": "Сертификат",
+   "name": "Сертификат ТР ЕАЭС 043/2017",
+   "state": "link",
+   "url": "https://adl.ru/files/af9514fc-777b-11ec-816d-e0071bf4f4bc/adl_production_zatvori_diskovie_granvel_sootv_tr_tc_043.pdf",
+   "ed": "срок уточнить"
+  },
+  {
+   "id": "адл-fc10-каталог",
+   "maker": "АДЛ",
+   "mask": "^FC10",
+   "kind": "Каталог",
+   "name": "Гибкие вставки FC6, FC10, каталог АДЛ",
+   "state": "ok",
+   "url": "https://cdn.lunda.ru/catalog/binary/document/fc6_fc10_new_d48188.pdf",
+   "ed": "02.2026",
+   "note": "FC10: DN32–300 на 16 бар, DN350–500 на 8 бар",
+   "dn": [
+    32,
+    500
+   ]
+  },
+  {
+   "id": "адл-is40-каталог",
+   "maker": "АДЛ",
+   "mask": "IS40",
+   "kind": "Каталог",
+   "name": "Фильтр сетчатый IS40",
+   "state": "ok",
+   "url": "https://adl.ru/files/2a18a2f1-eb40-11e5-aac1-001f296a5bc2/filtr-setchatyj-flancevyj-so-slivnoj-probkoj-serii-is40.pdf",
+   "ed": "03.2025"
+  },
+  {
+   "id": "адл-is40-сертификат",
+   "maker": "АДЛ",
+   "mask": "IS40",
+   "kind": "Сертификат",
+   "name": "Сертификат ТР ТС 032/2013",
+   "state": "link",
+   "url": "https://adl.ru/files/ae448520-015d-11e6-ad85-001f296a5bc2/adl_filtr_setchatie_is_tr_tc_032_sert.pdf",
+   "ed": "срок уточнить"
+  },
+  {
+   "id": "benarmo-30ч39р-паспорт",
+   "maker": "BENARMO",
+   "mask": "^30ч39р",
+   "kind": "Паспорт",
+   "name": "Технический паспорт задвижки 30ч39р",
+   "state": "ok",
+   "url": "https://dn.ru/storage/certificates/benarmo/zadvizhka/pa_zadvizhka_chugunnaya_benarmo_30ch39p.pdf",
+   "ed": "без даты",
+   "note": "DN40–400, PN16",
+   "dn": [
+    40,
+    400
+   ]
+  },
+  {
+   "id": "dn-ru-vcl2-1111e-fb-паспорт",
+   "maker": "DN.ru",
+   "mask": "^VCL2-1111E-Fb",
+   "kind": "Паспорт",
+   "name": "Паспорт клапана VCL2-1111E-Fb",
+   "state": "ok",
+   "url": "https://dn.ru/storage/pasport/dn/klapan/pasport_vcl2-1111e-fb.pdf",
+   "ed": "без даты",
+   "note": "DN40–300, PN16",
+   "dn": [
+    40,
+    300
+   ]
+  },
+  {
+   "id": "dn-ru-fmy1131mg-f-паспорт",
+   "maker": "DN.ru",
+   "mask": "^FMY1131MG-F",
+   "kind": "Паспорт",
+   "name": "Паспорт фильтра FMY1131MG-F",
+   "state": "ok",
+   "url": "https://dn.ru/storage/certificates/dn/filtr_setchatyj/ps-filtr-setchatyj-dnru-fmy1131mg-f-du15-100-ru16-y-obraznyj-chugun-flancevyj-so-slivnym-kranom.pdf",
+   "ed": "без даты",
+   "note": "DN15–100, PN16",
+   "dn": [
+    15,
+    100
+   ]
+  },
+  {
+   "id": "dn-ru-fmy1131mg-f-сертификат",
+   "maker": "DN.ru",
+   "mask": "^FMY1131MG-F",
+   "kind": "Сертификат",
+   "name": "Декларация ЕАЭС N RU Д-RU.РА04.В.60899/24",
+   "state": "ask",
+   "till": "2029-05-26",
+   "note": "Номер и срок указаны в паспорте, самого файла нет"
+  },
+  {
+   "id": "dn-ru-823-паспорт",
+   "maker": "DN.ru",
+   "mask": "^823",
+   "kind": "Паспорт",
+   "name": "Паспорт фильтра 823А",
+   "state": "ok",
+   "url": "https://dn.ru/storage/certificates/dn/filtr_setchatyj/filtr_setchatyj_dnru_823a.pdf",
+   "ed": "без даты",
+   "note": "DN15–50, PN16, резьбовой",
+   "dn": [
+    15,
+    50
+   ]
+  },
+  {
+   "id": "faf-faf-5000-паспорт",
+   "maker": "FAF",
+   "mask": "^FAF ?5000",
+   "kind": "Паспорт",
+   "name": "Технический паспорт и инструкция, FAF 5000",
+   "state": "ok",
+   "url": "https://cdn.lunda.ru/catalog/binary/document/texnicheskij-pasport-faf-5000_d38147.pdf",
+   "ed": "без даты",
+   "note": "DN25–1000, PN10 и PN16",
+   "also": [
+    "Руководство"
+   ],
+   "dn": [
+    25,
+    1000
+   ]
+  },
+  {
+   "id": "faf-faf-5000-сертификат",
+   "maker": "FAF",
+   "mask": "^FAF ?5000",
+   "kind": "Сертификат",
+   "name": "Декларация ЕАЭС N RU Д-TR.РА03.В.93052/22",
+   "state": "ask",
+   "ed": "срок уточнить",
+   "note": "Номер указан в паспорте, самого файла нет"
+  },
+  {
+   "id": "бд-рд-2-каталог",
+   "maker": "БД",
+   "mask": "^РД-2",
+   "kind": "Каталог",
+   "name": "Реле давления РД-2-Х, описание",
+   "state": "ok",
+   "url": "https://dn.ru/storage/certificates/bd/rd_2_x.pdf",
+   "ed": "без даты",
+   "note": "Исполнения 2R–30R"
+  },
+  {
+   "id": "гекон-wrv-каталог",
+   "maker": "Гекон",
+   "mask": "^WRV",
+   "kind": "Каталог",
+   "name": "Мембранные баки GEKON",
+   "state": "ok",
+   "url": "https://dn.ru/storage/certificates/gekon/baki/gekon-baki-wbv-pasport.pdf",
+   "ed": "без даты",
+   "note": "WRV от 8 до 10 000 л, 10 бар"
+  },
+  {
+   "id": "овен-пд100-руководство",
+   "maker": "ОВЕН",
+   "mask": "^ПД100",
+   "kind": "Руководство",
+   "name": "Преобразователь давления ПД100, руководство",
+   "state": "ok",
+   "url": "https://shop.ukavt.ru/documents/download/katalog/Preobrazovately davlenia/WKX/111.171.181/_re_pd100_2795.pdf",
+   "ed": "без даты",
+   "note": "Интервал между поверками 2 года"
+  },
+  {
+   "id": "росма-тм-510-паспорт",
+   "maker": "Росма",
+   "mask": "^ТМ-?510",
+   "kind": "Паспорт",
+   "name": "Паспорт и инструкция НСРП.406121.002 ПС, манометры ТМ, ТВ, ТМВ",
+   "state": "diff",
+   "url": "https://master-water.ru/files/pdf/pasport-rosma-na-manometry-tm.pdf",
+   "ed": "без даты",
+   "note": "Серия ТМ названа, исполнение 510Р отдельно не указано. Поверка раз в 2 года",
+   "act": "Проверить исполнение по паспорту, который придёт с прибором",
+   "also": [
+    "Руководство"
+   ]
+  },
+  {
+   "id": "росма-тм-510-описание-типа",
+   "maker": "Росма",
+   "mask": "^ТМ-?510",
+   "kind": "Описание типа",
+   "name": "Утверждение типа, госреестр 25913-08",
+   "state": "ok",
+   "url": "https://all-pribors.ru/docs/2026-25913-08.pdf",
+   "ed": "срок уточнить",
+   "note": "Манометры ТМ диаметром 100 мм в описании есть",
+   "reg": "25913-08"
+  },
+  {
+   "id": "термотроник-питерфлоу-рс-руководство",
+   "maker": "Термотроник",
+   "mask": "^Питерфлоу РС",
+   "kind": "Руководство",
+   "name": "ТРОН.407112.011 РЭ, Питерфлоу РС",
+   "state": "ok",
+   "url": "https://ridan.ru/product/187F4034PR/documents/download/manuals",
+   "ed": "ред. 5.0 от 18.07.2022",
+   "note": "Интервал между поверками 4 года",
+   "dn": [
+    20,
+    200
+   ]
+  },
+  {
+   "id": "термотроник-питерфлоу-рс-описание-типа",
+   "maker": "Термотроник",
+   "mask": "^Питерфлоу РС",
+   "kind": "Описание типа",
+   "name": "Утверждение типа, госреестр 66324-16",
+   "state": "ask",
+   "till": "2026-12-30",
+   "note": "Продление проверить в ФГИС «Аршин» до заказа",
+   "act": "Проверить продление утверждения типа в ФГИС «Аршин» до заказа",
+   "reg": "66324-16"
+  },
+  {
+   "id": "антарус-mlv-d-руководство",
+   "maker": "Антарус",
+   "mask": "^MLV [\\d-]+$",
+   "kind": "Руководство",
+   "name": "Насосный агрегат MLV, руководство по эксплуатации",
+   "state": "ok",
+   "url": "https://www.c-o-k.ru/library/instructions/antarus/cirkulyacionnye-nasosy/35869/131016.pdf",
+   "ed": "без даты",
+   "note": "MLV 2–200"
+  },
+  {
+   "id": "антарус-mlv-c-руководство",
+   "maker": "Антарус",
+   "mask": "^MLV .*c$",
+   "kind": "Руководство",
+   "name": "Насосный агрегат MLVc, руководство по эксплуатации",
+   "state": "ok",
+   "url": "https://www.c-o-k.ru/library/instructions/antarus/cirkulyacionnye-nasosy/131017.pdf",
+   "ed": "без даты",
+   "note": "MLV 2…6-с и исполнения Hc"
+  },
+  {
+   "id": "dab-nkv-руководство",
+   "maker": "DAB",
+   "mask": "^NKV",
+   "kind": "Руководство",
+   "name": "Инструкция по монтажу и обслуживанию NKV, NKVE",
+   "state": "ok",
+   "url": "https://chelny.dn.ru/storage/certificates/dab/nasosy/mnogostupenchatye/pasport-nasos-mnogostupenchaty-dab-nkv.pdf",
+   "ed": "09.2018",
+   "note": "NKV 1–95"
+  },
+  {
+   "id": "wilo-helix-v-2-4-6-10-16-d-d-руководство",
+   "maker": "Wilo",
+   "mask": "^Helix V (2|4|6|10|16)\\d\\d$",
+   "kind": "Руководство",
+   "name": "Wilo-Helix V 2–16, инструкция по монтажу и эксплуатации",
+   "state": "ok",
+   "url": "https://dn.ru/storage/certificates/wilo/nasosy/mnogostupenchatye/passport-wilo-helix-v-2-4-6-10-16.pdf",
+   "ed": "ред. 08, 07.2016",
+   "note": "Поставка с 2022 года могла измениться: наличие и действующий сертификат уточнить"
+  },
+  {
+   "id": "cnp-td-паспорт",
+   "maker": "CNP",
+   "mask": "^TD",
+   "kind": "Паспорт",
+   "name": "Насосы TD, паспорт и руководство",
+   "state": "ok",
+   "url": "https://www.aquanvk.ru/upload/iblock/b5b/t2chdcr4fenlyipjd5avra070vvsckbd/Pasport_-rukovodstvo-po-montazhu-i-ekspluatatsii-nasosov-CNP-TD.pdf",
+   "ed": "22.11.2023",
+   "note": "TD32–TD350",
+   "also": [
+    "Руководство"
+   ]
+  },
+  {
+   "id": "cnp-td-сертификат",
+   "maker": "CNP",
+   "mask": "^TD",
+   "kind": "Сертификат",
+   "name": "Декларация ЕАЭС N RU Д-CN.PA01.В.87303/21",
+   "state": "ask",
+   "till": "2026-09-15",
+   "note": "Номер и срок указаны в паспорте",
+   "act": "Запросить действующую декларацию"
+  },
+  {
+   "id": "valtec-vt-31-4578-паспорт",
+   "maker": "VALTEC",
+   "mask": "^VT\\.31[4578]",
+   "kind": "Паспорт",
+   "name": "ПС-47212, краны PERFECT VT.314, 315, 317, 318",
+   "state": "ok",
+   "url": "https://podolsk.dn.ru/storage/certificates/valtec/krany/pasport_krany_valtec_vt.314-315-317-318-0323.pdf",
+   "ed": "03.2023",
+   "note": "DN15–50",
+   "also": [
+    "Руководство"
+   ],
+   "dn": [
+    15,
+    50
+   ]
+  },
+  {
+   "id": "wester-wav16-паспорт",
+   "maker": "Wester",
+   "mask": "^WAV16",
+   "kind": "Паспорт",
+   "name": "Инструкция по монтажу и паспорт WAV16, WAO16",
+   "state": "ok",
+   "url": "https://dn.ru/storage/certificates/wester/gidroakkumulyatory/pasport_baki_membrannye_wav_16bar_.pdf",
+   "ed": "без даты",
+   "note": "8–10 000 л, 16 бар",
+   "also": [
+    "Руководство"
+   ]
+  },
+  {
+   "id": "danfoss-fvf-паспорт",
+   "maker": "Danfoss",
+   "mask": "^FVF",
+   "kind": "Паспорт",
+   "name": "Паспорт фильтров FVF",
+   "state": "diff",
+   "url": "https://chelny.dn.ru/storage/certificates/danfoss/danfoss-pasport-filtr-fvf.pdf",
+   "ed": "ред. 3 от 14.01.2011",
+   "note": "Старая редакция, сертификат ГОСТ Р. Сейчас эту арматуру поставляет «Ридан»",
+   "act": "Запросить у поставщика действующий паспорт или взять аналог «Ридан»",
+   "dn": [
+    15,
+    300
+   ]
+  },
+  {
+   "id": "danfoss-nvd-402-паспорт",
+   "maker": "Danfoss",
+   "mask": "^NVD 402",
+   "kind": "Паспорт",
+   "name": "Паспорт обратных клапанов 402, 412, 422",
+   "state": "diff",
+   "url": "https://chita.dn.ru/storage/certificates/danfoss/danfoss-pasport-klapan-402.pdf",
+   "ed": "ред. 2 от 30.06.2011",
+   "note": "Старая редакция, сертификат ГОСТ Р. Сейчас эту арматуру поставляет «Ридан»",
+   "act": "Запросить у поставщика действующий паспорт или взять аналог «Ридан»",
+   "dn": [
+    40,
+    500
+   ]
+  },
+  {
+   "id": "ридан-с101-r-каталог",
+   "maker": "Ридан",
+   "mask": "^С101-R",
+   "kind": "Каталог",
+   "name": "Регуляторы давления, раздел С101-R, RC.HE.16.08",
+   "state": "ok",
+   "url": "https://ridan.ru/files/1873/1873878-%D0%A1101-R.pdf",
+   "note": "DN50–300, PN16 и PN25, настройка 1–8 и 2–16 бар",
+   "dn": [
+    50,
+    300
+   ]
+  },
+  {
+   "id": "ридан-bvr-r-каталог",
+   "maker": "Ридан",
+   "mask": "^BVR-R",
+   "kind": "Каталог",
+   "name": "Оборудование для водоснабжения, RC.HE.88.02",
+   "state": "ok",
+   "url": "https://www.c-o-k.ru/library/catalogs/ridan/134104.pdf",
+   "ed": "07.2024",
+   "dn": [
+    15,
+    50
+   ]
+  },
+  {
+   "id": "ридан-bvr-r-руководство",
+   "maker": "Ридан",
+   "mask": "^BVR-R",
+   "kind": "Руководство",
+   "name": "РЭ на кран BVR, модификация FR",
+   "state": "diff",
+   "url": "https://ridan.ru/files/1722/1722461-065B8206R_%D0%A0%D1%83%D0%BA%D0%BE%D0%B2%D0%BE%D0%B4%D1%81%D1%82%D0%B2%D0%BE_%D0%BF%D0%BE_%D1%8D%D0%BA%D1%81%D0%BF%D0%BB%D1%83%D0%B0%D1%82%D0%B0%D1%86%D0%B8%D0%B8.pdf",
+   "ed": "06.06.2025",
+   "on": "BVR FR DN32",
+   "note": "Руководство на кран DN32 с накидной гайкой",
+   "act": "Уточнить у «Ридана» руководство на нужное исполнение"
+  },
+  {
+   "id": "ридан-здм-каталог",
+   "maker": "Ридан",
+   "mask": "^ЗДМ",
+   "kind": "Каталог",
+   "name": "Оборудование для водоснабжения, RC.HE.88.02",
+   "state": "ok",
+   "url": "https://www.c-o-k.ru/library/catalogs/ridan/134104.pdf",
+   "ed": "07.2024",
+   "note": "В каталоге сказано о декларации по ТР ТС 010/2011 и 032/2013: номер запросить"
+  },
+  {
+   "id": "ридан-nrv-r-nvd-402r-fvr-r-фсф-zkv-r-каталог",
+   "maker": "Ридан",
+   "mask": "^(NRV-R|NVD-402R|FVR-R|ФСФ|ZKV-R)",
+   "kind": "Каталог",
+   "name": "Оборудование для водоснабжения, RC.HE.88.02",
+   "state": "link",
+   "url": "https://www.c-o-k.ru/library/catalogs/ridan/134104.pdf",
+   "ed": "07.2024"
+  },
+  {
+   "id": "ридан-mbs4003r-паспорт",
+   "maker": "Ридан",
+   "mask": "^MBS4003R",
+   "kind": "Паспорт",
+   "name": "Паспорт преобразователей давления MBS4003R",
+   "state": "ok",
+   "url": "https://cdn.lunda.ru/catalog/binary/document/texnicheskij-pasport-ridan-preobrazovateli-davleniya-mbs4003r_d22768.pdf",
+   "ed": "без даты"
+  },
+  {
+   "id": "ридан-mbs4003r-сертификат",
+   "maker": "Ридан",
+   "mask": "^MBS4003R",
+   "kind": "Сертификат",
+   "name": "Декларация ЕАЭС N RU Д-RU.РА08.В.45232/22",
+   "state": "ask",
+   "till": "2027-11-22",
+   "note": "Номер и срок указаны в паспорте, самого файла нет"
+  },
+  {
+   "id": "ридан-rws-каталог",
+   "maker": "Ридан",
+   "mask": "^RWS? ",
+   "kind": "Каталог",
+   "name": "Насосное оборудование «Ридан», RC.HE.15.02",
+   "state": "link",
+   "url": "https://ridan.ru/files/1669/1669290-rche1502_nasosnoe_oborudovanie.pdf",
+   "ed": "09.2023"
+  },
+  {
+   "id": "ридан-rws-25-80s-каталог",
+   "maker": "Ридан",
+   "mask": "^RWS 25-80S",
+   "kind": "Каталог",
+   "name": "Насосное оборудование «Ридан», RC.HE.15.02",
+   "state": "ok",
+   "url": "https://ridan.ru/files/1669/1669290-rche1502_nasosnoe_oborudovanie.pdf",
+   "ed": "09.2023",
+   "note": "Коды 015P1012 и 015P1013"
+  },
+  {
+   "id": "ридан-rws-25-80s-паспорт",
+   "maker": "Ридан",
+   "mask": "^RWS 25-80S",
+   "kind": "Паспорт",
+   "name": "Паспорт насоса RWS 32-80S",
+   "state": "diff",
+   "url": "https://msk.rtreid.ru/upload/etm-files/docs/015p1014_pasport.pdf",
+   "ed": "26.06.2023",
+   "on": "RWS 32-80S",
+   "note": "Соседний типоразмер",
+   "act": "Запросить паспорт на RWS 25-80S. Номер сертификата до ответа не переносить"
+  },
+  {
+   "id": "ридан-rws-32-80s-паспорт",
+   "maker": "Ридан",
+   "mask": "^RWS 32-80S",
+   "kind": "Паспорт",
+   "name": "Паспорт насоса RWS 32-80S, код 015P1014",
+   "state": "ok",
+   "url": "https://msk.rtreid.ru/upload/etm-files/docs/015p1014_pasport.pdf",
+   "ed": "26.06.2023",
+   "on": "эта марка"
+  },
+  {
+   "id": "ридан-rws-32-80s-сертификат",
+   "maker": "Ридан",
+   "mask": "^RWS 32-80S",
+   "kind": "Сертификат",
+   "name": "Сертификат ЕАЭС RU С-RU.АЯ46.B.29695/23",
+   "state": "ask",
+   "till": "2028-06-12",
+   "note": "Номер и срок указаны в паспорте, самого файла нет"
+  },
+  {
+   "id": "ридан-rw-32-120s-паспорт",
+   "maker": "Ридан",
+   "mask": "^RW 32-120S",
+   "kind": "Паспорт",
+   "name": "Паспорт 015P1018",
+   "state": "link",
+   "url": "https://ridan.ru/files/1977/1977064-015P1018_%D0%9F%D0%B0%D1%81%D0%BF%D0%BE%D1%80%D1%82.pdf",
+   "on": "эта марка"
+  },
+  {
+   "id": "ридан-rw-32-120s-руководство",
+   "maker": "Ридан",
+   "mask": "^RW 32-120S",
+   "kind": "Руководство",
+   "name": "Руководство по эксплуатации 015P1018",
+   "state": "link",
+   "url": "https://ridan.ru/files/1977/1977065-015P1018_%D0%A0%D1%83%D0%BA%D0%BE%D0%B2%D0%BE%D0%B4%D1%81%D1%82%D0%B2%D0%BE_%D0%BF%D0%BE_%D1%8D%D0%BA%D1%81%D0%BF%D0%BB%D1%83%D0%B0%D1%82%D0%B0%D1%86%D0%B8%D0%B8.pdf",
+   "on": "эта марка"
+  },
+  {
+   "id": "ридан-rw-32-120s-сертификат",
+   "maker": "Ридан",
+   "mask": "^RW 32-120S",
+   "kind": "Сертификат",
+   "name": "Декларация ЕАЭС N RU Д-RU.РА08.В.71568/25",
+   "state": "link",
+   "url": "https://ridan.ru/files/2042/2042731-%D0%95%D0%90%D0%AD%D0%A1%20N%20RU%20%D0%94-RU.%D0%A0%D0%9008.%D0%92.71568_25.pdf",
+   "ed": "срок уточнить"
+  },
+  {
+   "id": "ридан-rv-65-160-2-паспорт",
+   "maker": "Ридан",
+   "mask": "^RV 65-160/2",
+   "kind": "Паспорт",
+   "name": "Паспорт 015P2019",
+   "state": "link",
+   "url": "https://ridan.ru/files/1977/1977275-015P2019_%D0%9F%D0%B0%D1%81%D0%BF%D0%BE%D1%80%D1%82.pdf",
+   "on": "эта марка"
+  },
+  {
+   "id": "ридан-rv-65-160-2-руководство",
+   "maker": "Ридан",
+   "mask": "^RV 65-160/2",
+   "kind": "Руководство",
+   "name": "Руководство по эксплуатации 015P2019",
+   "state": "link",
+   "url": "https://ridan.ru/files/1977/1977276-015P2019_%D0%A0%D1%83%D0%BA%D0%BE%D0%B2%D0%BE%D0%B4%D1%81%D1%82%D0%B2%D0%BE_%D0%BF%D0%BE_%D1%8D%D0%BA%D1%81%D0%BF%D0%BB%D1%83%D0%B0%D1%82%D0%B0%D1%86%D0%B8%D0%B8.pdf",
+   "on": "эта марка"
+  },
+  {
+   "id": "ридан-rv-сертификат",
+   "maker": "Ридан",
+   "mask": "^RV ",
+   "kind": "Сертификат",
+   "name": "Декларация ЕАЭС N RU Д-RU.РА08.В.71568/25",
+   "state": "link",
+   "url": "https://ridan.ru/files/2042/2042864-%D0%95%D0%90%D0%AD%D0%A1%20N%20RU%20%D0%94-RU.%D0%A0%D0%9008.%D0%92.71568_25.pdf",
+   "ed": "срок уточнить"
+  },
+  {
+   "id": "ридан-zkv-r-dn80-паспорт",
+   "maker": "Ридан",
+   "mask": "^ZKV-R DN80",
+   "kind": "Паспорт",
+   "name": "Паспорт 082X9034R",
+   "state": "link",
+   "url": "https://ridan.ru/files/1887/1887586-082X9034R_%D0%9F%D0%B0%D1%81%D0%BF%D0%BE%D1%80%D1%82.pdf",
+   "on": "082X9034R"
+  },
+  {
+   "id": "ридан-zkv-r-dn80-руководство",
+   "maker": "Ридан",
+   "mask": "^ZKV-R DN80",
+   "kind": "Руководство",
+   "name": "Руководство по эксплуатации 082X9034R",
+   "state": "link",
+   "url": "https://ridan.ru/files/1887/1887587-082X9034R_%D0%A0%D1%83%D0%BA%D0%BE%D0%B2%D0%BE%D0%B4%D1%81%D1%82%D0%B2%D0%BE_%D0%BF%D0%BE_%D1%8D%D0%BA%D1%81%D0%BF%D0%BB%D1%83%D0%B0%D1%82%D0%B0%D1%86%D0%B8%D0%B8.pdf",
+   "on": "082X9034R"
+  },
+  {
+   "id": "ридан-zkv-сертификат",
+   "maker": "Ридан",
+   "mask": "^ZKV",
+   "kind": "Сертификат",
+   "name": "Отказное письмо ZKV",
+   "state": "link",
+   "url": "https://ridan.ru/files/1772/1772814-2023.12.26%20ZKV%20%D0%BE%D1%82%D0%BA%D0%B0%D0%B7%D0%BD%D0%BE%D0%B5%20%D0%A0%D0%B8%D0%B4%D0%B0%D0%BD%20%D0%A2%D1%80%D0%B5%D0%B9%D0%B4.pdf",
+   "ed": "26.12.2023",
+   "note": "Вместо сертификата"
+  },
+  {
+   "id": "по-спецавтоматика-уу-прямоточный-руководство",
+   "maker": "ПО «Спецавтоматика»",
+   "mask": "^УУ-.*Прямоточный",
+   "kind": "Руководство",
+   "name": "РЭ ДАЭ 100.314.000 на УУ «Прямоточный»",
+   "state": "ok",
+   "url": "https://sa-biysk.ru/upload/iblock/42a/li0f8zzrm1ljr1lxxlfwa933hvhldedg/УУ-Прямоточный.РЭ.pdf",
+   "ed": "2026",
+   "note": "Водозаполненные узлы обозначаются «1,6В», воздушные — «1,6Вз»"
+  },
+  {
+   "id": "по-спецавтоматика-уу-вз-руководство",
+   "maker": "ПО «Спецавтоматика»",
+   "mask": "^УУ-.*Вз",
+   "kind": "Руководство",
+   "name": "РЭ ДАЭ 100.482.000 на воздушные узлы управления",
+   "state": "ok",
+   "url": "https://sa-biysk.ru/upload/iblock/c4b/3k6uhz97sc4nbrjnpg83f3o3fl2opd5d/УУ-спринклерный-воздушный.РЭ.pdf",
+   "ed": "2026",
+   "note": "Исполнение -01 с акселератором есть"
+  },
+  {
+   "id": "по-спецавтоматика-уу-сертификат",
+   "maker": "ПО «Спецавтоматика»",
+   "mask": "^УУ-",
+   "kind": "Сертификат",
+   "name": "Сертификат ЕАЭС RU С-RU.ПБ97.В.00749/26",
+   "state": "link",
+   "url": "https://sa-biysk.ru/upload/iblock/e67/pnyadearo51jqp4622zpvyb734w45tiv/ЕАЭС-RU-С-RU.ПБ97.В.00749-26.pdf",
+   "till": "2031-07-26"
+  },
+  {
+   "id": "по-спецавтоматика-акселератор-руководство",
+   "maker": "ПО «Спецавтоматика»",
+   "mask": "Акселератор",
+   "kind": "Руководство",
+   "name": "Акселератор, руководство по эксплуатации",
+   "state": "link",
+   "url": "https://sa-biysk.ru/upload/iblock/c23/bywgo114on1ac8721zyxvz443nspq4es/Акселератор.РЭ.pdf",
+   "ed": "02.05.2024"
+  },
+  {
+   "id": "по-спецавтоматика-сду-м-паспорт",
+   "maker": "ПО «Спецавтоматика»",
+   "mask": "СДУ-М",
+   "kind": "Паспорт",
+   "name": "Сигнализатор давления СДУ-М",
+   "state": "link",
+   "url": "https://sa-biysk.ru/upload/iblock/5c7/4ldsah1o2ejzk7pqqprs7kv3s43h60lo/СДУ-М.ПС.pdf",
+   "ed": "30.11.2026"
+  },
+  {
+   "id": "по-спецавтоматика-св-вн-паспорт",
+   "maker": "ПО «Спецавтоматика»",
+   "mask": "^СВ[ВН]-",
+   "kind": "Паспорт",
+   "name": "ДАЭ 100.203.000-02 ПС, оросители СВВ, СВН",
+   "state": "ok",
+   "url": "https://sa-biysk.ru/upload/iblock/1e9/swj4n531gyzxx8p5051eca001wtjtlk8/СВВ-СВН.ДВВ-ДВН.ПС.pdf"
+  },
+  {
+   "id": "по-спецавтоматика-св-вн-сертификат",
+   "maker": "ПО «Спецавтоматика»",
+   "mask": "^СВ[ВН]-",
+   "kind": "Сертификат",
+   "name": "Сертификат ЕАЭС С-RU.ЧС13.В.01126/26",
+   "state": "link",
+   "url": "https://sa-biysk.ru/upload/iblock/e75/t0rqbj0qil8gqeql2l387cvjukqj9h5q/ЕАЭС-С-RU.ЧС13.В.01126-26.pdf",
+   "till": "2031-07-20"
+  },
+  {
+   "id": "по-спецавтоматика-св-вн-каталог",
+   "maker": "ПО «Спецавтоматика»",
+   "mask": "^СВ[ВН]-",
+   "kind": "Каталог",
+   "name": "Техническая информация СВВ, СВН",
+   "state": "ok",
+   "url": "https://sa-biysk.ru/upload/iblock/ecf/5ci92b4ek6rgxtw58l8ddm8s9o27w0j3/СВВ-СВН.ДВВ-ДВН.pdf",
+   "ed": "23.06.2026"
+  },
+  {
+   "id": "rubooster-wf-руководство",
+   "maker": "Rubooster",
+   "mask": "WF",
+   "kind": "Руководство",
+   "name": "Насосные установки Rubooster WF, руководство",
+   "state": "ok",
+   "url": "https://rubooster.ru/upload/pdf/rukovodstvo_WF.pdf",
+   "ed": "2019",
+   "note": "Паспорт прилагается к установке"
+  },
+  {
+   "id": "rubooster-wf-руководство-2",
+   "maker": "Rubooster",
+   "mask": "WF",
+   "kind": "Руководство",
+   "name": "Шкаф управления Rubooster WF, руководство",
+   "state": "ok",
+   "url": "https://rubooster.ru/upload/pdf/manual-shkaf-wf.pdf",
+   "ed": "без даты"
+  },
+  {
+   "id": "пульсар-м-паспорт",
+   "maker": "",
+   "mask": "Пульсар М",
+   "kind": "Паспорт",
+   "name": "РЭ (паспорт) ЮТЛИ.407223.002 РЭ, «Пульсар М»",
+   "state": "ok",
+   "url": "https://pulsar-msk.ru/media/upload/product/702d/702d17b7-9aa3-4a7a-b5f3-bb06cd40913a.pdf",
+   "ed": "ред. 26",
+   "note": "DN15–50. DN65 есть только у турбинных «Пульсар Т» и «Пульсар Г»",
+   "also": [
+    "Руководство"
+   ],
+   "reg": "56351-14",
+   "dn": [
+    15,
+    50
+   ]
+  },
+  {
+   "id": "tecofi-di7240n-паспорт",
+   "maker": "Tecofi",
+   "mask": "DI7240N",
+   "kind": "Паспорт",
+   "name": "Паспорт компенсатора DI7240N",
+   "state": "ok",
+   "url": "https://cdn.lunda.ru/catalog/binary/document/pasport-di7240n_ru_d47384.pdf",
+   "ed": "без даты"
+  },
+  {
+   "id": "weser-wfw-каталог",
+   "maker": "Weser",
+   "mask": "WFW",
+   "kind": "Каталог",
+   "name": "Узел этажный Weser WFW: каталог, решения, сертификат",
+   "state": "ok",
+   "url": "https://www.weser.ru/production/etazhnie-uzly/weser-floor-w-wfw/",
+   "ed": "2025",
+   "note": "Страница изготовителя. Паспорта на ней нет"
+  },
+  {
+   "id": "св-15-110-описание-типа",
+   "maker": "",
+   "mask": "СВ-15-110",
+   "kind": "Описание типа",
+   "name": "Утверждение типа, госреестр 93049-24",
+   "state": "ok",
+   "url": "https://all-pribors.ru/docs/93049-24.pdf",
+   "ed": "2024",
+   "reg": "93049-24"
+  },
+  {
+   "id": "wilo-tmw-32-11-руководство",
+   "maker": "Wilo",
+   "mask": "TMW 32/11",
+   "kind": "Руководство",
+   "name": "Wilo-Drain TMW 32, инструкция по монтажу и эксплуатации",
+   "state": "ok",
+   "url": "https://cms.media.wilo.com/dcidocpfinder/wilo_f_020000190000277400010092/1179553/wilo_f_020000190000277400010092.pdf",
+   "ed": "04.2023"
+  }
+ ]
+}

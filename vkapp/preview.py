@@ -9,7 +9,7 @@ from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QShortcut
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QScrollArea, QTabBar, QToolButton, QVBoxLayout, QWidget
 
-from vkcore import APP, info, remarks, select, why
+from vkcore import APP, info, papers, remarks, select, why
 from vkcore.net import Section
 from vkcore.result import ERROR
 from vkcore.schema import FIELDS, Group
@@ -18,6 +18,7 @@ from vkcore.ugo import SYMS
 from vkcore.units import fmt, parse
 
 from .fix import NeedBar
+from .papers_ui import open_paper
 from .state import State
 from .style import C
 from .view import LAYERS, MiniMap, SchemeView
@@ -97,6 +98,7 @@ class Card(QFrame):
         self.combo: Combo | None = None
         self.opts: list[Any] = []
         self.form: Form | None = None
+        self.docs: QLabel | None = None
         self.hide()
 
     # ---------------------------------------------------------------- что показать
@@ -139,6 +141,7 @@ class Card(QFrame):
             key = why.of_element(e, name) if e is not None else ""
             w.setText(f"<a href='{key}' style='color:{C.ACC_INK}'>{html.escape(val)}</a>" if key else val)
         if e is not None:
+            self.show_papers(e)
             self.options(e)
             for k, w in self.eds.items():
                 if not w.hasFocus():
@@ -154,7 +157,7 @@ class Card(QFrame):
         g = QGridLayout()
         g.setVerticalSpacing(3)
         g.setColumnStretch(1, 1)
-        self.vals, self.eds, self.combo, self.form = [], {}, None, None
+        self.vals, self.eds, self.combo, self.form, self.docs = [], {}, None, None, None
         for i, (a, _) in enumerate(rows):
             n = label(a, "sub", True)
             n.setFixedWidth(126)
@@ -180,6 +183,10 @@ class Card(QFrame):
             self.combo.activated.connect(self.choose)
             v.addWidget(self.combo)
             v.addWidget(button("Все варианты и сравнение…", lambda: self.ask_select.emit(self.key), "link"))
+            self.docs = label("", wrap=True)
+            self.docs.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
+            self.docs.linkActivated.connect(self.open_doc)
+            v.addWidget(self.docs)
         if not known:
             g = QGridLayout()
             g.setColumnStretch(1, 1)
@@ -209,6 +216,21 @@ class Card(QFrame):
         row.addWidget(b)
         row.addStretch(1)
         v.addLayout(row)
+
+    def papers_of(self, e: El) -> list[papers.Paper]:
+        return next((a.papers for a in papers.collect(self.st.result, self.st.shelf) if e.pos in a.pos), [])
+
+    def show_papers(self, e: El) -> None:
+        if self.docs is not None:
+            t = papers.rich(self.papers_of(e), C.ACC_INK, C.MUT, C.WRN)
+            self.docs.setText(t and f"<p style='margin:0 0 5px'><b>Документы</b></p>{t}")
+            self.docs.setVisible(bool(t))
+
+    def open_doc(self, rid: str) -> None:
+        e = self.el()
+        p = next((a for a in self.papers_of(e) if a.id == rid), None) if e else None
+        if p:
+            open_paper(self.st, p, self.window())
 
     def options(self, e: El) -> None:
         """Список марок: принятая, затем подходящие."""

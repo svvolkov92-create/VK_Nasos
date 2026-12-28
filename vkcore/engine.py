@@ -1107,8 +1107,8 @@ def once(p: Project, gaps: list[Gap], norms: Norms, db: EquipDB, rules: Rules, h
         c.r.x["db_pipes_all"] = db.items("pipe")
         c.r.x["db_pipes"] = [a for a in c.r.x["db_pipes_all"] if a["mat"] == p.data["pref"]["mat"]] or c.r.x["db_pipes_all"]
         # арматура и баки базы: по ним видно, проверена ли запись, и находится та же серия другого диаметра
-        rows = db.con.execute("SELECT maker, model, mass, article, verified FROM equipment WHERE kind NOT IN ('pump', 'meter', 'pipe')")
-        base = c.r.x["base"] = {(a or "", b): {"model": b, "mass": m, "code": s or "", "verified": bool(v)} for a, b, m, s, v in rows}
+        rows = db.con.execute("SELECT maker, model, mass, article, verified, url, source, dn FROM equipment WHERE kind NOT IN ('pump', 'meter', 'pipe')")
+        base = c.r.x["base"] = {(a or "", b): {"model": b, "mass": m, "code": s or "", "verified": bool(v), "url": u, "source": o, "dn": d} for a, b, m, s, v, u, o, d in rows}
         c.r.scheme = build(p, c.r, rules)
         c.r.x["status"] = statuses(c.r, base)
         if p.shifts:

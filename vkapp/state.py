@@ -15,6 +15,7 @@ from vkcore import font, objects, paths
 from vkcore.engine import compute
 from vkcore.equipdb import EquipDB
 from vkcore.norms import Norms
+from vkcore.papers import Shelf
 from vkcore.project import ASSUMED, SET, Project
 from vkcore.result import Result
 from vkcore.rules import Rules
@@ -63,7 +64,7 @@ class State(QObject):
         if self.db:
             self.db.close()
         font.FONT_DIRS[:] = [folder / "fonts"]
-        self.base, self.db, self.norms, self.rules = folder, db, norms, rules
+        self.base, self.db, self.norms, self.rules, self.shelf = folder, db, norms, rules, Shelf(folder)
 
     def new_project(self) -> Project:
         """Пустой проект с настройками «для новых проектов»."""
@@ -88,6 +89,12 @@ class State(QObject):
     @property
     def admin(self) -> bool:
         return bool(self.cfg.get("admin", True))
+
+    def out_dir(self) -> Path:
+        """Папка объекта: заданная для выпуска, рядом с проектом или «Документы»."""
+        if self.cfg.get("out"):
+            return Path(self.cfg["out"])
+        return self.project.path.parent if self.project.path else Path.home() / "Documents"
 
     # ---------------------------------------------------------------- правки
     def snap(self) -> None:

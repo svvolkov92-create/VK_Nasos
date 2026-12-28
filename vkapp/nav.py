@@ -13,7 +13,7 @@ from vkcore.result import ERROR, WARN, Result
 
 from .style import C
 
-STAGES = [("Объект и ТУ", ["quick", "obj", "bld", "tu", "inlet"]), ("Потребители и зоны", ["zones", "cons", "gvs"]), ("Системы", ["fire", "wt", "ps", "room", "pref"]), ("Расчёт и подбор", ["calc", "select"]),
+STAGES = [("Объект и ТУ", ["quick", "obj", "bld", "tu", "inlet"]), ("Потребители и зоны", ["zones", "cons", "gvs"]), ("Системы", ["fire", "wt", "ps", "room", "pref"]), ("Расчёт и подбор", ["calc", "select", "papers"]),
           ("Схема и выпуск", ["scheme", "journal", "docs"]), ("Справочники", ["db", "norms", "rules"])]
 ORDER = [k for _, ks in STAGES[:-1] for k in ks]
 KEY = Qt.ItemDataRole.UserRole
@@ -30,8 +30,11 @@ def state(key: str, p: Project, r: Result) -> tuple[str, int]:
     if key == "docs":
         fresh = any(not docs.outdated(p, a) for a in p.issues)
         return ("ok", 0) if fresh else ("warn", 0) if p.issues else ("todo", 0)
-    if key in ("calc", "select", "scheme") and not r.ok:
+    if key in ("calc", "select", "papers", "scheme") and not r.ok:
         return "todo", 0
+    if key == "papers":                                    # расхождения считает окно: справочник документов лежит рядом с базой
+        n = r.x.get("papers_open", 0)
+        return ("warn", n) if n else ("ok", 0)
     if key == "scheme" and not e:
         n = sum(1 for a in p.remarks if a["state"] != "closed")
         if n:

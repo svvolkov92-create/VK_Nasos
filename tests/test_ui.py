@@ -23,6 +23,7 @@ def win(env, tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "excepthook", lambda t, v, tb: errors.append(v))
     app, w, left = main.window(["vk"])
     assert left is None
+    w.docs.c_files.setChecked(False)       # тесты в сеть не ходят
     w.show()
     w.app = app
     yield w
@@ -173,7 +174,7 @@ def test_pick_pump(env, win):
     win.go("select")
     s = win.sel
     s.go("zone1")
-    assert s.shown[0].ok and s.pos.item(s.pos.currentRow(), 0).text() == win.st.result.scheme.el("zone1.1.p").pos
+    assert s.shown[0].ok and s.el().pos == win.st.result.scheme.el("zone1.1.p").pos and s.cur in s.panels
     s.t.selectRow(1)
     model = s.shown[1].rec["model"]
     s.pick()
@@ -199,7 +200,7 @@ def test_select_maker_and_filters(env, win):
     s.only.setChecked(False)
     assert any(not o.ok for o in s.shown)
     s.flt.setCurrentIndex(s.flt.findData("arm"))
-    assert 0 < s.pos.rowCount() < len(win.st.result.scheme.spec)
+    assert 0 < len(s.rows) < len(win.st.result.scheme.spec)
 
 
 def test_select_armature(env, win):

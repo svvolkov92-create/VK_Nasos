@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QTextBrowser, QVBoxLayout, QWidget
 
-from vkcore import docs, gaps, remarks
+from vkcore import docs, gaps, papers, remarks
 from vkcore.answers import AS_IS, Answer, act, answers, question
 from vkcore.result import ERROR, INFO, WARN, Check
 from vkcore.ugo import SYMS
@@ -19,6 +19,7 @@ from vkcore.why import lead, why
 
 from .fix import QuickEdit, busy, focused, refocus
 from .pages_in import clear
+from .papers_ui import download, summary
 from .state import State
 from .style import C
 from .why import WhyView
@@ -415,6 +416,11 @@ class DocsPage(Page):
             c.setChecked(True)
             v.addWidget(c)
             self.ch[k] = c
+        self.c_files = QCheckBox("Файлы изготовителей: скачать в папку «Паспорта» внутри выпуска")
+        self.c_files.setToolTip("Нужен интернет. Что не скачалось, останется ссылкой в реестре")
+        self.c_files.setChecked(st.cfg.get("issue_files", True))
+        self.c_files.toggled.connect(lambda on: (st.cfg.__setitem__("issue_files", on), st.save_cfg()))
+        v.addWidget(self.c_files)
         self.stop = label("", "", True)
         v.addWidget(self.stop)
         self.b_j = button("Открыть журнал проверок", lambda: self.go.emit("journal"))
@@ -464,10 +470,7 @@ class DocsPage(Page):
         self.live(st, self.refresh)
 
     def folder(self) -> Path:
-        p = self.st.project
-        if self.st.cfg.get("out"):
-            return Path(self.st.cfg["out"])
-        return p.path.parent if p.path else Path.home() / "Documents"
+        return self.st.out_dir()
 
     def pick_folder(self) -> None:
         d = QFileDialog.getExistingDirectory(self, "Куда выпускать документы", str(self.folder()))
@@ -581,12 +584,15 @@ class DocsPage(Page):
             QMessageBox.critical(self, "Выпуск не выполнен", f"{e}\n\nЕсли файл открыт в другой программе, закройте его и повторите.")
             return
         QApplication.restoreOverrideCursor()
+        got = download(self.window(), self.st, papers.collect(self.st.result, self.st.shelf), Path(rec["folder"]) / "Паспорта", quiet=True) if self.c_files.isChecked() and "papers" in rec["kinds"] else None
         self.st.snap()
         self.st.set_dirty(True)
         self.refresh()
         if self.st.project.path:
             self.st.save(self.st.project.path)
         t = f"Выпуск {rec['n']}: файлов {len(rec['files'])}." + (f"\nПолей без данных: {len(rec['missing'])} — список в файле «Не заполнено.txt»." if rec["missing"] else "")
+        if got:
+            t += "\n\nДокументы изготовителей. " + summary(*got)
         m = QMessageBox(QMessageBox.Icon.Information, "Документы выпущены", t, parent=self)
         b = m.addButton("Открыть папку", QMessageBox.ButtonRole.AcceptRole)
         m.addButton("Закрыть", QMessageBox.ButtonRole.RejectRole)

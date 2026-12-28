@@ -10,7 +10,7 @@ from PySide6.QtCore import QSize, Qt, QUrl
 from PySide6.QtGui import QCursor, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QLineEdit, QMainWindow, QMenu, QMessageBox, QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 
-from vkcore import APP, VERSION, excelio, font, gaps, paths
+from vkcore import APP, VERSION, excelio, font, gaps, papers, paths
 from vkcore.project import Project, ProjectError
 from vkcore.result import ERROR
 from vkcore.schema import visible
@@ -25,6 +25,7 @@ from .pages_ref import DbPage, NormsPage, RulesPage
 from .pages_room import RoomPage
 from .pages_select import SelectPage
 from .pages_start import QuickPage
+from .papers_ui import PapersPage
 from .preview import Preview, SchemeWindow, fill_makers
 from .state import State
 from .style import C, apply, dress
@@ -39,7 +40,7 @@ EXT = "Проект ВК-Конструктора (*.vkproj)"
 SUBS = {"tu": "Напор из ТУ обязательно привяжите к отметке.", "inlet": "DN можно задать или поручить программе.", "fire": "Число струй программа сверяет с табл. 7.1 СП 10.13130, решение подтверждаете вы.", "gvs": "Теплообменник и тепловую схему считает раздел ТМ.",
         "ps": "Группа насосов ставится на каждую зону, которой не хватает напора сети.", "wt": "Технологию очистки программа не подбирает."}
 REF = {"db", "norms", "rules", "objects"}                                  # справочники: схема им не нужна
-MODES = {"select": "data", "calc": "split", "cons": "data", "room": "data"}  # как открывать страницу в первый раз; остальные — «вместе»
+MODES = {"select": "data", "papers": "data", "calc": "split", "cons": "data", "room": "data"}  # как открывать страницу в первый раз; остальные — «вместе»
 
 
 class Stack(QStackedWidget):
@@ -192,12 +193,13 @@ class Window(QMainWindow):
         self.objs.new.connect(self.new)
         self.home, self.quick = HomePage(st), QuickPage(st)
         self.quick.go.connect(self.go)
+        self.papers = PapersPage(st)
         self.calc, self.sel, self.sch, self.jour, self.docs = CalcPage(st), SelectPage(st), SchemePage(st), JournalPage(st), DocsPage(st)
         self.db, self.norms, self.rules = DbPage(st), NormsPage(st), RulesPage(st)
         items: list[tuple[str, str, Any]] = [
             ("objects", "Мои объекты", self.objs), ("home", "Обзор", self.home), ("quick", "Быстрый старт", self.quick), ("obj", "Объект", form("obj")), ("bld", "Здание", form("bld")), ("tu", "Технические условия", form("tu")), ("inlet", "Вводы", form("inlet")), ("zones", "Зоны", ZonesPage(st)), ("cons", "Потребители", ConsumersPage(st)),
             ("gvs", "ГВС и циркуляция", form("gvs")), ("fire", "Пожаротушение", form("fire")), ("wt", "Водоподготовка", form("wt")), ("ps", "Насосная", form("ps")), ("room", "Помещение", RoomPage(st)), ("pref", "Предпочтения", form("pref")),
-            ("calc", "Расчёт", self.calc), ("select", "Подбор оборудования", self.sel), ("scheme", "Правки и замечания", self.sch), ("journal", "Журнал проверок", self.jour), ("docs", "Документы", self.docs),
+            ("calc", "Расчёт", self.calc), ("select", "Подбор оборудования", self.sel), ("papers", "Паспорта", self.papers), ("scheme", "Правки и замечания", self.sch), ("journal", "Журнал проверок", self.jour), ("docs", "Документы", self.docs),
             ("db", "База оборудования", self.db), ("norms", "Нормы", self.norms), ("rules", "Правила схемы", self.rules)]
         for key, title, w in items:
             self.pages[key] = self.stack.addWidget(w)
@@ -390,6 +392,8 @@ class Window(QMainWindow):
         self.stat.setText(f"<span style='color:{color}'>●</span> " + (f"Не хватает данных: {m}. " if m else "") + (f"Ошибок: {e}. " if e else "" if m else "Ошибок нет. ") + (f"Вопросов без ответа: {w}, выпуску не мешают." if w else "Вопросов без ответа нет.")
                           + (f" <span style='color:{C.MUT}'>Счётчик {r.x['meter']['model']}; насосных групп: {len(r.groups)}.</span>" if r.ok else "")
                           + ("" if self.preview.view.gost else f" <span style='color:{C.WRN}'>Нет шрифта GOST type B: Настройки → База и шрифт.</span>"))
+        done = set(self.st.project.papers.get("done", []))
+        r.x["papers_open"] = sum(1 for d in papers.diffs(papers.collect(r, self.st.shelf)) if d.id not in done) if r.ok else 0
         self.nav.refresh(self.st.project, r)
         self.hint()
         self.title()
