@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from math import ceil
 
 from . import font
 from .gaps import BLANK
@@ -16,8 +17,8 @@ from .scheme import Line, Mov, Scheme, SpecRow, Txt
 from .ugo import SYMS
 from .units import LS, M3H, M_PER_MPA, fmt, ranges
 
-FORMATS = [("А3", 420, 297), ("А2", 594, 420), ("А1", 841, 594), ("А2×3", 1261, 594), ("А0", 1189, 841), ("А1×3", 1783, 841), ("А0×2", 1682, 1189),
-           ("А0×2 книжный", 1189, 1682), ("А0×3 книжный", 1189, 2523)]          # последние — для многих насосов в трёх-четырёх зонах
+FORMATS = [("А3", 420, 297), ("А2", 594, 420), ("А3×3", 891, 420), ("А1", 841, 594), ("А3×4", 1189, 420), ("А3×5", 1486, 420), ("А2×3", 1261, 594), ("А3×6", 1783, 420), ("А0", 1189, 841), ("А3×7", 2080, 420),
+           ("А2×4", 1682, 594), ("А2×5", 2102, 594), ("А1×3", 1783, 841), ("А1×4", 2378, 841), ("А0×2", 1682, 1189), ("А0×3", 2523, 1189)]          # схема вытянута вправо: полосовые форматы экономнее
 STAMP = (185.0, 55.0)
 M, T = "RAMKA", "RAMKA_TONK"
 Box = tuple[float, float, float, float]
@@ -144,6 +145,8 @@ def notes(p: Project, r: Result) -> list[str]:
         out.append("Патрубки ГМ-80 вывести наружу на высоту 1,20±0,15 м от земли, не дальше 200 м от пожарного гидранта, со светоотражающим указателем.")
     if any(g.fire for g in r.groups):
         out.append("Положение затворов насосной В2 («открыто», «закрыто») вывести на пожарный пост.")
+    if x["ps_bypass"] or x["fire_bypass"]:
+        out.append("По обводным линиям насосов вода идёт в сеть под напором ввода, когда насосы отключены.")
     if r.groups:
         out.append("Насосные агрегаты установить на виброизолирующие основания.")
     if x["reservoir"]:
@@ -326,8 +329,9 @@ def compose(p: Project, r: Result, wanted: str = "", rest: list[Page] | None = N
     legs = [(sum(LEG) * len(c), max(sum(a[3] for a in t) for t in c)) for c in splits]
     placed = False
     best: Page | None = None
-    for name, w, h in FORMATS:
-        if wanted != "auto" and name != wanted and best is None and FORMATS.index((name, w, h)) < [f[0] for f in FORMATS].index(wanted):
+    roll = float(ceil((sx1 - sx0 + 300) / 50) * 50)          # больше любого формата ГОСТ 2.301: много насосов в четырёх зонах
+    for name, w, h in [*FORMATS, (f"{roll:g}×1189", roll, 1189.0)]:
+        if wanted != "auto" and name != wanted and best is None and (name, w, h) in FORMATS and FORMATS.index((name, w, h)) < [f[0] for f in FORMATS].index(wanted):
             continue
         title_h = 12
         if sx1 - sx0 > w - 35 or sy1 - sy0 > h - 20 - title_h:

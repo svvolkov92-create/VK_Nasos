@@ -171,7 +171,7 @@ def test_breakdown_leads_to_the_plan(e):
 def test_packaged_unit_brings_its_own_fittings(e):
     a, b = e.run(big(e)).x["room"], e.run(big(e, unit=False)).x["room"]
     assert not a.unit("zone0").tubes and b.unit("zone0").tubes
-    assert sum(i.qty for i in b.unit("zone0").items if i.kind == "tee") == 2 * 2                 # три насоса: по два тройника на каждый коллектор
+    assert sum(i.qty for i in b.unit("zone0").items if i.kind == "tee") == 2 * 2 + 2             # три насоса: по два тройника на каждый коллектор, и по одному — к обводной линии
     assert count(b, "kit") > count(a, "kit")
     f = [i for i in a.bom if i.kind == "frame"]
     assert len(f) == 4 and sum("в поставке" in i.note for i in f) == 3 and all(i.mass > 5 for i in f)

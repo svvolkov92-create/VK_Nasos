@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import diff, dxf, sheet, water
+from . import diff, dxf, sheet, water, water_forms
 from .charts import pump_chart
 from .docx_kit import MISSING, ORANGE, YELLOW, Blank, HtmlKit, Kit, fields, render
 from .engine import Calc
@@ -124,29 +124,26 @@ def report(p: Project, r: Result, norms: Norms, tpl: Path, out: Path | HtmlKit) 
 
 
 # ------------------------------------------------------------------------- расчёт потребителей
-def water_title(p: Project) -> str:
-    return "Расчёт расходов воды и баланс водопотребления. " + ", ".join(t for t in (p.data["obj"]["code"], p.data["obj"]["name"]) if t)
-
-
-def water_docx(p: Project, r: Result, tpl: Path, out: Path | HtmlKit) -> None:
+def water_html(p: Project, r: Result, k: HtmlKit) -> None:
+    """Оба расчёта для просмотра. Без даты и времени: по этому тексту видно, изменился ли документ."""
+    k.title = "Расчёт расходов воды и баланс"
     t: water.Table = r.x["water"]
+    k.out += [water_forms.html(water_forms.make(p, t, w)) for w in ("flows", "balance")]
 
-    def build(k: Kit) -> None:
-        k.h("1. Расчётные расходы")
-        head, rows = water.FLOW_HEAD, water.flow_rows(t)
-        k.table(head[:6], [a[:6] for a in rows], [50, 24, 27, 27, 27, 25], size=9)
-        k.p("Коэффициенты:", small=True)
-        k.table([head[0], *head[6:]], [[a[0], *a[6:]] for a in rows], [50, 22, 22, 21, 22, 22, 21], size=9)
-        k.p("q = 5·q₀·α; q ч = 0,005·q₀ч·α ч; P = q ч,u·U / (3600·q₀·N); P ч = 3600·P·q₀ / q₀ч (СП 30.13330.2020, п. 5.3–5.10).", small=True)
-        k.h("2. Потребители")
-        k.table(water.LINE_HEAD, water.line_rows(t), [38, 10, 20, 13, 13, 12, 13, 12, 12, 13, 12, 12], size=7)
-        k.h("3. Баланс водопотребления и водоотведения")
-        bal = water.balance_rows(t)
-        k.table(water.BAL_HEAD, bal, [38, 20, 13, 14, 15, 16, 16, 16, 17, 15], {(len(bal) - 1, -1): GREEN}, size=7)
-        k.h("Примечания", 2)
-        for s in water.notes(t):
-            k.li(s)
-    render(tpl / "report.docx", out, {**fields(p), "title": "Расчёт расходов воды и баланс водопотребления"}, build)
+
+WATER_FILES = {"flows": "Расчёт расходов воды", "balance": "Баланс водопотребления и водоотведения"}
+
+
+def write_water(p: Project, r: Result, folder: Path, code: str) -> list[Path]:
+    """Расчёт расходов и баланс — отдельными документами, как их прикладывают к проекту, и книга Excel с обоими."""
+    t: water.Table = r.x["water"]
+    out = []
+    for w, name in WATER_FILES.items():
+        out.append(folder / f"{code} {name}.docx")
+        water_forms.docx(water_forms.make(p, t, w), out[-1])
+    out.append(folder / f"{code} Расчёт расходов и баланс.xlsx")
+    water_forms.xlsx(p, t, out[-1])
+    return out
 
 
 # ------------------------------------------------------------------------- протокол подбора
@@ -475,7 +472,7 @@ def note(p: Project, r: Result, norms: Norms, tpl: Path, text: str, out: Path | 
             "bypass_plain": x["bypass"] and not x["bypass_electro"], "electro": x["bypass_electro"], "prv": x["prv_main"], "wt": x["wt"], "pumps": bool(pumped), "nopumps": not pumped, "vfd": any(z.group and z.group.vfd for z in pumped), "reservoir": x["reservoir"],
             "diaphragm": d["fire"]["cut"] == "disk" and any(a["over"] for a in x.get("pk_rows", [])), "pkprv": d["fire"]["cut"] == "prv" and any(a["over"] for a in x.get("pk_rows", [])), "fireprv": any(f.prv_set is not None for f in x["fire_zones"]),
             "floorprv": any(z.regs for z in r.zones), "zoneprv": any(z.prv for z in r.zones), "closed": d["gvs"]["scheme"] == "closed", "open": d["gvs"]["scheme"] == "open", "nogvs": d["gvs"]["scheme"] == "none", "circ": bool(x.get("circ")), "common": x["common_meter"], "heads": bool(x["fire_heads"]), "jockey": any(g.key.startswith("jockey") for g in r.groups), "lines2": x["fire_lines"] == 2 and bool(x.get("fire_group")), "test": bool(x["fire_test"]),
-            "around": x["ps_bypass"], "own": any(q.kind == "meter" and q.key != "meter" for q in r.positions.values()), "fzones": len(x["fire_zones"]) > 1}
+            "around": x["ps_bypass"], "firearound": x["fire_bypass"], "own": any(q.kind == "meter" and q.key != "meter" for q in r.positions.values()), "fzones": len(x["fire_zones"]) > 1}
     v = {**fields(p), "purpose": d["obj"]["purpose"], "floors": d["bld"]["floors"], "tu_number": d["tu"]["number"], "tu_date": d["tu"]["date"], "h_gar": fmt(d["tu"]["h_gar"], 1), "h_gar_fire": fmt(d["tu"]["h_gar_fire"], 1), "z_ref": elev(d["tu"]["z_ref"]),
          "inlet_dn": f"{x['inlet_pipe'].dn:g}", "inlet_pipe": x["inlet_pipe"].title, "meter": f"{x['meter']['maker']} {x['meter']['model']}", "meter_dn": f"{x['meter']['dn']:g}", "dh_m": fmt(x["dh_m"]), "dh_m_fire": fmt(m.metrics["dh_fire"]), "dh_m_lim": fmt(m.metrics["lim_fire"], 1),
          "wt_q": fmt((d["wt"]["q"] or 0) / M3H, 1), "jets": d["fire"]["jets"], "q_jet": fmt((d["fire"]["q_jet"] or 0) / LS, 1), "h_pk": fmt(x.get("h_pk"), 1), "h_fire": fmt(x.get("h_fire"), 1), "gvs_place": d["gvs"]["place"] or "ИТП", "q_heat": fmt(x["q_heat"] / 1000, 1) if x.get("q_heat") else "—",
@@ -556,7 +553,7 @@ def spec_xlsx(p: Project, r: Result, out: Path) -> None:
 
 
 # ------------------------------------------------------------------------- выпуск
-KINDS = {"report": "Расчётный отчёт", "dxf": "Принципиальная схема и спецификация, DXF", "spec": "Спецификация, XLSX", "water": "Расчёт потребителей и баланс воды, DOCX и XLSX", "protocol": "Протокол подбора оборудования", "quest": "Опросные листы", "tasks": "Задания смежникам", "note": "Текст для ПЗ"}
+KINDS = {"report": "Расчётный отчёт", "dxf": "Принципиальная схема и спецификация, DXF", "spec": "Спецификация, XLSX", "water": "Расчёт расходов воды и баланс, DOCX и XLSX", "protocol": "Протокол подбора оборудования", "quest": "Опросные листы", "tasks": "Задания смежникам", "note": "Текст для ПЗ"}
 
 
 @dataclass
@@ -590,7 +587,7 @@ def preview(src: Project, r: Result, norms: Norms, base: Path) -> list[Doc]:
         k.table([c for c, _ in sheet.SPEC_COLS], [list(a) for a in sheet.spec_rows(r.scheme.spec, sheet.extras(p, r))], [w for _, w in sheet.SPEC_COLS])
     out = [Doc("report", KINDS["report"], lambda k: report(p, r, norms, tpl, k)), Doc("spec", "Спецификация", spec)]
     if r.x["water"]:
-        out.append(Doc("water", "Расчёт потребителей и баланс воды", lambda k: water_docx(p, r, tpl, k)))
+        out.append(Doc("water", "Расчёт расходов воды и баланс", lambda k: water_html(p, r, k)))
     out += [Doc("note", KINDS["note"], lambda k: note(p, r, norms, tpl, (base / "note.txt").read_text(encoding="utf-8"), k)), Doc("protocol", KINDS["protocol"], lambda k: protocol(p, r, tpl, k))]
     for (t, rows), (_, raw) in zip(questionnaires(p, r), _questionnaires(p, r), strict=True):
         out.append(Doc("quest:" + t, "Опросный лист. " + t, rows_doc("q:" + t, "Опросный лист. " + t, rows, raw), sum(v is None for _, _, v in rows)))
@@ -717,12 +714,7 @@ def issue(p: Project, r: Result, norms: Norms, base: Path, folder: Path, kinds: 
         files.append(f)
     if "water" in kinds and r.x["water"]:
         say(KINDS["water"])
-        f = dst / f"{code} Расчёт потребителей.xlsx"
-        water.xlsx(r.x["water"], water_title(p), f)
-        files.append(f)
-        f = dst / f"{code} Расчёт потребителей.docx"
-        water_docx(p, r, tpl, f)
-        files.append(f)
+        files += write_water(p, r, dst, code)
     if "note" in kinds:
         say(KINDS["note"])
         f = dst / f"{code} ПЗ.docx"

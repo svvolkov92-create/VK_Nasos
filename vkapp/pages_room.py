@@ -184,6 +184,10 @@ class RoomPage(Page):
         self.b_hang.setChecked(True)
         self.b_hang.toggled.connect(self.show_supports)
         bar.addWidget(self.b_hang)
+        self.b_walk = IconButton("walk", "Проходы: зелёное — куда можно дойти от двери, штрих — место обслуживания", check=True)
+        self.b_walk.setChecked(True)
+        self.b_walk.toggled.connect(self.show_walks)
+        bar.addWidget(self.b_walk)
         self.b_flow = IconButton("flow", "Направление воды", check=True)
         bar.addWidget(self.b_flow)
         bar.addWidget(IconButton("fit", "Показать всё", self.view.whole))
@@ -233,7 +237,7 @@ class RoomPage(Page):
         self.b_move = IconButton("play", "Движение стрелок", check=True)
         h.addWidget(self.b_move)
         h.addSpacing(8)
-        h.addWidget(label("Наведите на трубу — расход и скорость.", "sub"))
+        h.addWidget(label("Белые — вода идёт, жёлтые — стоит. Наведите на трубу — расход.", "sub"))
         h.addStretch(1)
         self.b_flow.setChecked(cfg.get("room_flow", True))
         self.b_move.setChecked(cfg.get("room_motion", True))
@@ -271,6 +275,10 @@ class RoomPage(Page):
     def show_pipes(self, on: bool) -> None:
         self.view.pipes = on
         self.view.update()
+
+    def show_walks(self, on: bool) -> None:
+        self.view.walks = on
+        self.view.touch()
 
     def show_supports(self, on: bool) -> None:
         self.view.supports = on

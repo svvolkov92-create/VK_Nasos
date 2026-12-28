@@ -1,8 +1,8 @@
 {
  "format": "vk-constructor-project",
  "version": 1,
- "program": "0.6.0",
- "saved": "2026-12-24T23:26:11",
+ "program": "0.13.0",
+ "saved": "2026-12-28T11:25:39",
  "data": {
   "obj": {
    "code": "ПРИМЕР-3-ВК",
@@ -103,6 +103,7 @@
    "lines": "auto",
    "heads": false,
    "jockey": false,
+   "bypass": true,
    "cut": "disk",
    "prv": "auto",
    "reserve": 0.0,
@@ -131,11 +132,11 @@
    "control": "vfd",
    "unit": true,
    "reservoir": "auto",
-   "bypass": false,
+   "bypass": true,
    "prv_floor": "flat",
    "prv_floor_set": null,
    "prv_n": null,
-   "h_int": 2.0,
+   "h_int": null,
    "axis": 0.3,
    "p_low": 10.0,
    "tank_v": null,
@@ -144,13 +145,18 @@
    "eta": null
   },
   "room": {
-   "l": 6.0,
+   "l": 7.5,
    "w": 4.0,
    "h": 2.8,
    "door_w": null,
    "door_h": null,
    "pit": true,
-   "pit_size": "500x500x700"
+   "pit_size": "500x500x700",
+   "drain_q": null,
+   "drain_h": null,
+   "bom": true,
+   "insul": true,
+   "sheet": false
   },
   "pref": {
    "pump": "",
@@ -365,10 +371,6 @@
    "status": "допущение",
    "source": ""
   },
-  "ps.h_int": {
-   "status": "допущение",
-   "source": ""
-  },
   "ps.axis": {
    "status": "допущение",
    "source": ""
@@ -511,5 +513,10 @@
  "pipes": [],
  "issues": [],
  "tasks": {},
- "norms": {}
+ "norms": {},
+ "variants": [],
+ "remarks": [],
+ "fills": {},
+ "layout": {},
+ "summary": {}
 }

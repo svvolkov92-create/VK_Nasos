@@ -17,7 +17,7 @@ from vkcore.info import pipe
 from vkcore.net import Section
 from vkcore.scheme import El, Line, Mov, Txt
 from vkcore.sheet import Page
-from vkcore.ugo import SYMS
+from vkcore.ugo import SYMS, tags
 
 from .style import C
 
@@ -229,7 +229,7 @@ class SchemeView(QWidget):
                 q.drawEllipse(QPointF(p[1], p[2]), p[3], p[3])
             else:
                 self._text(q, Txt(p[1], p[2], p[3], p[4], "MC", -rot), ink)
-        for tag, tx, ty, h in s.tags:
+        for tag, tx, ty, h in tags(name, rot):
             if attrs.get(tag):
                 self._text(q, Txt(attrs[tag], tx, ty, h, "MC", -rot), ink)
         q.restore()

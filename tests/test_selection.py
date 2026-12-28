@@ -8,7 +8,7 @@ import pytest
 
 from vkcore import diff, docs, dxf, info, paths, select, sheet
 from vkcore.equipdb import EquipDB
-from vkcore.scheme import overlaps
+from vkcore.scheme import LOW, overlaps
 from vkcore.units import UNITS, parse
 
 
@@ -106,7 +106,7 @@ def test_candidates(env):
     assert chk and all(o.ok and o.rec["dn"] == 40 for o in chk) and chk[0].metrics["dh"] < chk[-1].metrics["dh"]
     gate = select.candidates(env.db.items("valve"), s.el("in1.v0"))
     assert [o.rec["model"] for o in gate if o.ok] == ["Гранар KR14 DN65", "30ч39р DN65"] and any("на схеме задвижка" in " ".join(o.reasons) for o in gate if not o.ok)
-    flex = select.candidates(env.db.items("flex"), s.el("zone0.1.vb1"))
+    flex = select.candidates(env.db.items("flex"), s.el("zone0.vb1"))
     assert any("PN10 ниже PN16" in " ".join(o.reasons) for o in flex)
     assert s.el("drain.p").kind == "drain"                       # дренажный насос из насосов для воды не подбирается
 
@@ -153,28 +153,33 @@ def test_shift_moves_module_and_reaches_dxf(env, tmp_path):
     assert (round(b.x, 2), round(b.y, 2)) in xs
 
 
-def test_shift_left_of_collector_ignored(env):
+def test_group_stays_right_of_meter(env):
+    """Группу можно подвинуть влево, но не на водомерный узел."""
     p = env.load("two")
-    x = env.run(p).scheme.el("zone1.1.p").x
-    p.shifts["m:zone1"] = [-50.0, 0.0]
-    assert env.run(p).scheme.el("zone1.1.p").x == x
-
-
-def test_row_above_collector(env):
-    """Верхний ряд поднят выше оси ввода: коллектор продолжается вверх и ни один ряд не отрывается."""
-    p = env.load("two")
-    p.shifts["m:zone0"] = [0.0, 40.0]
     s = env.run(p).scheme
+    p.shifts["m:zone0"] = [-500.0, 0.0]
+    t = env.run(p).scheme
+    assert t.el("zone0.sv").x > max(e.x for e in t.els if e.key.startswith("in1.")) and t.el("zone0.sv").x < s.el("zone0.sv").x
+
+
+def test_moved_group_stays_on_the_mains(env):
+    """Группа поднята и сдвинута: подводы тянутся за ней, оба конца — на магистралях."""
+    p = env.load("two")
+    p.shifts["m:zone0"] = [9.0, 40.0]
+    s = env.run(p).scheme
+    mains = {0.0: 0, LOW: 0}
     for key in ("zone0", "zone1", "fire"):
-        first = min((g for g in s.segs if g.mod == key), key=lambda g: g.pts[0][0]).pts[0]
-        main = [g for g in s.segs if g.mod == "inlet" and g.pts[0][0] == g.pts[-1][0] == first[0]]
-        assert any(min(a[1] for a in g.pts) - 1e-6 <= first[1] <= max(a[1] for a in g.pts) + 1e-6 for g in main)
+        ends = {(x, y) for g in s.segs if g.mod == key for x, y in g.pts}
+        for y in mains:
+            x = [a for a, b in ends if b == y]
+            assert x, (key, y)
+            assert any(g.mod == "inlet" and g.pts[0][1] == g.pts[-1][1] == y and g.pts[0][0] - 1e-6 <= x[0] <= g.pts[-1][0] + 1e-6 for g in s.segs)
 
 
 def test_overlap_after_shift_reported(env):
     p = env.load("two")
     assert not any(c.code == "layout:overlap" for c in env.run(p).journal)
-    p.shifts["m:zone1"] = [0.0, 60.0]
+    p.shifts["m:zone1"] = [-120.0, 0.0]
     assert any(c.code == "layout:overlap" for c in env.run(p).journal)
 
 
@@ -196,12 +201,12 @@ def test_tables_stay_on_sheet(env):
 
 
 def test_compact(env):
-    """Четыре насоса в каждой зоне по-прежнему помещаются на А2: примечания уходят в свободное место."""
+    """Четыре насоса в каждой зоне помещаются на полосе А3×3: таблицы уходят в свободное место."""
     p = env.load("two")
     p.set("ps.n_work", 3)
     r = env.run(p)
     pg = sheet.compose(p, r)[0]
-    assert pg.fmt == "А2"
+    assert pg.fmt == "А3×3"
     own = [t.rect() for t in pg.txts]
     dx, dy = pg.shift
     for e in r.scheme.els:

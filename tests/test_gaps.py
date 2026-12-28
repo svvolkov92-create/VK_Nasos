@@ -5,7 +5,7 @@ import random
 import pytest
 from test_docs import accept, words
 
-from vkcore import docs, gaps, sheet, water
+from vkcore import docs, gaps, sheet, water, water_forms
 from vkcore.project import Project
 from vkcore.schema import FIELDS, ZONE, new_zone, visible
 from vkcore.units import LS
@@ -168,15 +168,66 @@ def test_all_consumers(env):
         assert a["cat"] and a["qhr_h"] <= a["qhr"] and a["qu_h"] <= a["qu"]
 
 
+def mixed(env):
+    """Две зоны жилья, контора и полив; числа — из расчёта, сделанного другой программой."""
+    p = env.load("two")
+    v = "Жилой дом с ваннами длиной от 1500 мм и душем"
+    p.data["consumers"] = [{"type": v, "name": "Жильё, зона 1", "zone": 1, "u": 157, "n": 250}, {"type": v, "name": "Жильё, зона 2", "zone": 2, "u": 156, "n": 250},
+                           {"type": "Административное здание, офис", "name": "Контора", "zone": 1, "u": 30, "n": 20}, {"type": "Полив зелёных насаждений, газонов, цветников", "zone": 1, "u": 1000, "n": None, "norm": {"qu": 3.0}}]
+    p.set("gvs.q_ht", 87425.0)
+    r = env.run(p)
+    return p.on(r.data), r.x["water"]
+
+
+def test_flow_form_matches_other_program(env):
+    """Форма «Расчёт расходов»: NP, α, сутки, часы и секунды — как в независимом расчёте того же состава."""
+    p, t = mixed(env)
+    rows = water_forms.make(p, t, "flows").flows
+    assert [a.title for a in rows if a.kind == "head"] == ["Холодная вода", "Горячая вода", "Холодная и горячая вода"] and len(water_forms.FLOW_COLS) == 13
+
+    def num(a, k):
+        return [float(v.replace(",", ".").replace("\u00a0", "")) if v != "-" else None for v in a.cells[k]]
+    cold = [a for a in rows[:rows.index(next(a for a in rows if a.title == "Горячая вода"))] if a.kind != "head"]
+    want = {"Жильё, зона 1": (1.112, 4.004, 1.027, 2.211, 17.270, 2.211, 1.027), "Жильё, зона 2": (1.105, 3.978, 1.024, 2.202, 17.160, 2.202, 1.024), "Контора": (0.192, 1.150, 0.441, 1.046, 0.225, 0.314, 0.221),
+            "Хозяйственно-питьевые нужды": (2.409, 9.132, 1.608, 3.868, 34.655, 3.527, 1.544), "ИТОГО": (2.409, 9.132, 1.608, 3.868, 37.655, 3.527, 1.544)}
+    for name, (np, nph, a, ah, day, hr, s) in want.items():
+        c = next(b for b in cold if b.title == name)
+        got = (*num(c, 7), *num(c, 8), num(c, 9)[0], num(c, 10)[0], num(c, 11)[0])
+        assert got == pytest.approx((np, nph, a, ah, day, hr, s), rel=0.005), name
+    total = rows[-1]
+    assert total.title == "ИТОГО" and num(total, 9)[0] == 59.7 and num(total, 11)[0] == pytest.approx(2.988, rel=1e-3) and num(total, 1) == [1343, 343]
+    assert t.heat_hr == pytest.approx(378840, rel=1e-3) and "0,327 Гкал/ч" in water_forms.make(p, t, "flows").tail[0]
+
+
+def test_balance_form(env):
+    p, t = mixed(env)
+    b = water_forms.make(p, t, "balance").balance
+    assert len(water_forms.BAL_COLS) == 19 and all(len(a) == 19 for a in b)
+    assert b[0][5] == "СП 30.13330.2020 табл. А.2 п.1.6" and b[0][8] == b[0][9] == b[0][14] == "28,26" and not b[0][13]
+    assert b[3][5] == "Норма задана в проекте" and b[3][13] == "3" and not b[3][14]
+    assert (b[-1][1], b[-1][8], b[-1][13], b[-1][14]) == ("ИТОГО", "59,7", "3", "56,7")
+
+
+def test_every_norm_has_a_clause(env):
+    assert set(water_forms.CLAUSE) == {a["name"] for a in env.norms.v("consumers")} and len(set(water_forms.CLAUSE.values())) == len(water_forms.CLAUSE)
+
+
 def test_water_files(env, tmp_path):
     from openpyxl import load_workbook
-    p = env.load("two")
-    r = env.run(p)
-    water.xlsx(r.x["water"], "Т", tmp_path / "a.xlsx")
+    p, t = mixed(env)
+    water_forms.xlsx(p, t, tmp_path / "a.xlsx")
     ws = load_workbook(tmp_path / "a.xlsx")["Баланс"]
-    assert ws.cell(ws.max_row, 1).value == "Итого" and ws.cell(ws.max_row, 6).value == pytest.approx(97.2)
-    docs.water_docx(p.on(r.data), r, env.root / "data/templates", tmp_path / "a.docx")
-    assert "Водоотведение" in words(tmp_path / "a.docx")
+    row = next(r for r in ws.iter_rows() if r[1].value == "ИТОГО")
+    assert row[8].value == pytest.approx(59.7) and row[14].value == pytest.approx(56.7)
+    for w in ("flows", "balance"):
+        water_forms.docx(water_forms.make(p, t, w), tmp_path / f"{w}.docx")
+    assert "Городская канализация" in words(tmp_path / "balance.docx") and "Безвозвратные потери" in words(tmp_path / "flows.docx")
+
+
+def test_no_hot_water_gives_one_section(env):
+    p = env.load("none")
+    r = env.run(p)
+    assert [a.title for a in water_forms.make(p.on(r.data), r.x["water"], "flows").flows if a.kind == "head"] == ["Холодная вода"]
 
 
 def test_old_base_gets_consumers(env, tmp_path):

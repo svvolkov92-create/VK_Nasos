@@ -315,3 +315,63 @@ def test_norms_of_the_layout_do_not_ask_for_verification(e):
     room.make(p, e.run(p), n, e.db.items)
     assert not n.used
     assert (ROOT / "data/sizes.json").exists()
+
+
+# ---------------------------------------------------------------- подходы и обслуживание
+def test_every_unit_can_be_reached(e):
+    """Автоматическая расстановка оставляет к каждому агрегату проход 0,7 м от двери."""
+    for name, ln, w in (("two", None, None), ("two", 8.0, 5.0), ("one", 6.0, 4.0), ("one", None, None)):
+        p = e.load(name, True)
+        p.data["room"].update(l=ln, w=w, h=2.8)
+        pl = plan(e, p)
+        assert pl.walk and {z.key for z in pl.walk.zones} == {u.key for u in pl.units} and all(z.ok for z in pl.walk.zones), (name, ln, [(z.key, z.why) for z in pl.walk.zones if not z.ok])
+
+
+def test_blocked_way_is_reported(e):
+    """Бак загородил проход: до агрегатов за ним от двери не дойти."""
+    pl = plan(e, big(e, "one", 6.0, 2.6))
+    ru = room.Rules(e.norms, True)
+    t = room.Unit("wall", "Ящик", "res", 0.3, pl.w - 0.8, 1.0)
+    d = pl.door
+    assert d.wall == "E"
+    t.x, t.y, t.rot = pl.l - 1.5, 0.4, 0
+    t.solids = [room.Solid((0.0, 0.0, 0.0), (0.3, pl.w - 0.8, 1.0))]
+    pl.units.append(t)
+    pl.walk = room.walk(pl, ru)
+    assert not next(z for z in pl.walk.zones if z.key == "node").ok
+    bad = [a for a in ru.check(pl) if "от двери не пройти" in a.text]
+    assert bad and all(a.level == "norm" and "13.22" in a.ref for a in bad)
+
+
+def test_low_pipe_across_the_way_is_reported(e):
+    from vkcore.piping import Node, Tree
+    pl = plan(e, big(e, "one", 6.0, 4.0))
+    ru = room.Rules(e.norms, True)
+    k = len(pl.links)
+    pl.links.append(room.Link("in1", "x", "В0", 65.0, "проба"))
+    x = pl.l - 1.4
+    pl.trees.append(Tree("x", "В0", [Node((x, 0.0, 0.9)), Node((x, pl.w, 0.9), 0, {k})]))
+    z = next(z for z in room.walk(pl, ru).zones if z.key == "node")
+    assert not z.ok and "мешают трубы" in z.why and z.ref == "room_under"
+    pl.trees[-1].nodes[0].p, pl.trees[-1].nodes[1].p = (x, 0.0, 2.1), (x, pl.w, 2.1)          # под потолком — не мешает
+    assert next(z for z in room.walk(pl, ru).zones if z.key == "node").ok
+
+
+def test_high_valve_and_lift(e):
+    p = big(e)
+    p.layout = {"units": {"node": {"z": 1.5}}}
+    p.data["room"].update(h=1.6)
+    text = " ".join(a.text for a in plan(e, p).problems)
+    assert "нужна площадка" in text and "чтобы снять его" in text
+
+
+def test_bypass_is_in_the_unit(e):
+    """Обводная линия есть и в модели: арматура, труба, вода по ней не идёт, пока работают насосы."""
+    p = big(e)
+    u = plan(e, p).unit("zone0")
+    assert {"zone0.bv", "zone0.bchk", "zone0.vb1", "zone0.vb2", "zone0.sv2"} <= set(u.keys)
+    dry = [s for s in u.streams if s.a[1] != s.b[1] and not s.qf]
+    assert len(dry) == 1
+    p.data["ps"]["bypass"] = False
+    v = plan(e, p).unit("zone0")
+    assert "zone0.bv" not in v.keys and v.l < u.l

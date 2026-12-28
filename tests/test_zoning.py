@@ -88,7 +88,7 @@ def test_families(env):
     p = env.load("two")
     r = env.run(p)
     fs = {f.block: f for f in select.families(r)}
-    assert len(fs["KRAN"].els) == 29 and fs["MANOMETR"].title == "Манометры" and "SCHETCHIK" in fs
+    assert len(fs["KRAN"].els) == 31 and fs["MANOMETR"].title == "Манометры" and "SCHETCHIK" in fs
     ss = select.series(fs["KLAPAN_OBR"], env.db.items)
     assert ss[0][2] == max(s[2] for s in ss) and {m for m, _, _ in ss} == {"Danfoss", "DN.ru", "Ридан"}
     n = select.put_series(p.elements, fs["KLAPAN_OBR"], ss[0][0], ss[0][1], env.db.items)

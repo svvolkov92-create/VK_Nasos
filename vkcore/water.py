@@ -1,10 +1,8 @@
 """Расчёт потребителей: расходы по каждой строке, по зонам и зданию, баланс водопотребления и водоотведения."""
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from math import ceil
-from pathlib import Path
 from typing import Any
 
 from . import flows as FL
@@ -60,6 +58,7 @@ class Table:
     total: dict[str, FL.Flow] = field(default_factory=dict)
     zones: dict[Any, dict[str, FL.Flow]] = field(default_factory=dict)
     q_min: dict[str, float] = field(default_factory=dict)          # минимальный часовой
+    kmin: list[list[float]] = field(default_factory=list)          # таблица, по которой он найден
     heat_t: float = 0.0            # Вт, средний час
     heat_hr: float = 0.0           # Вт, наибольший час
 
@@ -82,7 +81,7 @@ def table(d: Data, n: Norms) -> Table:
             else:
                 out[w] = FL.calc([group(c, norm_of(c, ref), w) for c in rows], al, b1)
         return out
-    t = Table()
+    t = Table(kmin=kmin)
     rows = d["consumers"]
     for c in rows:
         a = norm_of(c, ref)
@@ -132,13 +131,6 @@ def flow_rows(t: Table) -> list[list[str]]:
     return out
 
 
-LINE_HEAD = ["Потребитель", "Зона", "Измеритель", "U сут", "U час", "N", "q общий, л/с", "q хол., л/с", "q гор., л/с", "Час общий, м³/ч", "Час хол., м³/ч", "Час гор., м³/ч"]
-
-
-def line_rows(t: Table) -> list[list[str]]:
-    return [[a.title, str(a.zone), a.per, fmt(a.u, 0), fmt(a.u_hr, 0), fmt(a.n, 0), *(fmt(a.flow[w].q_s / LS, 3) if a.flow[w].q_s else "—" for w, _ in WATERS), *(fmt(a.flow[w].q_hr / M3H) if a.flow[w].q_hr else "—" for w, _ in WATERS)] for a in t.lines]
-
-
 BAL_HEAD = ["Потребитель", "Измеритель", "Кол.", "Норма, л/сут", "в т. ч. горячей", "Всего, м³/сут", "Холодной, м³/сут", "Горячей, м³/сут", "Водоотведение, м³/сут", "Безвозвратно, м³/сут"]
 
 
@@ -161,36 +153,3 @@ def notes(t: Table) -> list[str]:
     if t.heat_hr:
         out.append(f"Теплота на ГВС: средний час {fmt(t.heat_t / 1000, 1)} кВт, наибольший {fmt(t.heat_hr / 1000, 1)} кВт (п. 5.12), с теплопотерями сети, если они заданы.")
     return out
-
-
-def xlsx(t: Table, title: str, out: Path) -> None:
-    """Книга из трёх листов: расходы, потребители, баланс. Числа — числами."""
-    from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Border, Font, Side
-    wb = Workbook()
-    side = Side(style="thin")
-    sheets: list[tuple[str, list[str], list[list[str]]]] = [("Расходы", FLOW_HEAD, flow_rows(t)), ("Потребители", LINE_HEAD, line_rows(t)), ("Баланс", BAL_HEAD, balance_rows(t))]
-    conv: Callable[[str], Any] = lambda s: float(s.replace(",", ".").replace("\u00a0", "").replace(" ", "")) if s and s.replace(",", "").replace("\u00a0", "").replace(" ", "").isdigit() else s or None      # noqa: E731
-    for k, (name, head, rows) in enumerate(sheets):
-        ws = wb.active if k == 0 else wb.create_sheet()
-        ws.title = name
-        ws.append([title])
-        ws["A1"].font = Font(name="Arial", bold=True, size=11)
-        ws.append(head)
-        for row in rows:
-            ws.append([row[0], *(conv(s) for s in row[1:])])
-        for line in ws.iter_rows(min_row=2, max_col=len(head)):
-            for c in line:
-                c.border = Border(side, side, side, side)
-                c.font = Font(name="Arial", size=9, bold=line[0].row == 2 or line[0].value == "Итого")
-                c.alignment = Alignment(wrap_text=True, vertical="center", horizontal="left" if c.column == 1 else "center")
-        ws.column_dimensions["A"].width = 46
-        for i in range(2, len(head) + 1):
-            ws.column_dimensions[chr(64 + i)].width = 14
-        ws.freeze_panes = "B3"
-        ws.page_setup.orientation, ws.page_setup.paperSize, ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = "landscape", 9, 1, 0
-        ws.sheet_properties.pageSetUpPr.fitToPage = True
-        if k == 0:
-            for s in notes(t):
-                ws.append([s])
-    wb.save(out)

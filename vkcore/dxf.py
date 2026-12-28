@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from . import font
 from .scheme import Txt
 from .sheet import Page
-from .ugo import ATTRS, SYMS
+from .ugo import ATTRS, SYMS, tags
 
 if TYPE_CHECKING:
     import ezdxf  # сама библиотека загружается при записи: окну она не нужна, а запуск задерживает
@@ -94,9 +94,13 @@ def page(msp: ezdxf.layouts.Modelspace, pg: Page, dx: float, lay: dict[str, str]
         ref = msp.add_blockref(name, (x, y), dxfattribs={"layer": layer, "rotation": rot})
         if attrs:
             ref.add_auto_attribs({k: font.clean(v) for k, v in attrs.items()})
+            seen = {t: (tx, ty) for t, tx, ty, _ in tags(name.removeprefix("VK_"), int(rot))}
             for a in ref.attribs:
                 a.dxf.layer = layer
                 a.dxf.rotation = 0
+                if rot and a.dxf.tag in seen:              # у повёрнутого прибора надписи — в круге, друг над другом
+                    at = ref.matrix44().transform((*seen[a.dxf.tag], 0))
+                    a.dxf.insert = a.dxf.align_point = at
     s = pg.scheme
     if s is not None:
         ox, oy = dx + pg.shift[0], pg.shift[1]

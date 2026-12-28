@@ -21,11 +21,13 @@ from .units import LS, M3H, M_PER_MPA, elev, fmt, ranges
 
 Pt = tuple[float, float]
 GAP, TAP = 2.6, 5.5                # поле вокруг элемента на трубе и вокруг прибора
-STEP = 27.0                        # шаг ветвей насосов
+STEP, STEP_F = 20.0, 28.0          # шаг насосов на коллекторе: хозяйственных и пожарных — там между насосами затворы
 MAIN = "В0"                        # водопровод до насосных установок и отводов зон
 PITCH = 62.0                       # между линиями двух вводов
-UP = 30.0                          # высота обводной линии
-LOW = -18.0                        # вторая всасывающая линия от резервуара
+UP = 30.0                          # высота обводной линии счётчика
+LOW = -26.0                        # нижняя магистраль В0; верхняя — на оси 0
+LIFT = 22.0                        # всасывающий коллектор над верхней магистралью
+CROSS = 1.6                        # разрыв трубы на пересечении без соединения
 DRAIN = 16.0                       # между двумя дренажными насосами
 H, HT = 2.5, 3.5                   # высота текста: основной, заголовки
 VALVE_BIG = 65                     # с этого DN — дисковый затвор, меньше — шаровой кран
@@ -56,6 +58,7 @@ class El:
     y: float = 0.0
     rot: int = 0
     added: bool = False
+    line: str = ""                 # линия, на которой стоит; порядок элементов на ней — порядок в списке схемы
 
     def rect(self) -> tuple[float, float, float, float]:
         x0, y0, x1, y1 = SYMS[self.block].box
@@ -165,7 +168,19 @@ class Scheme:
         return sections(self)
 
 
-Row = tuple[float, float, Callable[[float, float], float], str, str]
+Row = tuple[Callable[[float, float], Any], str, str]                # рисование от левого края и оси всасывания, имя, заголовок
+
+
+@dataclass
+class Station:
+    """Нарисованная насосная группа: насосы между двумя горизонтальными коллекторами."""
+    x0: float                      # первая и последняя ветвь
+    x1: float
+    f0: float                      # граница установки
+    f1: float
+    y: float                       # коллекторы: всасывающий и напорный
+    top: float
+    out: Run                       # напорная труба вправо
 
 
 class Builder:
@@ -175,7 +190,8 @@ class Builder:
         self.pn = float(p.data["pref"]["pn"])
         self.mod = "inlet"
         self.ids: dict[str, int] = {}
-        self.second: list[tuple[float, float, float, float]] = []       # вторые трубопроводы к пожарным насосам: y, конец x, DN, расход
+        self.taps: tuple[list[tuple[float, str]], list[tuple[float, str]]] = ([], [])      # отводы от верхней и нижней магистрали: x, модуль
+        self.two = False               # магистралей две
         self.marks: dict[tuple[str, str, str], dict[str, Any]] = {}
         self.base: dict[tuple[str, str], dict[str, Any]] = r.x.get("base", {})
 
@@ -277,52 +293,60 @@ class Builder:
 
     # ------------------------------------------------------------ узлы
     def build(self) -> Scheme:
+        """Слева водомерный узел, вправо от него — магистрали В0, над ними рядом насосные группы. Остальное — под магистралями."""
         d, x = self.d, self.r.x
         n_in = int(d["inlet"]["count"])
-        pitch = PITCH
         pipe, q = x["inlet_pipe"], x["q_in"]
         qf = self.with_fire(q)
         each = "каждый ввод рассчитан на полный расход" if n_in == 2 else ""
         mp = self.main_pipe()
+        self.two = n_in == 2 or bool(x["reservoir"]) or x.get("fire_lines") == 2 and x["fire_pumped"]
+        apart = n_in == 2 and not (x["reservoir"] or x["prv_main"] or x["wt"])          # нижняя магистраль — продолжение второго ввода
+        x2 = 0.0
         if x["common_meter"]:
-            x1 = self.module("inlet", "Водомерный узел", self.common_node, move=False)
+            x1, x2 = self.module("inlet", "Водомерный узел", self.common_node, apart, move=False)
         else:
-            ends = [self.module("inlet" + (f"{k + 1}" if k else ""), "Водомерный узел" + (f", ввод {k + 1}" if n_in > 1 else ""), self.inlet, k, -k * pitch, n_in, move=False) for k in range(n_in)]
-            x1 = max(ends)
+            ends = [self.module("inlet" + (f"{k + 1}" if k else ""), "Водомерный узел" + (f", ввод {k + 1}" if n_in > 1 else ""), self.inlet, k, -k * PITCH, n_in, move=False) for k in range(n_in)]
+            x1 = x2 = max(ends)
             if n_in == 2:
                 for k, e in enumerate(ends):
-                    self.pipe([(e, -k * pitch), (x1, -k * pitch)], MAIN, pipe.dn, q, qf, each)
-        if n_in == 2 and not x["common_meter"]:
-            for k in range(2):
-                self.pipe([(x1, -k * pitch), (x1 + 6, -k * pitch)], MAIN, pipe.dn, q, qf, each)
-            x1 += 6
-            ym = -pitch / 2
-            v = El("jumper", "ZADVIZHKA", "Водомерный узел", f"Задвижка DN{mp.dn:g} PN{self.pn:g}", MAIN, mp.dn, self.pn, kind="valve", note="на перемычке", rot=-90)
-            if x["jumper"] and not self.removed("jumper"):
-                v.x, v.y = x1, ym + 3
-                self.put(v)
-                self.pipe([(x1, 0), (x1, ym + 3)], MAIN, mp.dn, q, qf, each)
-                self.pipe([(x1, ym - 3), (x1, -pitch)], MAIN, mp.dn, q, qf, each)
-            else:
-                self.pipe([(x1, 0), (x1, -pitch)], MAIN, mp.dn, q, qf, each)
-            self.dot(x1, 0)
+                    self.pipe([(e, -k * PITCH), (x1 + 6, -k * PITCH)], MAIN, pipe.dn, q, qf, each)
+                x1 += 6
+                x2 = x1
+                self.bridge("jumper", x1, 0.0, -PITCH, "Водомерный узел", (q, qf, each), bool(x["jumper"]))
+                self.dot(x1, 0)
+                if apart:
+                    self.dot(x1, -PITCH)
         run = Run(self, x1, 0, MAIN, mp.dn, q, "Водомерный узел", "main", qf)
         run.label(f"{MAIN} DN{mp.dn:g}", f"q={fmt(q / LS)} л/с", 21)
         node = "Насосная"
         if x["prv_main"]:
-            run.node = "Водомерный узел"
             h = x["h_in_min"] + x["dh_wt"]                    # после регулятора при расчётном расходе
             run.el(self.prv("prv_main", "Водомерный узел", MAIN, mp.dn, x["prv_set"], q, h + x["dh_prv"] + x["cut"], x["dh_prv"] if x["prv_rec"] else None))
             run.tap(self.gauge("prv_main.pg", "Водомерный узел", MAIN, h))
             # запорную арматуру после регулятора (СП 30.13330.2020, п. 11.10) дают первые краны отводов: другой воды здесь нет
+        run.node = node
         if x["wt"]:
             self.module("wt", "Водоподготовка", self.wt, run, move=False)
-        rows = self.rows()
-        n_col, xr, low = len(self.collector_rows), None, None              # xr — отвод до резервуара, low — конец второй всасывающей линии
+        rows, free = self.rows()
+        at = x1 + 14
+        spare = "вторая магистраль, рассчитана на полный расход"
+        low: Run | None = None
         if x["reservoir"]:
-            if self.direct:                            # этим зонам хватает напора сети: их вода в резервуар не заходит
-                xr = run.tee(*self.served({t[3] for t in rows[:n_col]} - self.direct))
-                self.dot(xr, 0)
+            first = [t for t in rows if t[1] in self.direct]          # этим зонам хватает напора сети: их вода в резервуар не заходит
+            if first:
+                run.flow(*self.served({t[1] for t in rows}))
+                run.go(4)
+                for t in first:
+                    at = self.place(t, max(at, run.x))
+                left = {t[1] for t in rows}
+                for xx, key in sorted(self.taps[0]):
+                    run.to(max(xx, run.x))
+                    self.dot(xx, 0)
+                    left.discard(key)
+                    run.flow(*self.served(left))
+                self.taps[0].clear()
+                run.go(4)
             run.el(self.valve("res.v", node, MAIN, mp.dn))
             tank = run.el(El("res", "REZERVUAR", node, "Резервуар с разрывом струи, с поплавковым клапаном и переливом", MAIN, kind="tank", note="объём по расчёту раздела НВ"))
             run.el(self.valve("res.v1", node, MAIN, mp.dn, "на всасывающей линии"))
@@ -330,81 +354,108 @@ class Builder:
                 low = Run(self, tank.x + 22, LOW, MAIN, mp.dn, run.q, node, "res.2", run.qf, "вторая всасывающая линия, рассчитана на полный расход")
                 self.pipe([(low.x, -10), (low.x, LOW)], MAIN, mp.dn, run.q, run.qf, low.note)
                 low.el(self.valve("res.v2", node, MAIN, mp.dn, "на всасывающей линии"))
-        two = x.get("fire_lines") == 2 and x["fire_pumped"]
-        {t[3] for t in rows[:n_col]} - (self.direct if xr is not None else set())
-        xf = run.x + 3
-        if two:                                        # второй трубопровод к пожарным насосам спускается левее коллектора
-            run.go(3)
-        xc = run.x + (4 if two else 5)
-        run.go(xc - run.x)
-        y, at = 0.0, []                                # at — места рядов с учётом сдвига мышью
-        where: list[tuple[float, str]] = []            # (место, ряд) на коллекторе
-        net: list[tuple[float, str]] = []              # ряды, которые берут воду до резервуара
-        for k, (height, top, draw, key, title) in enumerate(rows[:n_col]):
-            if k:
-                y -= top
-            dx, dy = self.shift("m:" + key)
-            dx = max(dx, 0.0)                          # левее коллектора ряд не поставить
-            if xr is not None and key in self.direct:
-                net.append((y + dy, key))
-                self.pipe([(xr, y + dy), (xc + dx, y + dy)], MAIN, mp.dn, *self.served({key}))
-                self.module(key, title, draw, xc + dx, y + dy)
-                y -= height
-                continue
-            at.append(y + dy)
-            where.append((at[-1], key))
-            if dx:
-                self.pipe([(xc, at[-1]), (xc + dx, at[-1])], MAIN, mp.dn, *self.served({key}))
-            self.module(key, title, draw, xc + dx, at[-1])
-            y -= height
-        if xr is not None and net:
-            self.column_to(xr, net, mp.dn)
-            for yy, _ in net:
-                if yy > min(net)[0]:
-                    self.dot(xr, yy)
-        if low is not None and not two:                # обе всасывающие линии сходятся в коллекторе
-            low.to(xc)
-            at.append(LOW)
-        lo, hi = min(0.0, *at), max(0.0, *at)
-        if hi > lo:
-            self.column_to(xc, where, mp.dn)
-            for yy in sorted({0.0, *at}):
-                if (yy < hi) + (yy > lo) + (yy == 0) + (yy in at) > 2:
-                    self.dot(xc, yy)
-        if self.second:
-            self.second_line(xf, xc, lo, n_in, low or x1)
-        # ряды без связи с коллектором: в свободный столбец под водомерным узлом, вровень с низом схемы; не помещаются — ниже всего
-        left = -(n_in - 1) * pitch - 14
-        free = rows[n_col:]
-        fits = self.widths(free)
+            rows = [t for t in rows if t[1] not in self.direct]
+        keys = {t[1] for t in rows}
+        if self.two and low is None:
+            if apart:
+                self.pipe([(x2, -PITCH), (x1 + 4, -PITCH), (x1 + 4, LOW)], MAIN, mp.dn, q, qf, each)
+                low = Run(self, x1 + 4, LOW, MAIN, mp.dn, q, node, "main2", qf, each)
+            else:
+                xt = run.tee()
+                self.dot(xt, 0)
+                self.pipe([(xt, 0), (xt, LOW)], MAIN, mp.dn, q, qf, spare)
+                low = Run(self, xt, LOW, MAIN, mp.dn, q, node, "main2", qf, spare)
+        start = self.floor_x = run.x
+        sep = 0.0
+        fires = [k for k, t in enumerate(rows) if t[1].startswith("fire")]
+        at = max(at, run.x + 2)
+        for k, t in enumerate(rows):
+            if self.two and k and fires and k == fires[0]:            # секционные затворы: пожарную часть можно отключить от хозяйственной
+                sep, at = at + 2, at + 16
+            at = self.place(t, at)
+        end = max([run.x, *(a for a, _ in [*self.taps[0], *self.taps[1]])]) + 12
+        run.flow(*self.served(keys))
+        self.main_line(run, 0, start, sep, end)
         if low is not None:
-            left = min(left, LOW - 12)
-        side = [t for t in free if fits[t[3]] < (xr if xr is not None else xf if two else xc) - 2]
-        base = y                                        # низ правого столбца
-        for height, _, _, key, _ in reversed(side):
-            at_y = base + height
-            top = next(t[1] for t in side if t[3] == key)
-            if at_y + top > left:                       # до узла учёта не хватает высоты
-                side = []
-                break
-            base = at_y + top
-        base = y
-        for height, top, draw, key, title in reversed(side):
-            dx, dy = self.shift("m:" + key)
-            self.module(key, title, draw, -6 + dx, base + height + dy)
-            base += height + top
-        y = min(y, left)
-        for height, top, draw, key, title in free:
-            if any(key == t[3] for t in side):
-                continue
-            dx, dy = self.shift("m:" + key)
-            y -= top
-            self.module(key, title, draw, -6 + dx, y + dy)
-            y -= height
+            low.label(f"{MAIN} DN{mp.dn:g}", "вторая линия, рассчитана на полный расход", 40)
+            self.main_line(low, 1, low.x, sep, end)
+            self.bridge("ring", end, 0.0, LOW, node, (None, None, "перемычка магистралей, обычно закрыта"), True)
+        elif not rows:
+            run.label(f"{MAIN} в сеть", "", 24, arrow=True, h=HT)
+        self.lower(free, 0.0 if n_in == 1 else x1 + 12, min(LOW if self.two else 0.0, -22.0 if x["wt"] and n_in == 1 else 0.0) - 14, max(end, x1 + 180))
         self.merge()
         self.apply_marks()
         self.number()
         return self.s
+
+    def place(self, t: Row, at: float) -> float:
+        """Рисует группу над магистралями и возвращает место для следующей. Сдвиг мышью соседей не двигает."""
+        draw, key, title = t
+        dx, dy = self.shift("m:" + key)
+        dx = max(dx, self.floor_x - at)
+        self.module(key, title, draw, at + dx, LIFT + max(dy, -6.0))
+        return self.s.mods[-1].rect[2] - dx + 7
+
+    floor_x = 0.0                          # левее группу не сдвинуть: там водомерный узел
+
+    def main_line(self, run: Run, k: int, start: float, sep: float, end: float) -> None:
+        """Магистраль: после каждого отвода расход меньше, перед пожарной частью — секционный затвор."""
+        dn, node, note = run.dn or 0.0, "Насосная", run.note
+        taps = sorted(self.taps[k])
+        left = [key for _, key in taps]
+        seen: set[str] = set()                                # второй отвод той же группы — её обводная линия
+        done = not sep
+        for xx, key in taps:
+            if not done and xx > sep:
+                run.to(max(sep, run.x))
+                run.el(self.valve(f"main.s{k + 1}", node, MAIN, dn, "секционный на магистрали"))
+                done = True
+            run.to(xx)
+            left.remove(key)
+            seen.add(key)
+            if left or self.two:
+                self.dot(xx, run.y)
+            more = set(left) - seen
+            q, qf = self.served(more or set(left)) if left else (None, None)
+            run.flow(q, qf, note if more else "к обводной линии, работает при отключённых насосах" if left else "перемычка магистралей, обычно закрыта")
+        if self.two:
+            run.to(end)
+
+    def bridge(self, key: str, x: float, y0: float, y1: float, node: str, flow: tuple[Any, Any, str], valve: bool) -> None:
+        """Вертикальная перемычка с затвором посередине."""
+        dn, ym = self.main_pipe().dn, (y0 + y1) / 2
+        if not valve or self.removed(key):
+            self.pipe([(x, y0), (x, y1)], MAIN, dn, *flow)
+            return
+        v = El(key, "ZADVIZHKA", node, f"Задвижка DN{dn:g} PN{self.pn:g}", MAIN, dn, self.pn, kind="valve", note="на перемычке", rot=-90)
+        if key == "ring":
+            v = self.valve(key, node, MAIN, dn, "на перемычке магистралей")
+            v.rot = -90
+        v.x, v.y = x, ym + 3
+        self.put(v)
+        self.pipe([(x, y0), (x, ym + 3)], MAIN, dn, *flow)
+        self.pipe([(x, ym - 3), (x, y1)], MAIN, dn, *flow)
+
+    def lower(self, rows: list[Row], x0: float, top: float, right: float) -> None:
+        """Узлы без связи с магистралью — полками под ней, слева направо."""
+        x, y, low = x0, top, top
+        for draw, key, title in rows:
+            a = self.size(key)
+            w = a[2] - a[0]
+            if x > x0 and x + w > right:
+                x, y = x0, low - 10
+            dx, dy = self.shift("m:" + key)
+            self.module(key, title, draw, x - a[0] + dx, y - a[3] + dy)
+            x += w + 14
+            low = min(low, y - (a[3] - a[1]))
+
+    def size(self, key: str) -> tuple[float, float, float, float]:
+        """Границы узла, нарисованного от нуля: рисуем на черновике."""
+        b = Builder(self.p.on(self.p.data), self.r, self.rules)
+        b.p.shifts = {}
+        b.db_pipes = self.db_pipes
+        next(t[0] for t in b.rows()[1] if t[1] == key)(0.0, 0.0)
+        return b.s.bounds()
 
     # ------------------------------------------------------------ расход по участкам
     def with_fire(self, q: float | None, on: bool = True) -> float | None:
@@ -424,52 +475,6 @@ class Builder:
             return q, x["q_in"] + x["q_pk"] + (self.d["aupt"]["q"] if aupt else 0.0)
         f = x["q_fire"] if own and (aupt or self.d["fire"]["system"] == "aupt") else x["q_pk"] if own else self.d["aupt"]["q"]
         return q, (q or 0.0) + f
-
-    def column_to(self, x: float, rows: list[tuple[float, str]], dn: float) -> None:
-        """Вертикальная труба от точки y = 0 к рядам: после каждого отвода расход меньше."""
-        for sgn in (-1, 1):
-            far = sorted({y for y, _ in rows if y * sgn > 1e-9}, key=lambda y: y * sgn)
-            a = 0.0
-            for b in far:
-                self.pipe([(x, a), (x, b)], MAIN, dn, *self.served({k for y, k in rows if y * sgn >= b * sgn - 1e-9}))
-                a = b
-
-    def second_line(self, xf: float, xc: float, lo: float, n_in: int, x1: float | Run) -> None:
-        """Второй трубопровод к пожарным насосам: от резервуара, от второго ввода, а если он один — от общей трубы."""
-        x = self.r.x
-        dn, q = max(t[2] for t in self.second), self.second[0][3]
-        note = "второй трубопровод к пожарным насосам, рассчитан на полный расход"
-        ys = [t[0] for t in self.second]
-        y0 = 0.0
-        if isinstance(x1, Run):
-            x1.to(xf)
-            y0 = LOW
-        elif n_in == 2 and not (x["reservoir"] or x["prv_main"]):
-            y0 = -PITCH
-            self.pipe([(x1, y0), (xf, y0)], MAIN, dn, None, q, note)
-            if not x["common_meter"]:
-                self.dot(x1, y0)
-        else:
-            self.dot(xf, 0)
-        self.pipe([(xf, y0), (xf, min(ys))], MAIN, dn, None, q, note)
-        for y, x_end, dn_, q_ in self.second:
-            gap = 1.4 if y > lo + 1e-6 else 0.0          # пересечение с коллектором без соединения — разрыв
-            if y > min(ys) + 1e-6:
-                self.dot(xf, y)
-            if gap:
-                self.s.gaps.append(((xc - gap, y), (xc + gap, y)))
-            self.pipe([(xf, y), (xc - gap, y)], MAIN, dn_, None, q_, note)
-            self.pipe([(xc + gap, y), (x_end, y)], MAIN, dn_, None, q_, note)
-
-    def widths(self, rows: list[Row]) -> dict[str, float]:
-        """Правый край каждого ряда, если начать его у левого края: рисуем на черновике."""
-        out = {}
-        for i, (*_, key, _) in enumerate(rows):
-            b = Builder(self.p, self.r, self.rules)
-            b.db_pipes = self.db_pipes
-            b.rows()[len(self.collector_rows) + i][2](-6, 0.0)
-            out[key] = b.s.bounds()[2]
-        return out
 
     def merge(self) -> None:
         """Соседние куски одной прямой трубы — одна линия: так удобнее править чертёж в CAD."""
@@ -495,7 +500,6 @@ class Builder:
         return x["main_pipe"]
 
     db_pipes: list[dict]
-    collector_rows: list[Any]
 
     def lead_in(self, k: int, y: float, n_in: int, head: bool) -> Run:
         """Ввод до первой задвижки."""
@@ -548,7 +552,7 @@ class Builder:
         if e:
             self.text(s, run.x + 3, y + 1.6)
 
-    def common_node(self) -> float:
+    def common_node(self, second: bool) -> tuple[float, float]:
         """Два ввода и один счётчик на перемычке между ними. Мимо счётчика воду пускают сами линии вводов."""
         d, x = self.d, self.r.x
         pipe, q, _qf = x["inlet_pipe"], x["q_in"], x["q_fire"]
@@ -562,7 +566,6 @@ class Builder:
         self.meter_run(mid, "in1", "meter", dm, hz, x["dh_m"], valves=False)
         mid.go(4)
         b = mid.x
-        second = x.get("fire_lines") == 2 and x["fire_pumped"] and not (x["reservoir"] or x["prv_main"])
         for side, xx in (("a", a), ("b", b)):
             for k, sgn in ((1, 1), (2, -1)):             # от перемычки вверх к вводу 1 и вниз к вводу 2
                 v = self.valve(f"in{k}.v{side}", "Водомерный узел", MAIN, dn, "на перемычке")
@@ -588,9 +591,9 @@ class Builder:
             r.el(self.simple(f"in{k + 1}.tchk", "KLAPAN_OBR", "Водомерный узел", "Клапан обратный", MAIN, dn, kind="check", note="на линии мимо счётчика"))
             r.to(b)
             r.flow(q, self.with_fire(q))
-            if k == 0 or second:                         # второй ввод дальше идёт только к пожарным насосам
+            if k == 0 or second:                         # иначе вторую магистраль начинает общая труба — после регулятора или резервуара
                 r.go(10)                                 # место для выноски затвора
-        return runs[0].x
+        return runs[0].x, runs[1].x
 
     def meter_note(self) -> str:
         return "при пожаре вода идёт мимо счётчика" if self.r.x["bypass_electro"] else ""
@@ -649,58 +652,94 @@ class Builder:
             self.text("Сброс промывных вод" + q, xm - 4, y - 18, al="BR")
         run.go(3)
 
-    # ------------------------------------------------------------ ряды справа от коллектора
-    def rows(self) -> list[Row]:
-        """[(высота вниз от оси, запас вверх, рисование, имя, заголовок)]; сначала ряды от общего коллектора."""
+    # ------------------------------------------------------------ группы над магистралями и узлы под ними
+    def rows(self) -> tuple[list[Row], list[Row]]:
+        """Что питается от магистралей (в порядке слева направо) и что от них не зависит."""
         out: list[Row] = []
         d, x = self.d, self.r.x
         self.direct = {f"zone{z.idx}" for z in self.r.zones if not z.pumped} | {f.key for f in x["fire_zones"] if not f.group} | {"aupt"}
         for zr in [z for z in self.r.zones if not z.pumped]:
-            out.append((STEP + 11 if self.gvs_closed else 14, 26, lambda a, b, z=zr: self.zone_net(z, a, b), f"zone{zr.idx}", f"Зона {zr.n}, от сети"))
+            out.append((lambda a, b, z=zr: self.zone_net(z, a, b), f"zone{zr.idx}", f"Зона {zr.n}, от сети"))
         for zr in [z for z in self.r.zones if z.pumped]:
-            g = zr.group
-            assert g is not None
-            k = max(g.n_work + g.n_res, 2)
-            out.append(((k - 1) * STEP + (32 if x["ps_bypass"] else 11.5), 29, lambda a, b, z=zr: self.zone_pumps(z, a, b), f"zone{zr.idx}", f"Зона {zr.n}, насосы {g.sysm}"))
+            assert zr.group is not None
+            out.append((lambda a, b, z=zr: self.zone_pumps(z, a, b), f"zone{zr.idx}", f"Зона {zr.n}, насосы {zr.group.sysm}"))
         for f in x["fire_zones"]:
             if f.group:
-                out.append((self.fire_height(f), 29, lambda a, b, f=f: self.fire(f, a, b), f.key, f"Пожарная группа {f.code}"))
+                out.append((lambda a, b, f=f: self.fire(f, a, b), f.key, f"Пожарная группа {f.code}"))
             else:
-                out.append((12 + 13 * x["fire_heads"], 26, lambda a, b, f=f: self.fire_net(f, a, b), f.key, f"Отвод {f.code}"))
+                out.append((lambda a, b, f=f: self.fire_net(f, a, b), f.key, f"Отвод {f.code}"))
         if d["aupt"]["on"] and not (d["fire"]["on"] and d["fire"]["system"] == "aupt"):
-            out.append((12, 26, self.aupt, "aupt", "Отвод АУПТ"))
-        self.direct &= {t[3] for t in out}
-        if x["reservoir"]:                                 # ряды до резервуара — вниз: их труба обходит насосные слева
-            out.sort(key=lambda t: t[3] in self.direct)
-        self.collector_rows = list(out)
-        if d["gvs"]["scheme"] == "open" and self.rules.on("gvs_open", x["names"], "ГВС"):
-            out.append((14, 28, lambda a, b: self.open_gvs(a, b, "Т3"), "t3", "Узел учёта Т3"))
-            if x.get("circ"):
-                out.append((14, 28, lambda a, b: self.open_gvs(a, b, "Т4"), "t4", "Узел учёта Т4"))
-        elif x.get("circ_group"):
-            out.append((STEP + 11, 28, self.circ, "circ", "Циркуляция Т4"))
+            out.append((self.aupt, "aupt", "Отвод АУПТ"))
+        self.direct &= {t[1] for t in out}
+        free: list[Row] = []
         for zr in self.r.zones:
             if f"zone{zr.idx}.wm" in self.r.positions:
-                out.append((13, 26, lambda a, b, z=zr: self.zone_meter(z, a, b), f"wm{zr.idx}", f"Водомерный узел зоны {zr.n}"))
+                free.append((lambda a, b, z=zr: self.zone_meter(z, a, b), f"wm{zr.idx}", f"Водомерный узел зоны {zr.n}"))
+        if d["gvs"]["scheme"] == "open" and self.rules.on("gvs_open", x["names"], "ГВС"):
+            free.append((lambda a, b: self.open_gvs(a, b, "Т3"), "t3", "Узел учёта Т3"))
+            if x.get("circ"):
+                free.append((lambda a, b: self.open_gvs(a, b, "Т4"), "t4", "Узел учёта Т4"))
+        elif x.get("circ_group"):
+            free.append((self.circ, "circ", "Циркуляция Т4"))
         if self.rules.on("drain", x["names"], "насосная"):
-            out.append((14 + DRAIN, 24, self.drain, "drain", "Дренаж"))
-        return out
+            free.append((self.drain, "drain", "Дренаж"))
+        return out, free
 
     @property
     def gvs_closed(self) -> bool:
         return self.d["gvs"]["scheme"] == "closed"
 
-    def gvs_branch(self, zr: ZoneRes, xt: float, y: float, code: str, node: str, h: float) -> float:
-        """Отвод на теплообменник ГВС после насосов зоны, со счётчиком на подпитке."""
+    # ------------------------------------------------------------ подводы и стояки
+    def feed(self, x: float, y: float, k: int, sysm: str, dn: float, flow: tuple[Any, ...], check: El | None = None) -> None:
+        """Труба вверх от магистрали k (0 — верхняя, 1 — нижняя) до уровня y; мимо верхней — с разрывом. check — арматура перед уровнем y."""
+        self.taps[k].append((x, self.mod))
+        y0 = 0.0
+        if k:
+            self.pipe([(x, LOW), (x, -CROSS)], sysm, dn, *flow)
+            self.s.gaps.append(((x, -CROSS), (x, CROSS)))
+            y0 = CROSS
+        run = Run(self, x, y0, sysm, dn, flow[0], self.mod, "", flow[1] if len(flow) > 1 else None, flow[2] if len(flow) > 2 else "", up=1)
+        if check:
+            run.to(y - GAP - SYMS[check.block].length - GAP)
+            run.node = check.node
+            run.el(check)
+        run.to(y)
+
+    def shelf(self, x: float, y: float, above: str, below: str = "", more: str = "", key: str = "dest") -> None:
+        """Подпись стояка слева от него: полка, над ней назначение, под ней диаметр и расход."""
+        key = f"t:{self.mod}:{key}"
+        w = max(font.width(above, HT), font.width(below, H), font.width(more, H)) + 1
+        dx, dy = self.shift(key)
+        for t, yy, h, al in ((above, y + 1.2, HT, "BL"), (below, y - 1.2, H, "TL"), (more, y - 5.2, H, "TL")):
+            if t:
+                self.text(t, x - 2.5 - w, yy, h, al, key=key)
+        self.s.lines.append(Line([(x, y), (x - 2.0 + dx, y + dy), (x - 2.0 - w + dx, y + dy)], "VYNOSKA"))
+
+    def shelf_w(self, *ts: str) -> float:
+        return max(font.width(ts[0], HT), *(font.width(t, H) for t in ts[1:])) + 5
+
+    def riser(self, x: float, y: float, top: float, code: str, dn: float, flow: tuple[Any, ...]) -> None:
+        """Стояк в сеть со стрелкой."""
+        self.pipe([(x, y), (x, top)], code, dn, *flow)
+        self.s.marks.append(("STRELKA", x, top, 90, {}))
+
+    def header(self, x: float, y: float, right: float, *lines: str) -> float:
+        """Название над группой: первая строка крупнее. Не шире места до стояка. Возвращает верх."""
+        rows = [(a, HT if not i else H) for i, t in enumerate(lines) for a in font.wrap(t, HT if not i else H, max(right - x, 40.0))]
+        for a, h in reversed(rows):
+            self.text(a, x, y, h)
+            y += h + 1.7
+        return y
+
+    def gvs_branch(self, zr: ZoneRes, xt: float, y: float, code: str, node: str, h: float, low: float) -> None:
+        """Отвод на теплообменник ГВС после насосов зоны, со счётчиком на подпитке: стояк правее стояка зоны. low — ниже подпись не ставить."""
         from .hydraulics import choose, pipe_from
         q = zr.hot.q_s
         ps = [pipe_from(r) for r in self.db_pipes]
         pp = choose(ps, q, 1.5) or ps[-1]
-        yb = y - STEP
-        self.dot(xt, y)
-        self.pipe([(xt, y), (xt, yb)], code, pp.dn, q)
         k = f"zone{zr.idx}.gvs"
-        run = Run(self, xt, yb, code, pp.dn, q, node, k)
+        run = Run(self, xt, y, code, pp.dn, q, node, k, up=1)
+        run.go(3)
         run.el(self.valve(k + ".v1", node, code, pp.dn))
         run.el(self.simple(k + ".f", "FILTR", node, "Фильтр сетчатый", code, pp.dn, kind="filter"))
         gm = f"zone{zr.idx}.gm"
@@ -710,9 +749,11 @@ class Builder:
             run.el(self.simple(k + ".m", "SCHETCHIK", node, "Счётчик холодной воды с импульсным выходом", code, pp.dn, kind="meter", note="на подпитке ГВС, марка по заданию ТМ"))
         run.el(self.simple(k + ".chk", "KLAPAN_OBR", node, "Клапан обратный", code, pp.dn, kind="check"))
         run.el(self.valve(k + ".v2", node, code, pp.dn))
-        run.label(f"На приготовление ГВС ({self.d['gvs']['place'] or 'ИТП'})", f"{code} DN{pp.dn:g}, q={fmt(q / LS)} л/с, H={fmt(h, 1)} м", 38, arrow=True)
+        ys = max(run.y + 5, low)
+        run.to(ys + 5)
+        self.s.marks.append(("STRELKA", xt, run.y, 90, {}))
+        self.shelf(xt, ys, f"На приготовление ГВС ({self.d['gvs']['place'] or 'ИТП'})", f"{code} DN{pp.dn:g}, q={fmt(q / LS)} л/с, H={fmt(h, 1)} м", key="gvs")
         self.r.x.setdefault("gvs_out", {})[zr.idx] = {"q": q, "h": h, "dn": pp.dn, "code": code}
-        return run.x
 
     def own_meter(self, zr: ZoneRes, run: Run) -> None:
         """Место узла учёта зоны на её трубе; сам узел раскрыт отдельным рядом."""
@@ -750,15 +791,34 @@ class Builder:
         run.label(dest, f"{code} DN{dn:g}, q={fmt(q / LS)} л/с", max(24, font.width(more, H) + 7 if more else 0), arrow=True, h=HT)
         return run.x
 
-    def zone_net(self, zr: ZoneRes, xc: float, y: float) -> float:
+    def outlet(self, zr: ZoneRes, out: Run, code: str, dn: float, h: float, x: float, top: float, *head: str) -> None:
+        """Стояк зоны вверх, рядом с ним — отвод на ГВС. x — левый край группы: подписи за него не выходят."""
+        texts = self.dest(zr, code), "", self.regs(zr)
+        q = out.q or zr.q
+        gvs = self.gvs_closed and self.rules.on("gvs_branch", self.r.x["names"], f"зона {zr.n}")
+        q1 = (zr.cold.q_s or zr.q) if gvs else q
+        below = f"{code} DN{dn:g}, q={fmt(q1 / LS)} л/с"
+        out.to(max(out.x + 3, x + self.shelf_w(texts[0], below, texts[2])))
+        xr, y = out.x, out.y
+        yh = self.header(x, y + top, xr - 3, *head)
+        ys = yh + (9 if texts[2] else 5)
+        self.riser(xr, y, ys + 5, code, dn, (q1,))
+        self.shelf(xr, ys, texts[0], below, texts[2])
+        if gvs:
+            self.dot(xr, y)
+            self.pipe([(xr, y), (xr + 14, y)], code, dn, zr.hot.q_s)
+            self.gvs_branch(zr, xr + 14, y, code, out.node, h, ys + 9)
+
+    def zone_net(self, zr: ZoneRes, xc: float, y: float) -> None:
         d, x = self.d, self.r.x
         code = "В1" if len(d["zones"]) == 1 else f"В1.{zr.n}"
         node = f"Система {code}"
         from .hydraulics import choose, pipe_from
         ps = [pipe_from(r) for r in self.db_pipes]
         pp = choose(ps, zr.q, 1.5) or ps[-1]
-        run = Run(self, xc, y, code, pp.dn, zr.q, node, f"zone{zr.idx}")
-        run.go(6)
+        self.feed(xc + 1, y, 0, code, pp.dn, (zr.q,))
+        run = Run(self, xc + 1, y, code, pp.dn, zr.q, node, f"zone{zr.idx}")
+        run.go(3)
         self.own_meter(zr, run)
         run.el(self.valve(f"zone{zr.idx}.v1", node, code, pp.dn))
         h = d["tu"]["h_gar"] - (d["bld"]["z_meter"] - d["tu"]["z_ref"]) - x["up"] - zr.dh_own
@@ -768,154 +828,198 @@ class Builder:
             run.el(self.valve(f"zone{zr.idx}.v2", node, code, pp.dn, "после регулятора"))
             h = min(h - (zr.prv_dh or 0), zr.prv_set)
         run.tap(self.gauge(f"zone{zr.idx}.pg", node, code, h))
-        run.go(6)
-        rg = 0.0
-        if self.gvs_closed and self.rules.on("gvs_branch", x["names"], f"зона {zr.n}"):
-            xt = run.tee(zr.cold.q_s or zr.q)
-            rg = self.gvs_branch(zr, xt, y, code, node, h)
-        self.text(f"Зона {zr.n}: насосы не нужны, Hтр={fmt(zr.h_req, 1)} м, Hгар={fmt(d['tu']['h_gar'], 1)} м", xc + 6, y + 21, HT)
-        return max(rg, self.tail(run, code, pp.dn, run.q or zr.q, self.dest(zr, code), self.regs(zr)))
+        self.outlet(zr, run, code, pp.dn, h, xc + 2, 20.0, f"Зона {zr.n}: насосы не нужны", f"Hтр={fmt(zr.h_req, 1)} м, Hгар={fmt(d['tu']['h_gar'], 1)} м")
 
-    def group(self, g: PumpGroup, xc: float, y: float, key: str, h_in: float | None, dry: bool = True, src: bool = False, zr: ZoneRes | None = None, jockey: PumpGroup | None = None) -> Run:
-        """Насосная группа с коллекторами. Возвращает трубу после напорного коллектора."""
+    def group(self, g: PumpGroup, run: Run, key: str, h_in: float | None, dry: bool = True, two: bool = False, jockey: PumpGroup | None = None) -> Station:
+        """Насосы между двумя горизонтальными коллекторами: снизу всасывающий, сверху напорный. run — труба, подошедшая слева."""
         fire = g.fire
         valve = self.ctrl if fire else self.valve
-        x = self.r.x
         assert g.suction and g.pressure and g.branch
-        node = g.title
+        node, y, unit = g.title, run.y, bool(self.d["ps"]["unit"])
         ch = self.r.positions[g.key].chosen if g.key in self.r.positions else None
         rec = ch.rec if ch else {}
-        insys = MAIN if g.sysm.startswith("В") else g.sysm
-        qq = (None, g.q) if fire else (g.q, None)                 # пожарные насосы стоят: их расход — только при пожаре
-        run = Run(self, xc, y, insys, g.suction.dn, qq[0], node, key, qq[1])
-        run.go(6)
-        if src:
-            run.label(f"{g.sysm} DN{g.suction.dn:g}", f"q={fmt(g.q / LS)} л/с", 26, arrow=True)
-        if zr:
-            self.own_meter(zr, run)
-        self.tee_in = run.tee() if zr and x["ps_bypass"] else None
-        run.el(valve(key + ".sv", node, insys, g.suction.dn))
-        if src:
-            run.el(self.simple(key + ".f", "FILTR", node, "Фильтр сетчатый", insys, g.suction.dn, kind="filter"))
+        step = STEP_F if fire else STEP
+        if unit:                                           # у комплектной установки гибкие вставки — на коллекторах, у насосов россыпью — в ветвях
+            run.el(self.flex(key + ".vb1", node, run.sysm, g.suction.dn))
+            run.go(3)
+        f0 = run.x
         if dry:
-            run.tap(self.sensor(key + ".ps", node, insys, "PS", "Реле давления, защита от сухого хода", below=h_in))
-        run.tap(self.gauge(key + ".pgs", node, insys, h_in))
-        run.go(3)
-        xs, n = run.x, g.n_work + g.n_res
+            run.tap(self.sensor(key + ".ps", node, run.sysm, "PS", "Реле давления, защита от сухого хода", below=h_in))
+        run.tap(self.gauge(key + ".pgs", node, run.sysm, h_in))
+        run.go(4.5)
+        x0, n = run.x, g.n_work + g.n_res
         q1 = g.q / g.n_work
         ends: list[Run] = []
         for i in range(n):
-            yb = y - i * STEP
             back = "расход при включении резервного насоса" if i >= g.n_work else ""
-            br = Run(self, xs, yb, insys, g.branch.dn, None if fire else q1, node, f"{key}.{i + 1}", q1 if fire else None, back)
-            br.label(f"DN{g.branch.dn:g}", "рабочий" if i < g.n_work else "резервный", 19)
-            br.el(valve(f"{key}.{i + 1}.v1", node, insys, g.branch.dn))
-            br.el(self.simple(f"{key}.{i + 1}.vb1", "VSTAVKA", node, "Вставка гибкая", insys, g.branch.dn, kind="flex"))
+            br = Run(self, x0 + i * step, y, run.sysm, g.branch.dn, None if fire else q1, node, f"{key}.{i + 1}", q1 if fire else None, back, up=1)
+            br.el(valve(f"{key}.{i + 1}.v1", node, run.sysm, g.branch.dn))
+            if not unit:
+                br.el(self.flex(f"{key}.{i + 1}.vb1", node, run.sysm, g.branch.dn))
+            self.text("раб." if i < g.n_work else "рез.", br.x + 5.2, br.y + GAP + 7.4, key=f"t:{key}.{i + 1}:role")
             br.el(El(f"{key}.{i + 1}.p", "NASOS", node, f"{'Насос' if g.key != 'circ' else 'Насос циркуляционный'}, Q={fmt(q1 / M3H, 1)} м³/ч, H={fmt(g.h, 1)} м, N={fmt(g.p_motor, 2, True) if g.p_motor else '—'} кВт",
                      g.sysm, rec.get("dn") or g.branch.dn, rec.get("pn"), rec.get("model", ""), rec.get("maker", ""), rec.get("doc") or "", mass=rec.get("mass"), kind="pump",
                      note=f"{g.n_work} раб., {g.n_res} рез.", params={"position": g.key, "q": q1, "h": g.h, "n": g.p_motor}), then=g.sysm)
-            br.el(self.simple(f"{key}.{i + 1}.vb2", "VSTAVKA", node, "Вставка гибкая", g.sysm, g.branch.dn, kind="flex"))
+            if not unit:
+                br.el(self.flex(f"{key}.{i + 1}.vb2", node, g.sysm, g.branch.dn))
             br.el(self.simple(f"{key}.{i + 1}.chk", "KLAPAN_OBR", node, "Клапан обратный", g.sysm, g.branch.dn, kind="check"))
             br.tap(self.gauge(f"{key}.{i + 1}.pg", node, g.sysm, None if h_in is None else h_in + g.h))
             br.el(valve(f"{key}.{i + 1}.v2", node, g.sysm, g.branch.dn))
-            br.go(5)
+            br.go(2)
             ends.append(br)
         if jockey:
-            ends.append(self.jockey_branch(jockey, key, node, insys, xs, y - n * STEP, h_in))
+            ends.append(self.jockey_branch(jockey, key, node, run.sysm, x0 + n * step, y))
             n += 1
-        xd = max(a.x for a in ends)
-        for br in ends:                                    # подписи ветвей разной ширины, а до коллектора дойти должны все
-            br.to(xd)
-        yl = y - (n - 1) * STEP
+        top = max(a.y for a in ends)
+        for br in ends:
+            br.to(top)
+        x1 = x0 + (n - 1) * step
         if n > 1:
-            flows = [self.beyond(g, i, jockey) for i in range(n - 1)]
-            self.column(xs, y, flows, insys, g.suction.dn, node, f"{key}.sj" if fire else "")
-            self.column(xd, y, flows, g.sysm, g.pressure.dn, node, f"{key}.pj" if fire else "")
-            for i in range(n - 1):
-                self.dot(xs, y - i * STEP)
-                self.dot(xd, y - i * STEP)
-        m = f"{rec.get('maker', '')} {rec.get('model', '')}".strip() or "марка не подобрана"
-        self.text(f"{g.title}: {g.n_work} раб. + {g.n_res} рез., {m}", xc + 6, y + 25, HT)
-        self.text(f"Q={fmt(g.q / M3H, 1)} м³/ч, H={fmt(g.h, 1)} м, N={fmt(g.p_motor, 2, True)} кВт x {g.n_work + g.n_res}; пол {elev(self.d['bld']['z_pump'])}, ось насосов {elev(x['z_axis'])}", xc + 6, y + 21, H)
-        self.unit = (xs, yl)
-        return Run(self, xd, y, g.sysm, g.pressure.dn, qq[0], node, key + ".out", qq[1])
+            self.header_pipe(x0, y, step, [self.beyond(g, i, jockey, two) for i in range(n - 1)], run.sysm, g.suction.dn, node, f"{key}.sj" if fire else "")
+            self.header_pipe(x0, top, step, [self.before(g, i, two) for i in range(n - 1)], g.sysm, g.pressure.dn, node, f"{key}.pj" if fire else "")
+        for i in range(n):                                 # крайняя ветвь — тройник, только если коллектор идёт дальше
+            if i < n - 1 or two:
+                self.dot(x0 + i * step, y)
+            if i or two:
+                self.dot(x0 + i * step, top)
+        self.slots = [x0 + i * step + (19.6 if fire else step / 2) for i in range(n - 1)]
+        out = Run(self, x1, top, g.sysm, g.pressure.dn, None if fire else g.q, node, key + ".out", g.q if fire else None)
+        return Station(x0, x1, f0, x1 + 16.5, y, top, out)
 
-    def beyond(self, g: PumpGroup, i: int, jockey: PumpGroup | None) -> tuple[float | None, float | None, str]:
-        """Расход коллектора за ветвью i: на насосы, которые стоят дальше. Там остались одни резервные — расход включившихся."""
+    def flex(self, key: str, node: str, sysm: str, dn: float) -> El:
+        return self.simple(key, "VSTAVKA", node, "Вставка гибкая", sysm, dn, kind="flex")
+
+    def hang(self, out: Run, e: El) -> None:
+        """Прибор или бак — на напорный коллектор между насосами; мест нет — на трубу после него."""
+        if not self.slots or self.removed(e.key):
+            out.tap(e)
+            return
+        e.x, e.y = self.slots.pop(0), out.y
+        self.put(e)
+        out.extra(e.key)
+
+    def close(self, g: PumpGroup, st: Station, key: str) -> None:
+        """Граница установки, гибкая вставка и затвор на напорной трубе."""
+        assert g.pressure
+        node, out = g.title, st.out
+        if self.d["ps"]["unit"]:
+            out.to(max(st.f1, out.x + 2))
+            st.f1 = out.x
+            self.frame(st.f0, st.y - 4, st.f1, st.top + 15.5)
+            out.el(self.flex(key + ".vb2", node, g.sysm, g.pressure.dn))
+        else:
+            out.to(max(st.x1 + 9, out.x))
+        out.el((self.ctrl if g.fire else self.valve)(key + ".ov", node, g.sysm, g.pressure.dn))
+
+    def right_feed(self, g: PumpGroup, st: Station, key: str, flow: tuple[Any, ...]) -> float:
+        """Второй подвод: к правому концу всасывающего коллектора. Возвращает x стояка от нижней магистрали."""
+        assert g.suction
+        node, sysm = g.title, MAIN
+        r = Run(self, st.x1, st.y, sysm, g.suction.dn, flow[0], node, key + ".in2", flow[1], flow[2])
+        r.to(st.f1)
+        if self.d["ps"]["unit"]:
+            r.el(self.flex(key + ".vb3", node, sysm, g.suction.dn))
+        r.el((self.ctrl if g.fire else self.valve)(key + ".sv2", node, sysm, g.suction.dn))
+        return r.x
+
+    def around(self, x: float, y0: float, top: float, key: str, node: str, code: str, dn: float, q: float, fire: bool) -> None:
+        """Обводная линия мимо насосов: затвор и обратный клапан."""
+        off = "обводная линия, работает при отключённых насосах"
+        by = Run(self, x, y0, MAIN, dn, None if fire else q, node, key + ".by", q if fire else None, off, up=1)
+        by.to(max(by.y, LIFT + 9))
+        by.el((self.ctrl if fire else self.valve)(key + ".bv", node, MAIN, dn, "на обводной линии насосов"))
+        by.el(self.simple(key + ".bchk", "KLAPAN_OBR", node, "Клапан обратный", MAIN, dn, kind="check", note="на обводной линии насосов"), then=code)
+        self.text("Обводная линия", x + 3.9, max(by.y + 2, LIFT + 34), rot=90)
+        by.to(top)
+        self.dot(x, top)
+
+    def pump_text(self, g: PumpGroup) -> tuple[str, str]:
+        ch = self.r.positions[g.key].chosen if g.key in self.r.positions else None
+        m = f"{ch.rec.get('maker', '')} {ch.rec.get('model', '')}".strip() if ch else ""
+        return (f"{g.title}: {g.n_work} раб. + {g.n_res} рез., {m or 'марка не подобрана'}",
+                f"Q={fmt(g.q / M3H, 1)} м³/ч, H={fmt(g.h, 1)} м, N={fmt(g.p_motor, 2, True)} кВт x {g.n_work + g.n_res}; пол {elev(self.d['bld']['z_pump'])}, ось насосов {elev(self.r.x['z_axis'])}")
+
+    def beyond(self, g: PumpGroup, i: int, jockey: PumpGroup | None, two: bool) -> tuple[float | None, float | None, str]:
+        """Расход всасывающего коллектора за ветвью i: на насосы, которые стоят дальше. Там остались одни резервные — расход включившихся."""
         n, q1 = g.n_work + g.n_res - i - 1, g.q / g.n_work
         work, note = g.n_work - i - 1, ""
-        if self.r.x.get("fire_lines") == 2 and g.fire:             # вода может войти с любого конца
-            return None, g.q, "расход, если вода входит с этой стороны"
+        if two:                                                    # вода может войти с любого конца
+            return (None, g.q, "расход, если вода входит с этой стороны") if g.fire else (g.q, None, "расход, если вода входит с этой стороны")
         if n <= 0:
             return (jockey.q if jockey else None), None, "жокей-насос"
         if work <= 0:
             work, note = min(n, g.n_work), "расход при включении резервного насоса"
         return (None, q1 * work, note) if g.fire else (q1 * work, None, note)
 
-    def column(self, x: float, y: float, flows: list[tuple[float | None, float | None, str]], sysm: str, dn: float, node: str, key: str) -> None:
+    def before(self, g: PumpGroup, i: int, two: bool) -> tuple[float | None, float | None, str]:
+        """Расход напорного коллектора за ветвью i: от насосов, которые уже прошли."""
+        q = g.q if two and g.fire else g.q / g.n_work * min(i + 1, g.n_work)
+        note = "расход, если вода выходит с этой стороны" if two and g.fire else ""
+        return (None, q, note) if g.fire else (q, None, note)
+
+    def header_pipe(self, x: float, y: float, step: float, flows: list[tuple[float | None, float | None, str]], sysm: str, dn: float, node: str, key: str) -> None:
         """Коллектор между ветвями; key — ставить между насосами затворы, чтобы отключать их по одному."""
         for i, q in enumerate(flows):
-            a, b = y - i * STEP, y - (i + 1) * STEP
+            a, b = x + i * step, x + (i + 1) * step
             v = self.ctrl(f"{key}{i + 1}", node, sysm, dn, "между насосами") if key else None
             if v is None or self.removed(v.key):
-                self.pipe([(x, a), (x, b)], sysm, dn, *q)
+                self.pipe([(a, y), (b, y)], sysm, dn, *q)
                 continue
-            v.rot, v.x, v.y = -90, x, (a + b) / 2 + 3
+            v.x, v.y = a + 8, y
             self.put(v)
-            self.pipe([(x, a), (x, v.y)], sysm, dn, *q)
-            self.pipe([(x, v.y - 6), (x, b)], sysm, dn, *q)
+            self.pipe([(a, y), (v.x, y)], sysm, dn, *q)
+            self.pipe([(v.x + 6, y), (b, y)], sysm, dn, *q)
 
-    def jockey_branch(self, g: PumpGroup, key: str, node: str, insys: str, xs: float, y: float, h_in: float | None) -> Run:
+    def jockey_branch(self, g: PumpGroup, key: str, node: str, insys: str, x: float, y: float) -> Run:
         assert g.branch
         ch = self.r.positions[g.key].chosen
         rec = ch.rec if ch else {}
         k, dn = key + ".j", g.branch.dn
-        br = Run(self, xs, y, insys, dn, g.q, node, k, None, "жокей-насос")
-        br.label(f"DN{dn:g}", "жокей-насос", 19)
+        br = Run(self, x, y, insys, dn, g.q, node, k, None, "жокей-насос", up=1)
         br.el(self.valve(k + ".v1", node, insys, dn))
+        self.text("жокей", br.x + 5.2, br.y + GAP + 6.2, key=f"t:{k}:role")
         br.el(El(k + ".p", "NASOS_J", node, f"Жокей-насос, Q={fmt(g.q / M3H, 1)} м³/ч, H={fmt(g.h, 1)} м, N={fmt(g.p_motor, 2, True) if g.p_motor else '—'} кВт", g.sysm, rec.get("dn") or dn, rec.get("pn"), rec.get("model", ""), rec.get("maker", ""),
                  rec.get("doc") or "", mass=rec.get("mass"), kind="pump", params={"position": g.key, "q": g.q, "h": g.h, "n": g.p_motor}), then=g.sysm)
         br.el(self.simple(k + ".chk", "KLAPAN_OBR", node, "Клапан обратный", g.sysm, dn, kind="check"))
-        br.tap(self.sensor(k + ".ps", node, g.sysm, "PS", "Реле давления, включение насосов", at=(h_in or 0) + g.h))
-        br.tap(El(k + ".tank", "BAK", node, f"Бак мембранный, {fmt((g.tank_v or 0) * 1000, 0)} л", g.sysm, kind="tank", params={"v": g.tank_v}))
         br.el(self.valve(k + ".v2", node, g.sysm, dn))
         return br
 
     def frame(self, x0: float, y0: float, x1: float, y1: float) -> None:
         self.s.lines.append(Line([(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)], "GRANITSA"))
 
-    def zone_pumps(self, zr: ZoneRes, xc: float, y: float) -> float:
+    def zone_pumps(self, zr: ZoneRes, xc: float, y: float) -> None:
         x, g = self.r.x, zr.group
-        assert g is not None and g.pressure is not None
+        assert g is not None and g.pressure is not None and g.suction is not None
         key = f"zone{zr.idx}"
         h_in = (self.d["ps"]["tank_level"] or 0) if x["reservoir"] else x["h_in_min"]
-        out = self.group(g, xc, y, key, h_in, zr=zr)
         node, code = g.title, g.sysm
-        (xs, yl), tee_in = self.unit, self.tee_in
-        out.go(2)
+        self.feed(xc + 1, y, 0, MAIN, g.suction.dn, (g.q,))
+        run = Run(self, xc + 1, y, MAIN, g.suction.dn, g.q, node, key)
+        self.own_meter(zr, run)
+        run.el(self.valve(key + ".sv", node, MAIN, g.suction.dn))
+        st = self.group(g, run, key, h_in, two=self.two)
+        out = st.out
         v = f"{fmt(g.tank_v * 1000, 0)} л" if g.tank_v else "объём по данным изготовителя установки"
-        out.tap(El(key + ".tank", "BAK", node, f"Бак мембранный, {v}", code, kind="tank", params={"v": g.tank_v}))
-        out.go(5)
+        self.hang(out, El(key + ".tank", "BAK", node, f"Бак мембранный, {v}", code, kind="tank", params={"v": g.tank_v}))
         if g.vfd:
-            out.tap(self.sensor(key + ".pt", node, code, "PT", "Датчик давления 4–20 мА для частотного регулирования", top=max(h_in + g.dead, zr.h_out)))
+            self.hang(out, self.sensor(key + ".pt", node, code, "PT", "Датчик давления 4–20 мА для частотного регулирования", top=max(h_in + g.dead, zr.h_out)))
         else:
-            out.tap(self.sensor(key + ".ps2", node, code, "PS", "Реле давления, включение насосов", at=zr.h_out))
-        if self.d["ps"]["unit"]:
-            self.frame(xs - 2.4, yl - 10.9, out.x + 1, y + 19.6)
-        out.el(self.valve(key + ".ov", node, code, g.pressure.dn))
-        if tee_in is not None:
-            tee_out, yb, dn = out.tee(), yl - 18, g.pressure.dn
-            self.dot(tee_in, y)
-            self.dot(tee_out, y)
-            off = "работает при отключённых насосах"
-            self.pipe([(tee_in, y), (tee_in, yb)], MAIN, dn, g.q, None, off)
-            by = Run(self, tee_in, yb, MAIN, dn, g.q, node, key + ".by", None, off)
-            by.go(18)
-            by.el(self.valve(key + ".bv", node, MAIN, dn, "на обводной линии насосов"))
-            by.el(self.simple(key + ".bchk", "KLAPAN_OBR", node, "Клапан обратный", MAIN, dn, kind="check"), then=code)
-            self.text("Обводная линия, работает при отключённых насосах", by.x + 4, yb + 1.4)
-            by.to(tee_out)
-            self.pipe([(tee_out, yb), (tee_out, y)], code, dn, g.q, None, off)
+            self.hang(out, self.sensor(key + ".ps2", node, code, "PS", "Реле давления, включение насосов", at=zr.h_out))
+        self.close(g, st, key)
+        spare = (g.q, None, "второй подвод к насосам, рассчитан на полный расход")
+        xb = out.x + 4
+        if self.two:
+            r2 = self.right_feed(g, st, key, spare)
+            xb = max(xb, r2 + 5)
+            self.pipe([(r2, y), (xb, y)], MAIN, g.suction.dn, *spare)
+            self.feed(xb, y, 1, MAIN, g.suction.dn, spare)
+        if x["ps_bypass"]:
+            if self.two:
+                self.dot(xb, y)
+            else:
+                self.taps[0].append((xb, key))
+            self.around(xb, y if self.two else 0.0, st.top, key, node, code, g.pressure.dn, g.q, False)
+            out.to(xb)
         h_out = zr.h_out
         if zr.prv:
             out.tap(self.gauge(key + ".pg0", node, code, zr.h_out))
@@ -923,166 +1027,215 @@ class Builder:
             out.el(self.valve(key + ".ov2", node, code, g.pressure.dn, "после регулятора"))
             h_out = min(zr.h_out - (zr.prv_dh or 0), zr.prv_set)
         out.tap(self.gauge(key + ".pgo", node, code, h_out))
-        rg = 0.0
-        if self.gvs_closed and self.rules.on("gvs_branch", x["names"], f"зона {zr.n}"):
-            xt = out.tee(zr.cold.q_s or g.q)
-            rg = self.gvs_branch(zr, xt, y, code, node, h_out)
-        return max(rg, self.tail(out, code, g.pressure.dn, out.q or g.q, self.dest(zr, code), self.regs(zr)))
-
-    def fire_height(self, f: FireZone) -> float:
-        """Сколько места нужно ряду пожарной насосной ниже его оси."""
-        x, g = self.r.x, f.group
-        assert g is not None
-        h = (max(g.n_work + g.n_res, 2) - 1 + (1 if f.jockey else 0)) * STEP
-        if x["fire_lines"] == 2 or x["fire_heads"]:
-            h += 14
-        if x["fire_heads"]:
-            h += 13 * x["fire_heads"]
-        return h + 12
+        self.outlet(zr, out, code, g.pressure.dn, h_out, st.f0, 19.5, *self.pump_text(g))
 
     def fire_dest(self, f: FireZone) -> str:
         sysm = self.d["fire"]["system"]
         t = {"joint": "В1 (В2) в объединённую сеть", "aupt": f"{f.code} в сеть АПТ и ВПВ"}.get(sysm, f"{f.code} к пожарным кранам")
         return t + (f", {f.title}" if f.title else "")
 
-    def fire_net(self, f: FireZone, xc: float, y: float) -> float:
+    def fire_net(self, f: FireZone, xc: float, y: float) -> None:
         """Напора сети хватает: отвод без насосов."""
         from .hydraulics import choose, pipe_from
         d, x, k, code = self.d, self.r.x, f.key, f.code
         node = f"Система {code}"
         ps = [pipe_from(r) for r in self.db_pipes]
         pp = choose(ps, x["q_pk"], 3.0) or ps[-1]
-        run = Run(self, xc, y, code, pp.dn, None, node, k, x["q_pk"])
-        run.go(6)
+        flow = (None, x["q_pk"])
+        n = x["fire_heads"]
+        xa = xc + (66 if n else 1)
+        self.feed(xa, y, 0, code, pp.dn, flow)
+        run = Run(self, xa, y, code, pp.dn, None, node, k, x["q_pk"])
         run.el(self.valve(k + ".v1", node, code, pp.dn))
         run.el(self.simple(k + ".chk", "KLAPAN_OBR", node, "Клапан обратный", code, pp.dn, kind="check"))
         run.tap(self.gauge(k + ".pg", node, code, d["tu"]["h_gar_fire"] - (d["bld"]["z_meter"] - d["tu"]["z_ref"]) - x["up_f"]))
-        if x["fire_heads"]:
-            run.to(max(run.x, xc + 80))
-            xt = run.tee()
-            self.dot(xt, y)
-            self.heads(k, node, code, xc + 8, xt, y, pp.dn)
-        self.text(f"{code}: насосы не нужны, Hтр={fmt(f.h_req, 1)} м, Hгар={fmt(d['tu']['h_gar_fire'], 1)} м", xc + 6, y + 21, HT)
-        return self.tail(run, code, pp.dn, x["q_pk"], self.fire_dest(f))
+        dest, below = self.fire_dest(f), f"{code} DN{pp.dn:g}, q={fmt(x['q_pk'] / LS)} л/с"
+        run.to(max(run.x + 3, xa + self.shelf_w(dest, below)))
+        yh = self.header(xa + 1, y + 20, run.x - 3, f"{code}: насосы не нужны", f"Hтр={fmt(f.h_req, 1)} м, Hгар={fmt(d['tu']['h_gar_fire'], 1)} м")
+        if n:
+            yh = max(yh, y + 38 + 13 * n)
+            self.heads(k, node, code, xc + 8, run.x, y + 36, pp.dn)
+            for i in range(n):
+                self.dot(run.x, y + 36 + 13 * i)
+        self.riser(run.x, y, yh + 8, code, pp.dn, flow)
+        self.shelf(run.x, yh + 3, dest, below)
 
-    def fire(self, f: FireZone, xc: float, y: float) -> float:
-        """Пожарная насосная: насосы, жокей, два трубопровода к насосам и от них, расходомер, патрубки ГМ-80."""
+    def fire(self, f: FireZone, xc: float, y: float) -> None:
+        """Пожарная насосная: насосы и жокей, по два подвода и вывода, обводная линия, расходомер, патрубки ГМ-80."""
         d, x, g, k, code = self.d, self.r.x, f.group, f.key, f.code
         assert g is not None and g.pressure is not None and g.suction is not None
         h_in = (d["ps"]["tank_level"] or 0) if x["reservoir"] else x["h_in_fire"]
-        out = self.group(g, xc, y, k, h_in, dry=False, jockey=f.jockey)
-        xs, yl = self.unit
-        xd, node, dn = out.x, g.title, g.pressure.dn
-        out.go(2)
-        out.tap(self.sensor(k + ".ps", node, code, "PS", "Реле давления, контроль выхода насоса на режим", at=h_in + g.h))
-        if d["ps"]["unit"]:
-            self.frame(xs - 2.4, yl - 10.9, out.x + 1, y + 19.6)
-        right = 0.0
+        node, dn, ds = g.title, g.pressure.dn, g.suction.dn
+        two, n, flow = x["fire_lines"] == 2, x["fire_heads"], (None, g.q)
+        unit = bool(d["ps"]["unit"])
+        back = "отделяет В2 от В0"
+        xa = xc + (88 if n else 1)
+        self.feed(xa, y, 0, MAIN, ds, flow, self.simple(k + ".sc", "KLAPAN_OBR", node, "Клапан обратный", MAIN, ds, kind="check", note=back))
+        run = Run(self, xa, y, MAIN, ds, None, node, k, g.q)
+        run.go(5)                                            # место для выноски обратного клапана
+        run.el(self.ctrl(k + ".sv", node, MAIN, ds))
+        run.go(19 if two and unit else 3)                    # место для левого вывода над этой трубой
+        st = self.group(g, run, k, h_in, dry=False, two=two, jockey=f.jockey)
+        out = st.out
+        if f.jockey:
+            self.hang(out, El(k + ".j.tank", "BAK", node, f"Бак мембранный, {fmt((f.jockey.tank_v or 0) * 1000, 0)} л", code, kind="tank", params={"v": f.jockey.tank_v}))
+            self.hang(out, self.sensor(k + ".j.ps", node, code, "PS", "Реле давления, включение насосов", at=(h_in or 0) + f.jockey.h))
+        self.hang(out, self.sensor(k + ".ps", node, code, "PS", "Реле давления, контроль выхода насоса на режим", at=h_in + g.h))
+        self.close(g, st, k)
+        spare = (None, g.q, "второй подвод к пожарным насосам, рассчитан на полный расход")
+        xb = out.x + 4
+        if two:
+            r2 = self.right_feed(g, st, k, spare)
+            xb = max(xb, r2 + 5)
+            self.pipe([(r2, y), (xb, y)], MAIN, ds, *spare)
+            self.feed(xb, y, 1, MAIN, ds, spare, self.simple(k + ".sc2", "KLAPAN_OBR", node, "Клапан обратный", MAIN, ds, kind="check", note=back))
+        if x["fire_bypass"]:
+            if two:
+                self.dot(xb, y)
+            else:
+                self.taps[0].append((xb, k))
+            self.around(xb, y if two else 0.0, st.top, k, node, code, dn, g.q, True)
+            out.to(xb)
+        uu = d["fire"]["system"] == "aupt" and d["aupt"]["uu"]
+
+        def control(r: Run, s: str) -> None:
+            """Регулятор и узел управления на стояке; s — «2» у второго вывода."""
+            r.go(4)
+            r.tap(self.gauge(k + ".pgo" + s, node, code, h_in + g.h))
+            if f.prv_set is not None:
+                r.el(self.prv(k + ".prv" + s, node, code, dn, f.prv_set, g.q, h_in + g.h, f.prv_dh))
+                r.tap(self.gauge(k + ".pgr" + s, node, code, min(h_in + g.h - (f.prv_dh or 0), f.prv_set)))
+                if not uu:
+                    r.el(self.ctrl(k + ".rv" + s, node, code, dn, "после регулятора"))
+            if uu:
+                r.el(self.simple(f"{k}.uu{s or 1}", "UZEL_UPR", node, "Узел управления спринклерный водозаполненный", code, dn, kind="fire", params={"ftype": "узел управления"}))
+                r.el(self.ctrl(f"{k}.uu{s or 1}v", node, code, dn))
+        out.go(4)
+        xr, top = out.x, st.top
+        a = Run(self, xr, top, code, dn, None, node, k + ".r1", g.q, "весь расход идёт по любой из двух линий" if two else "", up=1)
+        control(a, "")
+        left = st.f0 - 4 if unit else st.x0 - 6
+        risers = [a]
+        pipe_l = Run(self, st.x0, top, code, dn, None, node, "", g.q, a.note)          # от левого конца коллектора — влево
+        if two:
+            if unit:
+                left -= 2 * (6 + 2 * GAP) + 3
+                vx = st.f0 - GAP - 9
+                for e, xx in ((self.flex(k + ".vb4", node, code, dn), vx), (self.ctrl(k + ".ov2", node, code, dn), vx - 6 - 2 * GAP)):
+                    if not self.removed(e.key):
+                        e.x, e.y = xx, top
+                        self.put(e)
+                        pipe_l.back(xx + 6)
+                        pipe_l.skip(-6)
+            pipe_l.back(left)
+            b = Run(self, left, top, code, dn, None, node, k + ".r2", g.q, a.note, up=1)
+            if not unit:
+                b.el(self.ctrl(k + ".ov2", node, code, dn))
+            control(b, "2")
+            risers.append(b)
+        dest = self.fire_dest(f)
+        below = f"{code} DN{dn:g}, q={fmt(g.q / LS)} л/с" + (" — по любой из двух линий" if two else "")
+        hx = left + 17 if two else st.f0
+        yh = self.header(hx, top + 19.5, xr - 8, *self.pump_text(g))
+        yt = max(yh + 4, *(r.y + 2 for r in risers))
+        for r in risers:
+            r.to(yt + 9)
+            self.s.marks.append(("STRELKA", r.x, r.y, 90, {}))
+        if two:
+            w = self.shelf_w(dest, below)
+            self.shelf(xr, yt + 3, dest, below)
+            if xr - w > left + 1:
+                self.s.lines.append(Line([(xr - w + 0.6, yt + 3), (left, yt + 3)], "VYNOSKA"))
+        else:
+            out_w = self.shelf_w(dest, below)
+            self.shelf(xr, yt + 3, dest, below) if xr - out_w > xc else self.text(dest, xr + 2, yt + 3, HT)
         if x["fire_test"]:
-            xt = out.tee()
-            self.dot(xt, y)
+            self.dot(xr, top)
             dt = min(dn, 80)
-            probe = "линия проверки расхода, обычно закрыта"
-            self.pipe([(xt, y), (xt, y - 16)], code, dt, None, None, probe)
-            t = Run(self, xt, y - 16, code, dt, None, node, k + ".test", None, probe)
+            probe = (None, None, "линия проверки расхода, обычно закрыта")
+            xt = xr + 14
+            self.pipe([(xr, top), (xt, top), (xt, top - 22)], code, dt, *probe)
+            t = Run(self, xt, top - 22, code, dt, None, node, k + ".test", None, probe[2])
             t.el(self.valve(k + ".tv", node, code, dt, "линия проверки расхода"))
             t.el(self.simple(k + ".tm", "RASHOD", node, "Расходомер для проверки проектного расхода", code, dt, kind="kip", params={"itype": "расходомер", "q": g.q}))
             t.go(4)
-            self.pipe([(t.x, t.y), (t.x, t.y - 3)], code, dt, None, None, probe)
+            self.pipe([(t.x, t.y), (t.x, t.y - 3)], code, dt, *probe)
             self.s.marks.append(("VORONKA", t.x, t.y - 3, 0, {}))
-            s = f"Проверка расхода DN{dt:g}, сброс в приямок"
-            self.text(s, t.x + 4, t.y - 5)
-            right = t.x + 4 + font.width(s, H)
-        out.el(self.ctrl(k + ".ov", node, code, dn))
-        out.tap(self.gauge(k + ".pgo", node, code, h_in + g.h))
-        uu = d["fire"]["system"] == "aupt" and d["aupt"]["uu"]
+            self.text(f"Проверка расхода DN{dt:g},", xt + 1, t.y - 14)
+            self.text("сброс в приямок", xt + 1, t.y - 18)
+        if n:                                                # вода от пожарных машин: к насосам и мимо них
+            xh = xc + 64
+            y1 = y + 28
+            wet = "вода от пожарной машины"
+            tie = Run(self, xh, top, code, 80, None, node, k + ".gd", None, wet)
+            tie.el(self.ctrl(k + ".gdv", node, code, 80, "от патрубков ГМ-80 в напорный коллектор"))
+            tie.el(self.simple(k + ".gdc", "KLAPAN_OBR", node, "Клапан обратный", code, 80, kind="check", note="от патрубков ГМ-80"))
+            x_to = left if two else st.x0
+            self.pipe([(tie.x, top), (x_to, top)], code, 80, None, None, wet)
+            self.dot(x_to, top)
+            down = Run(self, xh, y1, code, 80, None, node, k + ".gs", None, wet, up=-1)
+            down.el(self.ctrl(k + ".gsv", node, code, 80, "от патрубков ГМ-80 к насосам"))
+            down.el(self.simple(k + ".gsc", "KLAPAN_OBR", node, "Клапан обратный", code, 80, kind="check", note="от патрубков ГМ-80"), then=MAIN)
+            down.to(y)
+            self.pipe([(xh, y), (xa, y)], MAIN, 80, None, None, wet)
+            self.dot(xa, y)
+            self.heads(k, node, code, xc + 8, xh, y1, 80, top)
 
-        def control(r: Run, key: str) -> None:
-            if f.prv_set is not None:
-                r.el(self.prv(k + ".prv" + ("2" if r.y < y else ""), node, code, dn, f.prv_set, g.q, h_in + g.h, f.prv_dh))
-                gauge = self.gauge(k + ".pgr" + ("2" if r.y < y else ""), node, code, min(h_in + g.h - (f.prv_dh or 0), f.prv_set))
-                if r.y == y:
-                    r.tap(gauge)
-                if not uu:
-                    r.el(self.ctrl(k + ".rv" + ("2" if r.y < y else ""), node, code, dn, "после регулятора"))
-                if r.y < y:                                  # на нижней линии прибор правее: над регулятором — линия проверки расхода
-                    r.go(6)
-                    r.tap(gauge)
-            if uu:
-                r.el(self.simple(key, "UZEL_UPR", node, "Узел управления спринклерный водозаполненный", code, dn, kind="fire", params={"ftype": "узел управления"}))
-                r.el(self.ctrl(key + "v", node, code, dn))
-        control(out, k + ".uu1")
-        dest = self.fire_dest(f)
-        two, heads = x["fire_lines"] == 2, x["fire_heads"]
-        right = max(right, self.tail(out, code, dn, g.q, dest))
-        if not two and not heads:
-            return right
-        # нижний ряд: второй трубопровод к насосам и второй напорный
-        y2 = yl - 14
-        if two:
-            self.second.append((y2, xc + 1.4, g.suction.dn, g.q))
-            two_ = "второй трубопровод, рассчитан на полный расход"
-            r = Run(self, xc + 1.4, y2, MAIN, g.suction.dn, None, node, k + ".in2", g.q, "второй трубопровод к пожарным насосам, рассчитан на полный расход")
-            r.go(4)
-            r.el(self.ctrl(k + ".sv2", node, MAIN, g.suction.dn))
-            r.to(xs)
-            self.pipe([(xs, y2), (xs, yl)], MAIN, g.suction.dn, None, g.q, r.note)
-            self.dot(xs, yl)
-        self.pipe([(xd, yl), (xd, y2)], code, dn, None, g.q, two_ if two else "линия патрубков для пожарных машин")
-        self.dot(xd, yl)
-        if two:
-            r = Run(self, xd, y2, code, dn, None, node, k + ".out2", g.q, two_)
-            r.go(4)
-            r.el(self.ctrl(k + ".ov2", node, code, dn))
-            control(r, k + ".uu2")
-            right = max(right, self.tail(r, code, dn, g.q, "То же, вторая линия"))
-        if heads:
-            if two:
-                self.dot(xd, y2)
-            self.heads(k, node, code, xs + 6, xd, y2, dn)
-        return right
-
-    def heads(self, k: str, node: str, code: str, x0: float, x1: float, y: float, dn: float) -> None:
-        """Патрубки для пожарных машин: головка снаружи, за стеной задвижка и обратный клапан, дальше — в напорную сеть (x1)."""
+    def heads(self, k: str, node: str, code: str, x0: float, x1: float, y: float, dn: float, top: float | None = None) -> None:
+        """Патрубки для пожарных машин: головка снаружи, за стеной задвижка и обратный клапан, дальше — в вертикаль x1. y — нижний ряд, top — куда вертикаль приходит ещё."""
         n = self.r.x["fire_heads"]
-        for i in range(n):
-            yh = y - 13 * (i + 1)
+        rows = [y + 13 * i for i in range(n)]
+        for i, yh in enumerate(reversed(rows)):
             p = Run(self, x0, yh, code, 80, None, node, f"{k}.gm{i + 1}", None, "вода от пожарной машины")
             p.el(self.simple(f"{k}.gm{i + 1}", "GOLOVKA", node, "Головка соединительная ГМ-80 с заглушкой", code, 80, kind="fire", params={"ftype": "головка"}), pad=0)
             p.el(El(f"{k}.gw{i + 1}", "STENA", node, "", code, counted=False), pad=0)
-            p.label("DN80", "к пожарной машине", 28)
+            p.label("DN80", "к машине", 16)
             p.el(self.valve(f"{k}.gv{i + 1}", node, code, 80, "опломбировать открытым"))
             p.el(self.simple(f"{k}.gc{i + 1}", "KLAPAN_OBR", node, "Клапан обратный", code, 80, kind="check"))
             p.to(max(x1, p.x))
-            if i < n - 1:
-                self.dot(x1, yh)
-        self.pipe([(x1, y), (x1, y - 13 * n)], code, dn, None, None, "вода от пожарных машин")
+        if top is None:
+            return
+        ys = sorted({*rows, top})
+        self.pipe([(x1, ys[0]), (x1, ys[-1])], code, dn, None, None, "вода от пожарных машин")
+        for yh in ys[1:-1]:
+            self.dot(x1, yh)
+        if ys[0] != top:
+            self.dot(x1, ys[0])
 
-    def aupt(self, xc: float, y: float) -> float:
+    def aupt(self, xc: float, y: float) -> None:
         d, x = self.d, self.r.x
         from .hydraulics import choose, pipe_from
         ps = [pipe_from(r) for r in self.db_pipes]
         pp = choose(ps, d["aupt"]["q"], 3.0) or ps[-1]
         node = "Ответвление АУПТ"
-        run = Run(self, xc, y, "В2", pp.dn, None, node, "aupt", d["aupt"]["q"])
-        run.go(6)
+        flow = (None, d["aupt"]["q"])
+        self.feed(xc + 1, y, 0, "В2", pp.dn, flow)
+        run = Run(self, xc + 1, y, "В2", pp.dn, None, node, "aupt", d["aupt"]["q"])
         run.el(El("aupt.v1", "ZADVIZHKA", node, f"Задвижка DN{pp.dn:g} PN{self.pn:g}", "В2", pp.dn, self.pn, kind="valve", note="опломбировать открытой"))
         run.el(self.simple("aupt.chk", "KLAPAN_OBR", node, "Клапан обратный", "В2", pp.dn, kind="check"))
         if d["aupt"]["uu"]:
             run.el(self.simple("aupt.uu", "UZEL_UPR", node, "Узел управления спринклерный водозаполненный", "В2", pp.dn, kind="fire", params={"ftype": "узел управления"}))
             run.el(self.valve("aupt.v2", node, "В2", pp.dn))
         run.tap(self.gauge("aupt.pg", node, "В2", x.get("h_aupt")))
-        self.text(f"АУПТ: требуется q={fmt(d['aupt']['q'] / LS, 1)} л/с, H={fmt(d['aupt']['h'], 1)} м. Место подключения подтверждает инженер", xc + 6, y + 21, HT)
-        return self.tail(run, "В2", pp.dn, d["aupt"]["q"], "в сеть АУПТ" if d["aupt"]["uu"] else "к узлу управления АУПТ")
+        dest, below = "в сеть АУПТ" if d["aupt"]["uu"] else "к узлу управления АУПТ", f"В2 DN{pp.dn:g}, q={fmt(d['aupt']['q'] / LS)} л/с"
+        run.to(max(run.x + 3, xc + 2 + self.shelf_w(dest, below)))
+        yh = self.header(xc + 2, y + 20, run.x - 3, f"АУПТ: q={fmt(d['aupt']['q'] / LS, 1)} л/с, H={fmt(d['aupt']['h'], 1)} м", "Место подключения подтверждает инженер")
+        self.riser(run.x, y, yh + 8, "В2", pp.dn, flow)
+        self.shelf(run.x, yh + 3, dest, below)
 
-    def circ(self, xc: float, y: float) -> float:
+    def circ(self, xc: float, y: float) -> None:
         g = self.r.x["circ_group"]
-        assert g.pressure is not None
-        self.text("Т4 из системы ГВС", xc + 12, y + 8, HT)
-        out = self.group(g, xc + 6, y, "circ", None, dry=False, src=True)
-        out.tap(self.sensor("circ.te", g.title, "Т4", "TE", "Датчик температуры воды"))
-        out.el(self.valve("circ.ov", g.title, "Т4", g.pressure.dn))
-        return self.tail(out, "Т4", g.pressure.dn, g.q, f"Т4 в {self.d['gvs']['place'] or 'ИТП'}")
+        assert g.pressure is not None and g.suction is not None
+        node = g.title
+        run = Run(self, xc, y, g.sysm, g.suction.dn, g.q, node, "circ")
+        run.label("Т4 из системы ГВС", f"{g.sysm} DN{g.suction.dn:g}, q={fmt(g.q / LS)} л/с", 26, arrow=True)
+        run.el(self.valve("circ.sv", node, g.sysm, g.suction.dn))
+        run.el(self.simple("circ.f", "FILTR", node, "Фильтр сетчатый", g.sysm, g.suction.dn, kind="filter"))
+        st = self.group(g, run, "circ", None, dry=False)
+        self.hang(st.out, self.sensor("circ.te", node, "Т4", "TE", "Датчик температуры воды"))
+        self.close(g, st, "circ")
+        self.header(st.f0, st.top + 19.5, st.out.x + 40, *self.pump_text(g))
+        self.tail(st.out, "Т4", g.pressure.dn, g.q, f"Т4 в {self.d['gvs']['place'] or 'ИТП'}")
 
     def open_gvs(self, xc: float, y: float, code: str) -> float:
         from .hydraulics import choose, pipe_from
@@ -1158,7 +1311,8 @@ class Builder:
         x0, y0, x1, y1 = e.rect()
         w = font.width(e.pos, HT) + 0.8
         if e.rot:
-            a, b = ((x0 + x1) / 2, (y0 + y1) / 2), (x1 + 3, (y0 + y1) / 2 + 3)
+            xm = e.x + 2.0 if e.block in ("REG_DAVL", "ZATVOR_M") else x1          # справа от стояка, вровень с элементом: выше — место прибора
+            a, b = (e.x, (y0 + y1) / 2), (xm + 2.6, (y0 + y1) / 2 - 2)
         elif e.block == "SPUSKNIK":
             a, b = (e.x, e.y - 5), (e.x + 2.6, e.y - 8.8)
         elif e.block == "GOLOVKA":                          # справа стена — выноска влево
@@ -1187,19 +1341,32 @@ class Builder:
 
 
 class Run:
-    """Курсор вдоль горизонтальной трубы: ставит элементы один за другим и рисует трубу между ними."""
+    """Курсор вдоль трубы: ставит элементы один за другим и рисует трубу между ними. up: 0 — вправо, 1 — вверх, −1 — вниз."""
 
-    def __init__(self, b: Builder, x: float, y: float, sysm: str, dn: float | None, q: float | None, node: str, chain: str, qf: float | None = None, note: str = ""):
-        self.b, self.x, self.y, self.sysm, self.dn, self.q, self.node, self.chain, self.qf, self.note = b, x, y, sysm, dn, q, node, chain, qf, note
-        b.s.chains[chain] = node
+    def __init__(self, b: Builder, x: float, y: float, sysm: str, dn: float | None, q: float | None, node: str, chain: str, qf: float | None = None, note: str = "", up: int = 0):
+        self.b, self.x, self.y, self.sysm, self.dn, self.q, self.node, self.chain, self.qf, self.note, self.up = b, x, y, sysm, dn, q, node, chain, qf, note, up
+        if chain:
+            b.s.chains[chain] = node
+
+    def skip(self, d: float) -> None:
+        """Сдвинуться без трубы: место элемента."""
+        self.x, self.y = (self.x, self.y + d * self.up) if self.up else (self.x + d, self.y)
 
     def go(self, dx: float) -> None:
         if dx > 0:
-            self.b.pipe([(self.x, self.y), (self.x + dx, self.y)], self.sysm, self.dn, self.q, self.qf, self.note)
-            self.x += dx
+            a = self.x, self.y
+            self.skip(dx)
+            self.b.pipe([a, (self.x, self.y)], self.sysm, self.dn, self.q, self.qf, self.note)
 
-    def to(self, x: float) -> None:
-        self.go(x - self.x)
+    def to(self, v: float) -> None:
+        """До координаты: x у горизонтальной трубы, y у вертикальной."""
+        self.go((v - self.y) * self.up if self.up else v - self.x)
+
+    def back(self, x: float) -> None:
+        """Труба влево до x."""
+        if x < self.x - 1e-9:
+            self.b.pipe([(x, self.y), (self.x, self.y)], self.sysm, self.dn, self.q, self.qf, self.note)
+            self.x = x
 
     def flow(self, q: float | None, qf: float | None = None, note: str = "") -> None:
         self.q, self.qf, self.note = q, qf, note
@@ -1207,7 +1374,7 @@ class Run:
     def tee(self, *after: Any) -> float:
         """Тройник; after — расход за ним: обычный, при пожаре, пояснение."""
         self.go(3)
-        x = self.x
+        x = self.x if not self.up else self.y
         if after:
             self.flow(*after)
         self.go(3)
@@ -1221,10 +1388,10 @@ class Run:
             self.sysm = then or self.sysm
         else:
             self.go(pad)
-            e.x, e.y = self.x, self.y
+            e.x, e.y, e.rot, e.line = self.x, self.y, 90 * self.up, self.chain
             e.params.setdefault("q", self.q or self.qf)
             out = self.b.put(e)
-            self.x += SYMS[e.block].length
+            self.skip(SYMS[e.block].length)
             self.sysm = then or self.sysm
             self.go(pad)
         self.extra(e.key)
@@ -1235,11 +1402,13 @@ class Run:
             self.go(2 * TAP)
         else:
             self.go(TAP)
-            e.x, e.y = self.x, self.y
+            e.x, e.y, e.line = self.x, self.y, self.chain
+            e.rot = -90 if self.up else 0                      # на стояке прибор стоит сбоку
             self.b.put(e)
             h = e.params.get("h")
             if e.block == "MANOMETR" and h is not None:
-                self.b.text(fmt(max(h, 0) / M_PER_MPA), self.x, self.y + 15.8, al="BC", key="p:" + e.key)
+                at = (self.x + 10, self.y + 5.6) if self.up else (self.x, self.y + 15.8)
+                self.b.text(fmt(max(h, 0) / M_PER_MPA), *at, al="BC", key="p:" + e.key)
             self.go(TAP)
         self.extra(e.key)
 

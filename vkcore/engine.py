@@ -541,7 +541,7 @@ class Calc:
     def fire_heads(self) -> None:
         """Требуемый напор ВПВ: для здания или для каждой зоны, если у зон свои пожарные насосы."""
         d, x, tu = self.d, self.r.x, self.d["tu"]
-        x.update(fire_pumped=False, fire_zones=[], fire_lines=1, fire_heads=0, fire_test=False)
+        x.update(fire_pumped=False, fire_zones=[], fire_lines=1, fire_heads=0, fire_test=False, fire_bypass=False)
         fr = d["fire"]
         if not fr["on"]:
             return
@@ -588,6 +588,7 @@ class Calc:
         if need and not x["fire_heads"]:
             self.check(WARN, "fire:heads", "Нет патрубков для пожарных машин", f"расход {fmt(q / LS, 1)} л/с", f"не менее двух при расходе больше {fmt(self.n.v('heads_q'), 0)} л/с", self.n.ref("heads_q"), "Поставьте галочку «Патрубки ГМ-80» или поясните решение.", "fire")
         x["fire_test"] = self.rules.on("fire_test", nm, "пожарная насосная")
+        x["fire_bypass"] = bool(fr["bypass"]) and x["fire_pumped"] and not x["reservoir"]
 
     def base_head(self, h_gar: float) -> tuple[float, float]:
         """(напор источника, отметка его привязки): сеть или резервуар с разрывом струи."""
@@ -855,7 +856,7 @@ class Calc:
         x["ps_bypass"] = bool(d["ps"]["bypass"]) and any(z.pumped for z in r.zones)
         if x["ps_bypass"] and x["reservoir"]:
             x["ps_bypass"] = False
-            self.check(WARN, "ps:bypass", "Обводная линия насосов не поставлена: перед ними резервуар с разрывом струи", "", "", "", "Вода из сети в обход резервуара — это прямой отбор. Выключите обводную линию.", "ps")
+            self.check(INFO, "ps:bypass", "Обводной линии вокруг насосов нет: перед ними резервуар с разрывом струи", "", "", "", "Вода из сети в обход резервуара — это прямой отбор.", "ps")
         for title, h, pn in x.get("pn_checks", []):
             if h > pn:
                 self.check(ERROR, "pn:" + title, f"{title}: давление выше PN оборудования или труб", fmt(h / M_PER_MPA, 2) + " МПа", fmt(pn / M_PER_MPA, 2) + " МПа", "ТЗ, п. 4.10", "Повысьте класс давления или измените зонирование.", "pref")

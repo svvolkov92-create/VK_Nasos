@@ -95,6 +95,15 @@ def tube(a: P3, b: P3, r: float, col: str, own: str, step: float = 0.45) -> list
     return out
 
 
+def shadow(a: flow.Run, b: flow.Run) -> bool:
+    """В плане куски лежат на одной линии и перекрываются."""
+    for k in (0, 1):
+        if max(abs(a.a[k] - b.a[k]), abs(a.b[k] - b.a[k]), abs(b.b[k] - b.a[k])) < 0.03:
+            (p, q), (s, t) = sorted((a.a[1 - k], a.b[1 - k])), sorted((b.a[1 - k], b.b[1 - k]))
+            return min(q, t) - max(p, s) > 0.1
+    return False
+
+
 def pipe_color(sysm: str) -> str:
     return COL.get(sys_layer(sysm), COL["VK_V0"])
 
@@ -122,6 +131,7 @@ class RoomView(QWidget):
         self.hover = ""
         self.pipes = True
         self.supports = True
+        self.walks = True                      # проходы и места обслуживания на полу
         self.measure = False
         self.points: list[P3] = []             # начатое измерение
         self.sizes: list[tuple[P3, P3]] = []
@@ -189,7 +199,7 @@ class RoomView(QWidget):
         now = monotonic()
         self.clock += min(now - self.ticked, 0.2)
         self.ticked = now
-        if self.paths:
+        if any(r.q > 0 for r, _ in self.paths):
             super().update()
 
     def showEvent(self, e: Any) -> None:
@@ -443,11 +453,10 @@ class RoomView(QWidget):
 
     # ---------------------------------------------------------------- поток
     def seen(self) -> list[tuple[flow.Run, list[bool]]]:
-        """Куски с водой и какие их места видны. В объёме ближние тела закрывают дальние стрелки; свой агрегат стрелок не прячет."""
-        wet = [(r, hypot(*self.lay(r))) for r in self.runs if r.q > 0]
-        wet = [(r, ln) for r, ln in wet if ln > 9]
-        if self.flat:
-            return [(r, [True]) for r, _ in wet]
+        """Куски труб и какие их места видны. В объёме ближние тела закрывают дальние стрелки; свой агрегат стрелок не прячет."""
+        wet = [(r, ln) for r in self.runs if (ln := hypot(*self.lay(r))) > 9]
+        if self.flat:                                        # в плане трубы лежат друг над другом: стрелки стоячей воды уступают текущей и верхней
+            return [(r, [True]) for r, _ in wet if r.q > 0 or not any(o is not r and shadow(o, r) and (o.q > 0 or o.a[2] > r.a[2] + 0.01) for o, _ in wet)]
         im = QImage(self.width(), self.height(), QImage.Format.Format_RGB32)      # в каждой точке — номер ближней грани
         im.fill(0)
         p = QPainter(im)
@@ -483,11 +492,23 @@ class RoomView(QWidget):
         return b.x() - a.x(), b.y() - a.y()
 
     def paint_flow(self, q: QPainter) -> None:
-        """Стрелки по ходу воды: чем больше скорость, тем быстрее бегут."""
+        """Белые стрелки — по ходу воды: чем больше скорость, тем быстрее бегут. Жёлтые стоят: воды сейчас нет, показано, куда она пойдёт."""
         if not self.paths:
             return
+        clear = QRegion(self.rect())
+        for b in self.pills:
+            clear -= QRegion(b.toAlignedRect())
+        q.setClipRegion(clear)
+        q.setBrush(Qt.BrushStyle.NoBrush)
+        for wet, pens in ((False, (("#5a3d00", 3.6), ("#ffd667", 1.7))), (True, (("#0b2a6b", 4.4), ("#ffffff", 2.0)))):
+            path = self.arrows([(r, vis) for r, vis in self.paths if (r.q > 0) == wet], wet and self.motion)
+            for col, w in pens:
+                q.setPen(QPen(QColor(col), w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                q.drawPath(path)
+
+    def arrows(self, paths: list[tuple[flow.Run, list[bool]]], run: bool) -> QPainterPath:
         path = QPainterPath()
-        for r, vis in self.paths:
+        for r, vis in paths:
             a = self.scr(r.a)
             dx, dy = self.lay(r)
             ln = hypot(dx, dy)
@@ -497,8 +518,8 @@ class RoomView(QWidget):
             f = max(ln / (self.k * sqrt(dot(sub(r.b, r.a), sub(r.b, r.a)))), 0.4)          # труба, уходящая вглубь, на экране короче
             gap = GAP * f
             h = min(max(r.r * self.k * 0.9, 3.6), 8.0)
-            s = (self.clock * min(max(r.v * PACE, 8.0), 150.0) * f + gap / 2) % gap
-            if ln < gap and not self.motion:
+            s = ((self.clock * min(max(r.v * PACE, 8.0), 150.0) * f if r.q > 0 else 0.0) + gap / 2) % gap
+            if ln < gap and not run:
                 s = ln / 2
             while s < ln:
                 if h * 0.5 < s < ln - h * 0.5 and vis[min(int(s / ln * len(vis)), len(vis) - 1)]:
@@ -508,14 +529,7 @@ class RoomView(QWidget):
                     path.lineTo(x + dx * h * 0.55, y + dy * h * 0.55)
                     path.lineTo(bx + dy * h, by - dx * h)
                 s += gap
-        clear = QRegion(self.rect())
-        for b in self.pills:
-            clear -= QRegion(b.toAlignedRect())
-        q.setClipRegion(clear)
-        q.setBrush(Qt.BrushStyle.NoBrush)
-        for col, w in (("#0b2a6b", 4.4), ("#ffffff", 2.0)):
-            q.setPen(QPen(QColor(col), w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-            q.drawPath(path)
+        return path
 
     def poly(self, ps: list[P3]) -> QPolygonF:
         return QPolygonF([self.scr(p) for p in ps])
@@ -528,6 +542,21 @@ class RoomView(QWidget):
         q.setPen(QPen(line, 1))
         q.setBrush(floor)
         q.drawPolygon(self.poly([(0, 0, 0), (pl.l, 0, 0), (pl.l, pl.w, 0), (0, pl.w, 0)]))
+        if self.walks and pl.walk:                            # зелёное — куда можно дойти от двери проходом нормальной ширины
+            q.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            q.setPen(Qt.PenStyle.NoPen)
+            q.setBrush(QColor("#dff0dd" if not C.dark else "#2a3a2c"))
+            for x0, y0, x1, y1 in pl.walk.rows:
+                q.drawPolygon(self.poly([(x0, y0, 0), (x1, y0, 0), (x1, y1, 0), (x0, y1, 0)]))
+            q.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            for z in pl.walk.zones:                           # место перед агрегатом, откуда его обслуживают
+                x0, y0, x1, y1 = z.rect
+                col = QColor(C.OK if z.ok else C.ERR)
+                q.setPen(QPen(col, 1.1 if z.ok else 1.8, Qt.PenStyle.DashLine))
+                col.setAlpha(0 if z.ok else 46)
+                q.setBrush(col)
+                q.drawPolygon(self.poly([(x0, y0, 0), (x1, y0, 0), (x1, y1, 0), (x0, y1, 0)]))
+            q.setPen(QPen(line, 1))
         for i in range(1, int(pl.l + 0.99)):
             q.drawLine(self.scr((i, 0, 0)), self.scr((i, pl.w, 0)))
         for i in range(1, int(pl.w + 0.99)):

@@ -7,11 +7,11 @@ from math import ceil
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
-from vkcore import docs, gaps, paste, water, zoning
+from vkcore import docs, gaps, paste, water, water_forms, zoning
 from vkcore.schema import CONS, CONS_NORM, FIRE_ZONE, GROUPS, READY_ZONE, SEG, ZONE, F, fire_by_zones, new_zone
 from vkcore.units import LS, M3H, M_PER_MPA, fmt
 
@@ -38,7 +38,6 @@ def clear(lay: Any) -> None:
 
 def fit(t: Table) -> None:
     """Таблица без своей прокрутки: высота по строкам."""
-    t.resizeRowsToContents()
     t.setFixedHeight(t.horizontalHeader().height() + sum(t.rowHeight(i) for i in range(t.rowCount())) + 14)
 
 
@@ -96,8 +95,9 @@ class ConsumersPage(Page):
         v.setContentsMargins(16, 12, 16, 14)
         top = QHBoxLayout()
         top.addWidget(label("Расчётные расходы воды", "h2"), 1)
-        top.addWidget(button("Выгрузить в Word…", lambda: self.save("docx")))
-        top.addWidget(button("Выгрузить в Excel…", lambda: self.save("xlsx")))
+        top.addWidget(button("Расчёт расходов, Word…", lambda: self.save("flows")))
+        top.addWidget(button("Баланс, Word…", lambda: self.save("balance")))
+        top.addWidget(button("Оба, Excel…", lambda: self.save("xlsx")))
         v.addLayout(top)
         self.warn = label("", "", True)
         v.addWidget(self.warn)
@@ -110,6 +110,7 @@ class ConsumersPage(Page):
             h.setFixedHeight(46)
             h.setSectionResizeMode(0, h.ResizeMode.Stretch)
             t.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            t.verticalHeader().sectionResized.connect(lambda *_, t=t: QTimer.singleShot(0, t, lambda: fit(t)))          # строки растут, когда страницу показали и стала известна ширина столбцов
         v.addWidget(self.t_flow)
         v.addWidget(label("Баланс водопотребления и водоотведения", "h2"))
         v.addWidget(self.t_bal)
@@ -276,14 +277,15 @@ class ConsumersPage(Page):
     def save(self, kind: str) -> None:
         self.st.flush()
         r, p = self.st.result, self.st.project.on(self.st.result.data)
-        s, _ = QFileDialog.getSaveFileName(self, "Расчёт потребителей", f"{docs.safe(self.st.project.data['obj']['code'] or 'Расчёт потребителей')} расходы воды.{kind}", "Word (*.docx)" if kind == "docx" else "Excel (*.xlsx)")
+        name, ext = docs.WATER_FILES.get(kind, "Расчёт расходов и баланс"), "xlsx" if kind == "xlsx" else "docx"
+        s, _ = QFileDialog.getSaveFileName(self, name, f"{docs.safe(self.st.project.data['obj']['code'] or '')} {name}.{ext}".strip(), "Excel (*.xlsx)" if ext == "xlsx" else "Word (*.docx)")
         if not s:
             return
         try:
-            if kind == "docx":
-                docs.water_docx(p, r, self.st.base / "templates", Path(s))
+            if ext == "docx":
+                water_forms.docx(water_forms.make(p, r.x["water"], kind), Path(s))
             else:
-                water.xlsx(r.x["water"], docs.water_title(p), Path(s))
+                water_forms.xlsx(p, r.x["water"], Path(s))
         except OSError as e:
             QMessageBox.critical(self, "Файл не записан", f"{s}: {e.strerror or e}")
             return

@@ -686,17 +686,17 @@ def test_families_page(env, win):
     def row(block):
         return next(a for a in s.fams.rows if a.f.block == block)
     row("KRAN").apply()
-    assert row("KRAN").f.done == 29
+    assert row("KRAN").f.done == 31
     a = row("ZATVOR_K")
     assert a.pick.count() > 2 and not a.b_clear.isEnabled()
     a.apply()
     a = row("ZATVOR_K")
     first = a.f.marks
-    assert a.f.done == 12 and len(first) == 1 and a.b_clear.isEnabled()
+    assert a.f.done == 13 and len(first) == 1 and a.b_clear.isEnabled()
     i = next(i for i in range(a.pick.count()) if a.pick.itemData(i)[0] not in ("*", first[0].split()[0]))
     a.pick.setCurrentIndex(i)
     a.apply()
-    assert row("ZATVOR_K").f.marks != first and row("KRAN").f.done == 29
+    assert row("ZATVOR_K").f.marks != first and row("KRAN").f.done == 31
     row("ZATVOR_K").wipe()
     assert row("ZATVOR_K").f.done == 0
     win.app.processEvents()
@@ -1050,13 +1050,13 @@ def test_room_inlet_goes_to_another_wall(env, win):
 def test_room_numbers_set_place_and_size(env, win):
     pg = room_page(env, win)
     pg.choose("fire")
-    type_in(pg.eds["x"], "1,5")
-    assert pg.pl.unit("fire").x != 1.5                          # ещё не дописано
+    type_in(pg.eds["x"], "3,5")
+    assert pg.pl.unit("fire").x != 3.5                          # ещё не дописано
     QTest.keyClick(pg.eds["x"].w, Qt.Key.Key_Return)
-    assert pg.pl.unit("fire").x == 1.5 and pg.eds["x"].w.text() == "1,5"
-    type_in(pg.eds["x"], "3,7")                                 # там уже стоят другие насосы
+    assert pg.pl.unit("fire").x == 3.5 and pg.eds["x"].w.text() == "3,5"
+    type_in(pg.eds["x"], "1,2")                                 # там уже стоят другие насосы
     QTest.keyClick(pg.eds["x"].w, Qt.Key.Key_Return)
-    assert pg.pl.unit("fire").x == 1.5 and pg.eds["x"].w.text() == "1,5" and "Сюда нельзя" in pg.hint.text()
+    assert pg.pl.unit("fire").x == 3.5 and pg.eds["x"].w.text() == "3,5" and "Сюда нельзя" in pg.hint.text()
     type_in(pg.eds["l"], "2")
     assert pg.pl.unit("fire").l == 2.0 and pg.b_def.isVisible()
     pg.default()
@@ -1089,7 +1089,7 @@ def test_room_is_measured_in_plan_and_3d(env, win):
     assert v.sizes == [((0.0, 6.0, 0.0), (0.0, 6.0, 3.0))]
     v.clear_sizes()
     u = pg.pl.unit("panel")                                    # точка на грани — на самой грани, а не «где-то в воздухе»
-    p, exact = v.snap(v.scr((4.5, 6.0, 1.5)))
+    p, exact = v.snap(v.scr((7.5, 6.0, 1.5)))
     assert exact or p[1] == pytest.approx(6.0, abs=0.7)
     assert u.placed
 
@@ -1106,14 +1106,11 @@ def test_room_3d_turns_and_drags_on_the_floor(env, win):
     v.look("iso")
     v.repaint()
     u = pg.pl.unit("fire")
-    own = next(f for f in reversed(v.drawn) if f[1] == "fire")
-    a = own[0].boundingRect().center()
-    if v.at(a) != "fire":
-        a = QPointF(*[sum(t) / own[0].count() for t in zip(*[(p.x(), p.y()) for p in own[0]], strict=True)])
+    a = next(c for f in reversed(v.drawn) if f[1] == "fire" and v.at(c := f[0].boundingRect().center()) == "fire")          # видимое место, не закрытое трубой
     was, g = (u.x, u.y), v.ground(a)
-    pull(v, a, v.scr((g[0] - 0.6, g[1], 0.0)))
+    pull(v, a, v.scr((g[0], g[1] + 0.6, 0.0)))
     u = pg.pl.unit("fire")
-    assert u.x == pytest.approx(was[0] - 0.6, abs=0.08) and u.y == pytest.approx(was[1], abs=0.08)
+    assert u.x == pytest.approx(was[0], abs=0.08) and u.y == pytest.approx(was[1] + 0.6, abs=0.08)
 
 
 def test_room_suggests_its_size(env, win):
@@ -1201,10 +1198,11 @@ def test_room_flow_switch(env, win):
     pg = room_page(env, win)
     v = pg.view
     assert v.flow == "norm" and v.paths and v.beat.isActive()
-    assert not any(r.own == "fire" for r, _ in v.paths)          # без пожара пожарные насосы стоят
+    mine = [r for r, _ in v.paths if r.own == "fire"]
+    assert mine and not any(r.q for r in mine)                   # без пожара пожарные насосы стоят, но направление видно
     pg.b_mode["fire"].click()
     v.repaint()
-    assert any(r.own == "fire" for r, _ in v.paths)
+    assert any(r.own == "fire" and r.q for r, _ in v.paths)
     a = QWidget.grab(v).toImage()
     v.clock += 0.2
     assert QWidget.grab(v).toImage() != a                        # стрелки сдвинулись

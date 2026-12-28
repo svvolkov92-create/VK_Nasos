@@ -57,6 +57,15 @@ def sym(name: str, title: str, gost: str, box: tuple[float, float, float, float]
     return s
 
 
+def tags(name: str, rot: int) -> list[tuple[str, float, float, float]]:
+    """Видимые атрибуты в осях блока. У повёрнутого прибора буквы и позиция всё равно стоят друг над другом внутри круга."""
+    ts = SYMS[name].tags
+    if not rot or len(ts) < 2:
+        return ts
+    x0, y0, s = sum(t[1] for t in ts) / len(ts), sum(t[2] for t in ts) / len(ts), 1 if rot > 0 else -1
+    return [(t, x0 + (y - y0) * s, y0, h) for t, _, y, h in ts]
+
+
 def ellipse(cx: float, cy: float, a: float, b: float, n: int = 24) -> list[Pt]:
     return [(round(cx + a * cos(2 * pi * i / n), 4), round(cy + b * sin(2 * pi * i / n), 4)) for i in range(n)]
 

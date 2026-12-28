@@ -22,9 +22,11 @@ HEAD = 1.9                                 # ниже труба поперёк 
 NEAR = 2.0                                 # до этого расстояния трубу можно вести низом
 MARGINS = (0.04, 0.003)                    # просвет между телами: желаемый и крайний
 LANE = 0.5                                 # ниже на ряд — только если это экономит больше: у головы трубам не место
+OPEN = 12.0                                # метр трубы поперёк прохода «стоит» столько: перешагивать её при обслуживании нельзя
+SIDE = 0.15                                # ближе к стене или агрегату труба прохода не занимает
 BEND = 0.35                                # поворот «стоит» столько метров трубы
 TRIES = 4                                  # сколько раз менять порядок прокладки
-CELLS = 4000                               # предел поиска обхода
+CELLS = 12000                              # предел поиска обхода
 Way = tuple[int, int, int]
 
 
@@ -114,7 +116,8 @@ class Router:
                     p = q
             got.setdefault(p, (abs(p[0] - b[0]) + abs(p[1] - b[1]) + 0.3 * abs(p[2] - b[2]), i))
         if not got:
-            return [(0, t.nodes[0].p)]
+            i = 1 if self.outside(t.nodes[0].p) else 0
+            return [(i, t.nodes[i].p)]
         return [(i, p) for p, (_, i) in sorted(got.items(), key=lambda v: v[1])[:5]]
 
     def outside(self, p: P3) -> bool:
@@ -135,7 +138,21 @@ class Router:
                 w = (wall[0], wall[1], e[2]) if wall else None
                 for c in dict.fromkeys(((b[0], a[1]), (a[0], b[1]))):
                     pts = tidy([a, (a[0], a[1], z), (*c, z), (b[0], b[1], z), e, *([w] if w else [])])
-                    yield cost(pts, j.r) + extra + 0.6 * g, at, a, pts
+                    yield cost(pts, j.r) + extra + 0.6 * g + OPEN * self.across(pts), at, a, pts
+
+    def across(self, pts: list[P3]) -> float:
+        """Сколько метров трубы лежит ниже головы посреди прохода: не у стены и не вплотную к агрегату."""
+        out = 0.0
+        for a, b in zip(pts, pts[1:], strict=False):
+            ln = abs(a[0] - b[0]) + abs(a[1] - b[1])
+            if a[2] >= HEAD or ln < 0.05:
+                continue
+            n = max(int(ln / 0.1), 1)
+            for i in range(n):
+                x, y = (a[k] + (b[k] - a[k]) * (i + 0.5) / n for k in (0, 1))
+                if min(x, y, self.pl.l - x, self.pl.w - y) > SIDE and not any(e.box[0] - SIDE < x < e.box[3] + SIDE and e.box[1] - SIDE < y < e.box[4] + SIDE for e, _ in self.units):
+                    out += ln / n
+        return out
 
     def direct(self, t: Tree, j: Job, m: float) -> tuple[int, P3, list[P3], int] | None:
         """Лучшая из простых трасс, которая ничего не задевает."""
@@ -299,6 +316,12 @@ class Router:
             p = self.end(j.root)
             assert p is not None
             t = self.trees[j.root] = Tree(j.root, j.sysm, [Node(rnd(p), arm=self.arm(j.root))])
+            o = self.pl.opening(j.root)
+            if o:                                            # узел учёта в другом месте: труба входит через стену, ветвиться в самой стене ей негде
+                own = [a for a in self.pl.links if a.a == j.root]
+                deep = 0.15 + max(self.rad(max(a.dn, a.trunk)) for a in own) * FIT
+                far = [{"S": q[1], "N": self.pl.w - q[1], "W": q[0], "E": self.pl.l - q[0]}[o.wall] for a in own if (q := self.end(a.b))]
+                t.nodes.append(Node(rnd(self.pl.point(o, min((v for v in far if deep - 0.03 <= v <= deep + 0.2), default=deep))), 0))          # на одной оси с патрубком: без колена в пару сантиметров
         got = None
         for m in MARGINS:
             got = self.direct(t, j, m)

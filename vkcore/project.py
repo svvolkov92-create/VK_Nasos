@@ -14,6 +14,11 @@ from .schema import FIELDS, new_data, new_zone, visible
 SET, ASSUMED = "задано", "допущение"
 
 
+def release(s: Any) -> tuple[int, ...]:
+    """«0.12.0» → (0, 12, 0); номера нет — самая старая."""
+    return tuple(int(a) for a in str(s or "0").split(".") if a.isdigit())
+
+
 class ProjectError(ValueError):
     pass
 
@@ -109,6 +114,9 @@ class Project:
                 p.data[g][k] = None
                 del p.meta[key]
         p.over = dict(raw.get("overrides", {}))
+        if release(raw.get("program")) < (0, 13):              # до 0.13 схема строилась рядами вниз, обводных линий вокруг насосов по умолчанию не было
+            raw = {**raw, "shifts": {k: v for k, v in raw.get("shifts", {}).items() if k.startswith("s:")}}
+            p.data["ps"]["bypass"] = True
         for attr in ("selection", "elements", "added", "shifts", "comments", "pipes", "issues", "tasks", "norms", "variants", "remarks", "fills", "layout", "summary"):
             setattr(p, attr, copy.deepcopy(raw.get(attr, getattr(p, attr))))
         return p

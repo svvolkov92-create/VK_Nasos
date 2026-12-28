@@ -119,9 +119,12 @@ def test_combined_with_sprinklers(env):
 # ------------------------------------------------------------------ хоз.-питьевые насосы
 def test_pump_bypass(env):
     p = env.load("two")
-    assert "zone0.bv" not in keys(env.run(p))                              # нормой не требуется — по умолчанию нет
+    assert {"zone0.bv", "zone0.bchk", "zone1.bv", "fire.bv", "fire.bchk"} <= keys(env.run(p))          # так принято в схемах мастерской
+    p.set("ps.bypass", False)
+    assert "zone0.bv" not in keys(env.run(p)) and "fire.bv" in keys(env.run(p))
+    p.set("fire.bypass", False)
+    assert "fire.bv" not in keys(env.run(p))
     p.set("ps.bypass", True)
-    assert {"zone0.bv", "zone0.bchk", "zone1.bv"} <= keys(env.run(p))
     p.set("tu.direct_ban", True)                                           # после резервуара напора ввода нет
     r = env.run(p)
     assert "zone0.bv" not in keys(r)

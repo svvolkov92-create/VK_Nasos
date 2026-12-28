@@ -75,10 +75,10 @@ def test_remarks_follow_the_scheme(env):
     m = next(m for m in s.mods if m.key == "zone1")
     b = remarks.add(p, s, "подпись", "ГИП", at=(m.rect[0] + 40, m.rect[1] + 10))
     assert (a["n"], b["n"], a["text"], b["mod"]) == (1, 2, "проверить настройку", "zone1")
-    y = remarks.point(s, b)[1]
+    x = remarks.point(s, b)[0]
     p.set("ps.n_work", 4)
     s2 = env.run(p).scheme
-    assert remarks.point(s2, b)[1] < y and remarks.where(s2, a).startswith("поз.")
+    assert remarks.point(s2, b)[0] > x and remarks.where(s2, a).startswith("поз.")
     p.set("fire.on", False)
     s3 = env.run(p).scheme
     assert remarks.point(s3, a) is None and "больше нет" in remarks.where(s3, a)

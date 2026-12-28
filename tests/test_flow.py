@@ -45,10 +45,23 @@ def test_idle_pumps_have_no_flow(env):
     for u in pl.units:
         if u.kind == "pumps":
             n = sum(t.kind in ("stage", "inline", "wet") for t in u.things)
-            busy = sum(1 for s in u.streams if s.a[1] != s.b[1])
+            busy = sum(1 for s in u.streams if s.a[1] != s.b[1] and s.qf)
             assert 0 < busy < n                              # резерв стоит
     assert not [s for s in pl.unit("fire").streams if s.q]          # без пожара пожарные насосы стоят
-    assert all(s.qf for s in pl.unit("fire").streams)
+    assert any(s.qf for s in pl.unit("fire").streams)
+
+
+def test_direction_is_shown_on_idle_pipes(env):
+    """Было: в обычном режиме на В2 стрелок не было вовсе. Направление известно и у стоячей воды: от насосов к выводам."""
+    _, pl = plan(env)
+    rs = flow.runs(pl, False)
+    b2 = [r for r in rs if r.sysm == "В2"]
+    assert b2 and all(r.q == 0 and "без пожара вода стоит" in r.idle or "запасная" in r.idle for r in b2)
+    for key in ("o:fire", "o2:fire"):
+        x, y, _ = pl.point(pl.opening(key))
+        assert any(abs(r.b[0] - x) + abs(r.b[1] - y) < 0.03 for r in b2), key          # кусок кончается в выводе, а не начинается в нём
+    on = [r for r in flow.runs(pl, True) if r.sysm == "В2"]
+    assert any(r.q > 0 and not r.idle for r in on) and [(r.a, r.b) for r in on] == [(r.a, r.b) for r in b2]
 
 
 def test_speed_and_hint(env):
@@ -56,7 +69,7 @@ def test_speed_and_hint(env):
     a = next(r for r in flow.runs(pl) if r.q and not r.own)
     assert a.v == pytest.approx(a.q / (3.14159265 / 4 * pl.fitter(pl).pipe(a.dn).d ** 2), rel=1e-6)
     assert "л/с" in a.text() and "м/с" in a.text()
-    assert "расхода нет" in next(r for r in flow.runs(pl) if not r.q).text()
+    assert "запасная линия" in next(r for r in flow.runs(pl) if not r.q and r.sysm == "В0").text()
 
 
 def test_details_stay_inside_collision_bodies(env):
@@ -80,7 +93,7 @@ def test_details_stay_inside_collision_bodies(env):
 
 @pytest.mark.parametrize("kind", sorted(mesh.FORMS))
 def test_every_part_has_a_shape(kind):
-    size = (0.6, 0.6, 1.2) if kind in ("tank", "panel", "res", "wt") else (0.1, 0.5, 0.9, 0.18, 0.24)
+    size = (0.6, 0.6, 1.2) if kind in ("tank", "panel", "res", "wt", "skid") else (0.1, 0.5, 0.9, 0.18, 0.24)
     for way in "xyz":
         for conn in ("flange", "thread"):
             fs = mesh.faces(room.Thing(kind, (0.0, 0.0, 0.0), way, 0.25, 50, conn, size=size), lambda q: q, "k")

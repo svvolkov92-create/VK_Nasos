@@ -130,7 +130,7 @@ def test_direct_zone_bypasses_reservoir(env):
     s = r.scheme
     assert not r.zones[0].pumped and r.zones[1].pumped and not overlaps(s)
     res, v = s.el("res"), s.el("zone0.v1")
-    feed = [g for g in s.segs if g.sysm == "В0" and len(g.pts) == 2 and g.pts[0][0] == g.pts[1][0] < res.x and min(a[1] for a in g.pts) == pytest.approx(v.y)]
+    feed = [g for g in s.segs if g.mod == "zone0" and g.pts[0][0] == g.pts[-1][0] < res.x and g.pts[0][1] == 0 and g.pts[-1][1] == pytest.approx(v.y)]
     assert feed, "труба к зоне 1 должна отходить левее резервуара"
     assert s.el("zone0.pg").params["h"] > 50
 
@@ -248,7 +248,9 @@ def test_scheme_fits_with_most_pumps(env):
         z["n"] = c["zone"] = n
         p.data["zones"].append(z)
         p.data["consumers"].append(c)
-        assert sheet.compose(p, env.run(p))[0].fmt.startswith("А0")
+        pg = sheet.compose(p, env.run(p))[0]
+        x0, y0, x1, y1 = pg.scheme.bounds()
+        assert x1 - x0 < pg.w - 25 and y1 - y0 < pg.h - 20
 
 
 def test_out_of_range_value_is_reported(env):
