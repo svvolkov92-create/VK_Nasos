@@ -25,6 +25,7 @@ from .pages_ref import DbPage, NormsPage, RulesPage
 from .pages_room import RoomPage
 from .pages_select import SelectPage
 from .pages_start import QuickPage
+from .panels import DISK, NIGHT, TANK, DiskPanel, NightPanel, TankPanel, rest
 from .papers_ui import PapersPage
 from .preview import Preview, SchemeWindow, fill_makers
 from .state import State
@@ -47,7 +48,7 @@ class Stack(QStackedWidget):
     """Ширину задаёт разделитель, а не самая широкая из скрытых страниц."""
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(430, 200)
+        return QSize(430 + 80 * (C.fs - 13), 200)            # крупному шрифту нужна страница шире
 
 
 class Window(QMainWindow):
@@ -180,8 +181,19 @@ class Window(QMainWindow):
 
         def form(*keys: str) -> Page:
             p = Page(G[keys[0]].title, SUBS.get(keys[0], ""))
+            inside = {"ps": (NIGHT + TANK, (NightPanel, TankPanel)), "fire": (DISK, (DiskPanel,))}          # эти поля стоят рядом со своими рисунками
+            names, panels = inside.get(keys[0], ((), ()))
             for k in keys:
-                p.box.addWidget(Form(st, G[k], len(keys) > 1))
+                p.box.addWidget(Form(st, rest(k, names), len(keys) > 1))
+            made = [a(st) for a in panels]
+            for w in made:
+                p.box.addWidget(w)
+            if made:
+                def fresh() -> None:
+                    for w in made:
+                        w.fresh()
+                p.live(st, fresh)
+                fresh()
             if keys[0] == "ps":
                 b = button("Сравнить варианты…", self.variants)
                 b.setToolTip("Разное число насосов, изготовитель, регулирование — числа рядом")
@@ -368,8 +380,12 @@ class Window(QMainWindow):
         self.sel.go(key)
 
     def apply_style(self) -> None:
-        apply(QApplication.instance(), self.st.cfg.get("theme", "light"), self.st.cfg.get("accent", "orange"))
+        apply(QApplication.instance(), self.st.cfg)
+        self.stack.updateGeometry()
         self.st.style += 1
+        self.preview.view.redraw()
+        if self.other:
+            self.other.view.redraw()
         self.redress()
         self.st.changed.emit()
 

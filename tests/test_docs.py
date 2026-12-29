@@ -89,7 +89,7 @@ def test_spec_xlsx(env, tmp_path):
     r = env.run(p)
     docs.spec_xlsx(p, r, tmp_path / "s.xlsx")
     rows = list(load_workbook(tmp_path / "s.xlsx").active.iter_rows(min_row=3, values_only=True))
-    assert sum(a[6] for a in rows if isinstance(a[6], int)) == sum(s.qty for s in r.scheme.spec)
+    assert sum(a[6] for a in rows if isinstance(a[6], int)) == sum(s.qty for s in r.scheme.spec) + sum(a.n for a in r.x["disks"])
     assert any(a[1] == "Труба стальная" and a[6] == 12.5 for a in rows)
 
 

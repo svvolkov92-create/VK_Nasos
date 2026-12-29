@@ -27,6 +27,7 @@ SIDE = 0.15                                # ближе к стене или а�
 BEND = 0.35                                # поворот «стоит» столько метров трубы
 TRIES = 4                                  # сколько раз менять порядок прокладки
 CELLS = 12000                              # предел поиска обхода
+QUICK = 1000                               # то же, пока агрегат тащат мышью
 Way = tuple[int, int, int]
 
 
@@ -55,25 +56,34 @@ class Router:
         self.lanes = [round(top - i * self.pitch, 3) for i in range(20) if top - i * self.pitch >= HEAD] or [round(max(top, big + 0.01), 3)]
         self.trees: dict[str, Tree] = {}
         self.laid: list[tuple[str, Body]] = []
-        self.tried = 0
+        self.tried, self.cells = 0, CELLS
 
     # ---------------------------------------------------------------- свободно ли
     def clear(self, a: P3, b: P3, r: float, m: float, tree: str, joint: P3 | None = None, stub: bool = False) -> bool:
         """Проходит ли кусок a–b. joint — точка врезки: труба, которой она принадлежит, не мешает. stub — кусок уходит в стену."""
-        pl, t = self.pl, Body("", "", a, b, r)
+        pl = self.pl
         for k, lim in enumerate((pl.l, pl.w, pl.h)):
-            lo, hi = min(a[k], b[k]), max(a[k], b[k])
+            lo, hi = (a[k], b[k]) if a[k] < b[k] else (b[k], a[k])
             if (lo < min(r, self.low[k]) - TOUCH or hi > lim - min(r, self.high[k]) + TOUCH) and not (stub and k < 2):
                 return False
+        t = Body("", "", a, b, r)
+        x0, y0, z0, x1, y1, z1 = t.box
+        x0, y0, z0, x1, y1, z1 = x0 - m, y0 - m, z0 - m, x1 + m, y1 + m, z1 + m
         if hit(t, self.door, m):
             return False
         for e, solids in self.units:
+            c = e.box
+            if x0 >= c[3] or c[0] >= x1 or y0 >= c[4] or c[1] >= y1 or z0 >= c[5] or c[2] >= z1:          # далеко: точная проверка не нужна, а таких большинство
+                continue
             if hit(t, e, m):                                 # у самого патрубка тело агрегата соединено с трубой, а не мешает ей
                 mine = [Body("", "", q, q, r) for k, q in self.ports if k == e.own and any(abs(q[0] - p[0]) + abs(q[1] - p[1]) + abs(q[2] - p[2]) < 0.005 for p in (a, b))]
                 gap = -TOUCH if mine else m
                 if any(hit(t, s, gap) and not any(hit(n, s, 0.0) for n in mine) for s in solids):
                     return False
         for own, s in self.laid:
+            c = s.box
+            if x0 >= c[3] or c[0] >= x1 or y0 >= c[4] or c[1] >= y1 or z0 >= c[5] or c[2] >= z1:
+                continue
             if own == tree and joint and touches(joint, s):
                 if along(t, s):
                     return False
@@ -218,6 +228,10 @@ class Router:
             best[key], root[key] = 0.0, (at, a)
             heappush(heap, (0.0, next(seq), 0.0, 0.0, key))
         seen: dict[Any, bool] = {}
+        left = [[abs(v - b[k]) for v in grid[k]] for k in range(3)]
+        turns = [[BEND if v > 0.002 else 0.0 for v in a] for a in left]
+        sides: list[tuple[int, int, Way]] = [(k, d, tuple(d if x == k else 0 for x in range(3))) for k in range(3) for d in (-1, 1)]      # type: ignore[misc]
+        sizes = [len(a) for a in grid]
         steps = 0
         while heap:
             _, _, c, run, key = heappop(heap)
@@ -233,38 +247,34 @@ class Router:
                 line = tidy([a, *reversed(pts[:-1]), *([wall] if wall else [])])      # type: ignore[list-item]
                 return (at, a, line, g) if self.good(line, r, m, j.root, (block[at, a], j.arm), wall, a) else None
             steps += 1
-            if steps > CELLS:
+            if steps > self.cells:
                 return None
-            p = tuple(grid[k][s[k]] for k in range(3))
-            for k in range(3):
-                for d in (-1, 1):
-                    i = s[k] + d
-                    if not 0 <= i < len(grid[k]):
-                        continue
-                    v: Way = tuple(d if x == k else 0 for x in range(3))      # type: ignore[assignment]
-                    if v == (-w[0], -w[1], -w[2]) and w != (0, 0, 0) or not turn and v != w:
-                        continue
-                    n = tuple(i if x == k else s[x] for x in range(3))
-                    if w == (0, 0, 0) and v in block[root[key]]:
-                        continue
-                    if n == goal and j.arm and j.arm == (-v[0], -v[1], -v[2]):
-                        continue
-                    q = tuple(grid[x][n[x]] for x in range(3))
-                    first = w == (0, 0, 0)
-                    ek: Any = (min(s, n), max(s, n), first)
-                    ok = seen.get(ek)
-                    if ok is None:
-                        ok = seen[ek] = self.clear(p, q, r, m, j.root, root[key][1] if first else None)      # type: ignore[index, arg-type]
-                    if not ok:
-                        continue
-                    ln = abs(p[k] - q[k])
-                    nc = c + ln * (3.0 if k < 2 and q[2] < HEAD else 1.0 + 0.2 * (self.lanes[0] - q[2]) if k < 2 and q[2] < self.lanes[0] else 1.0) + (BEND if w not in (v, (0, 0, 0)) else 0.0)
-                    long = (run if v == w else 0.0) + ln
-                    nk: Any = (n, v, long > 2 * r + 0.004)
-                    if nc < best.get(nk, 1e9) - 1e-9:
-                        best[nk], back[nk] = nc, key
-                        h = sum(abs(q[x] - b[x]) for x in range(3)) + BEND * (sum(abs(q[x] - b[x]) > 0.002 for x in range(3)) - 1)
-                        heappush(heap, (nc + max(h, 0.0), next(seq), nc, long, nk))
+            p: P3 = (grid[0][s[0]], grid[1][s[1]], grid[2][s[2]])
+            first, no = w == (0, 0, 0), (-w[0], -w[1], -w[2])
+            for k, d, v in sides:
+                i = s[k] + d
+                if not 0 <= i < sizes[k] or not turn and v != w or v == no:
+                    continue
+                if first and v in block[root[key]]:
+                    continue
+                n = (i, s[1], s[2]) if k == 0 else (s[0], i, s[2]) if k == 1 else (s[0], s[1], i)
+                if n == goal and j.arm and j.arm == (-v[0], -v[1], -v[2]):
+                    continue
+                ln = abs(p[k] - grid[k][i])
+                z = grid[2][n[2]]
+                nc = c + ln * (3.0 if k < 2 and z < HEAD else 1.0 + 0.2 * (self.lanes[0] - z) if k < 2 and z < self.lanes[0] else 1.0) + (0.0 if first or v == w else BEND)
+                long = (run if v == w else 0.0) + ln
+                nk: Any = (n, v, long > 2 * r + 0.004)
+                if nc >= best.get(nk, 1e9) - 1e-9:           # сначала дешёвое сравнение, потом проверка места
+                    continue
+                ek: Any = (s, n, first) if d > 0 else (n, s, first)
+                ok = seen.get(ek)
+                if ok is None:
+                    ok = seen[ek] = self.clear(p, (grid[0][n[0]], grid[1][n[1]], grid[2][n[2]]), r, m, j.root, root[key][1] if first else None)
+                if ok:
+                    best[nk], back[nk] = nc, key
+                    h = left[0][n[0]] + left[1][n[1]] + left[2][n[2]] + turns[0][n[0]] + turns[1][n[1]] + turns[2][n[2]] - BEND
+                    heappush(heap, (nc + max(h, 0.0), next(seq), nc, long, nk))
         return None
 
     # ---------------------------------------------------------------- все линии
@@ -296,7 +306,7 @@ class Router:
                 p = self.end(b)
                 assert p is not None
                 out.append(Job(k, a, ln.sysm, r, [(rnd(p), None, None)], self.arm(b), order.index(tag)))
-        return out
+        return sorted(out, key=lambda j: pl.links[j.k].b.startswith("tank:"))          # тонкая труба к баку обойдёт и так: главные — раньше
 
     def open(self, p: P3, j: Job, m: float, wall: P3 | None = None) -> bool:
         """Из точки есть куда идти."""

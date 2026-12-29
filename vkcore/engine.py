@@ -8,16 +8,16 @@ from itertools import combinations
 from typing import Any
 
 from . import flows as FL
+from . import house, reserve, water
 from . import hydraulics as HY
 from . import pumps as P
-from . import water
 from .equipdb import EquipDB
 from .gaps import Gap, complete, fix_for, page_of, shown
 from .norms import Norms, fire_height, interp, jet_height, jets_by_norm
 from .project import ASSUMED, Project
 from .result import ERROR, INFO, WARN, Check, FireZone, Option, Position, PumpGroup, Result, Step, Val, ZoneRes
 from .rules import Rules
-from .schema import FIELDS, FLOOR_PRV, fire_by_zones, visible
+from .schema import FIELDS, FLOOR_PRV, active, fire_by_zones, visible
 from .select import ZONE as REC_ZONE
 from .select import meter_option, off_zone, pump_curve, pump_option, statuses
 from .units import LS, M3H, M_PER_MPA, elev, fmt, ranges, sig
@@ -79,7 +79,7 @@ class Calc:
             self.check(ERROR, f"in:zone{i}.n", "Номера зон повторяются", str(numbers[i]), "", "", "Дайте зонам разные номера.", "zones")
         for key, m in self.p.meta.items():
             f = FIELDS.get(key)
-            if f and m.get("status") == ASSUMED and visible(f, d) and f.kind != "text":
+            if f and m.get("status") == ASSUMED and active(f, d) and f.kind != "text":
                 r.x.setdefault("assumptions", []).append(key)
 
     # ---------------------------------------------------------------- 4.1 расходы
@@ -371,6 +371,12 @@ class Calc:
     # ---------------------------------------------------------------- 4.4 напоры зон
     def net_loss(self, z: dict, s: str) -> float:
         segs = [a for a in z.get("segments", []) if a["sys"] == s]
+        net = self.r.x["house"].get((self.d["zones"].index(z), SYS[s])) if self.d["net"]["on"] else None
+        if not segs and net:
+            self.step("Сеть дома", f"Зона {z['n']}, {SYS[s]}: потери до диктующего прибора, эт. {net.f2}", "q = 5·q₀·α(NP_уч); Δh = Σ λ·L/d·(1 + k_м)·v²/2g", house.text(net), f"{fmt(net.total)} м", self.n.ref("k_local_hh"),
+                      f"На участке до первого стояка расход увеличен на циркуляцию: K_cir = {fmt(net.k_cir)} ({self.n.ref('kcir')})." if net.k_cir else "")
+            self.house_speed(net, f"Зона {z['n']}, {SYS[s]}", self.d["net"]["v"])
+            return self.val(f"zone{net.zone}:net_{s}", f"Зона {z['n']}", f"Потери в сети, {SYS[s]}", "head", net.total)
         if not segs:
             return float(z["h_c" if s == "c" else "h_h"] or 0)
         total = 0.0
@@ -387,6 +393,44 @@ class Calc:
             self.speed_check(f"Зона {z['n']}, участок {k}", pp[-1], a["q"], self.n.v("v_pressure"))
         return total
 
+    def house_speed(self, net: house.Net, where: str, vmax: float) -> None:
+        bad = [s for s in net.segs if s.pipe and s.v > vmax * 1.0001]
+        if bad:
+            self.check(WARN, f"v:house:{net.zone}:{net.sysm}", f"{where}: скорость в сети выше предела", "; ".join(f"{s.name}: DN {s.pipe.dn:g}, {fmt(s.v)} м/с" for s in bad[:3] if s.pipe), f"{fmt(vmax)} м/с", self.n.ref("v_pressure"), "Увеличьте диаметр в таблице участков.", "zones")
+
+    def build_house(self) -> None:
+        """Участки до диктующих приборов. Считаются всегда — на странице «Зоны» видно, что выйдет; в напоры идут, только если это включено."""
+        d, r = self.d, self.r
+        on = bool(d["net"]["on"])
+        r.x["house"] = out = {}
+
+        def v(key: str) -> Any:                              # выключенный расчёт не числит нормы использованными
+            return self.n.v(key) if on else self.n.data[key]["value"]
+        if not self.db.items("pipe"):
+            return
+        z0 = d["bld"]["z_pump"] + (d["ps"]["axis"] or 0)
+        table, hot = v("alpha"), d["gvs"]["scheme"] == "closed"
+        q_cir = v("circ_beta") * d["gvs"]["q_ht"] / 1000 / (4.2 * (d["gvs"]["dt"] or v("circ_dt"))) * LS if hot and d["gvs"]["q_ht"] else 0.0
+
+        def pipes(mat: str) -> list[HY.Pipe]:
+            return self.pipes(mat) or [HY.pipe_from(a) for a in self.db.items("pipe")]
+        every = r.flows["hot"].q_s or 1.0
+        for zr in r.zones:
+            if zr.cold.q_s > 0:
+                out[(zr.idx, "В1")] = house.path(d, zr.idx, "В1", zr.cold, table, pipes, v, z0)
+            if hot and zr.hot.q_s > 0:
+                k = 0.0
+                if q_cir:                                    # доля циркуляции зоны — по её горячей воде
+                    share = q_cir * min(zr.hot.q_s / every, 1.0)
+                    tbl = v("kcir")
+                    k = interp([[0.0, tbl[0][1]], *tbl], zr.hot.q_s / share) if share else 0.0
+                out[(zr.idx, "Т3")] = house.path(d, zr.idx, "Т3", zr.hot, table, pipes, v, z0, (k, 0.0))
+        if d["fire"]["on"]:
+            by = fire_by_zones(d)
+            for i, z in enumerate(d["zones"] if by else [None]):
+                code = f"В2.{z['n']}" if z else "В2"
+                out[(i, code)] = house.fire_path(d, i, code, z["z_pk"] if z else d["fire"]["z_pk"], r.x["q_pk"], pipes, v, z0)
+
     def heads(self) -> None:
         d, x, r = self.d, self.r.x, self.r
         tu, ps = d["tu"], d["ps"]
@@ -394,6 +438,7 @@ class Calc:
         x["z_axis"] = z_axis
         x.update(dh_prv=0.0, dh_prv_f=0.0, cut=0.0, cut_f=0.0, prv_main=False)
         self.lost()
+        self.build_house()
         hmax = tu["h_max"] if tu["h_max"] is not None else tu["h_gar"]
         x["h_net_max"] = hmax
         x["h_in_max"] = hmax - (z_axis - tu["z_ref"])
@@ -515,7 +560,7 @@ class Calc:
         for zr, z in zip(r.zones, d["zones"], strict=True):
             zr.z_dev, zr.h_free, zr.reserve = z["z"], z["h_free"], z["reserve"]
             nm = f"Зона {z['n']}"
-            zr.h_net = self.net_loss(z, "c")
+            zr.h_net = zr.loss["c"] = self.net_loss(z, "c")
             hint = self.hint(f"zone{zr.idx}")
             common = up + hint + zr.dh_own
             zr.dh_common = common - x["cut"]                 # срезанное регулятором — не потери: с расходом не меняется
@@ -527,7 +572,7 @@ class Calc:
             self.step("Требуемые напоры", f"{nm}: требуемый напор, В1", f, txt.format(to="0", net=fmt(zr.h_net)), f"{fmt(zr.h_c)} м", self.n.ref("h_free"))
             zr.h_req, zr.lead = zr.h_c, "В1"
             if closed:
-                net = self.net_loss(z, "h")
+                net = zr.loss["h"] = self.net_loss(z, "h")
                 zr.h_t = self.val(f"zone{zr.idx}:h_t", nm, "Требуемый напор, Т3", "head", geo + common + d["gvs"]["dh_hx"] + zr.dh_gvs + net + z["h_free"])
                 self.step("Требуемые напоры", f"{nm}: требуемый напор, Т3", f, txt.format(to=fmt(d["gvs"]["dh_hx"] + zr.dh_gvs), net=fmt(net)), f"{fmt(zr.h_t)} м", self.n.ref("h_free"))
                 if zr.h_t > zr.h_c:
@@ -551,6 +596,12 @@ class Calc:
             fz = [FireZone("fire", "В2", "", fr["z_pk"], fr["z_low"], fr["h_net"])]
         x["fire_zones"] = fz
         rd = x["dh_prv_f"] + x["cut_f"]
+        for i, f in enumerate(fz):
+            net = x["house"].get((i, f.code)) if d["net"]["on"] and d["net"]["fire"] else None
+            if net:
+                self.step("Сеть дома", f"{f.code}: потери до диктующего ПК, эт. {net.f2}", "Δh = Σ λ·L/d·(1 + k_м)·v²/2g", house.text(net), f"{fmt(net.total)} м", self.n.ref("k_local_fire"), "Весь расход струй пропущен по одному пути — это запас.")
+                self.house_speed(net, f.code, self.n.v("v_fire"))
+                f.h_net = self.val("h_fire_net" + ("" if f.key == "fire" else ":" + f.key), "Пожаротушение", f"Потери в сети {f.code}", "head", net.total)
         for f in fz:
             hint = self.hint(f.key)
             lost = x["up_f"] + hint
@@ -800,9 +851,7 @@ class Calc:
         d = self.d["ps"]
         nm = f"Зона {zr.n}"
         if g.vfd:
-            g.tank_v = d["tank_v"]
-            if not g.tank_v:
-                self.check(INFO, f"zone{zr.idx}:tank", f"{nm}: объём бака не задан", "пусто", "данные изготовителя установки", "ТЗ, п. 4.9", "При частотном регулировании объём берут по рекомендации изготовителя.", "ps")
+            self.night(zr, g)
             return
         p_min, p_max = h_in + g.h + 10.33, h_in + g.h + (d["p_low"] or 10) + 10.33
         n, b = self.n.v("starts"), self.n.v("tank_b")
@@ -814,8 +863,114 @@ class Calc:
         self.step("Мембранный бак", f"{nm}: объём бака", "W = q_sp/(4n); V = W·B/(1 − A)", f"q_sp = {fmt(g.q / g.n_work / M3H, 1)} м³/ч; n = {fmt(n, 0)}; A = {fmt(p_min, 1)}/{fmt(p_max, 1)} = {fmt(p_min / p_max, 3)}; B = {fmt(b, 1)}",
                   f"W = {fmt(g.tank_w * 1000, 0)} л; V = {fmt(v * 1000, 0)} л", self.n.ref("tank_b"))
 
+    def night(self, zr: ZoneRes, g: PumpGroup) -> None:
+        """Наименьший расход зоны против наименьшей подачи насоса; чем закрыть разницу: сном с баком или малым насосом."""
+        d, x, nm = self.d["ps"], self.r.x, f"Зона {zr.n}"
+        key, sec = f"zone{zr.idx}", "Работа насосов ночью"
+        fl = zr.tot if self.d["gvs"]["scheme"] != "open" else zr.cold
+        base = [a.tot if self.d["gvs"]["scheme"] != "open" else a.cold for a in self.r.zones]
+        every = sum(a.q_t for a in base)
+        q = x["q_min"] * (fl.q_t / every if every else zr.q / sum(a.q for a in self.r.zones))      # доля зоны в наименьшем расходе здания
+        q = self.val(f"{key}:q_night", nm, "Минимальный часовой расход", "flow_h", q, 3)
+        rec = zr.pos.chosen.rec if zr.pos and zr.pos.chosen else {}
+        nom = (rec.get("q") or g.q / g.n_work / M3H) * M3H
+        curve = pump_curve(rec) if rec else None
+        low = d["q_low"] or (rec["qlow"] * M3H if rec.get("qlow") else None)
+        ratio = 1.0
+        if curve:                                              # обороты, при которых насос держит напор на ночном расходе
+            ratio = min(max(g.h / P.shutoff(curve), 0.0) ** 0.5, 1.0)
+        n = zr.night = reserve.Night(q, low if low is not None else self.n.v("pump_qmin") * nom * ratio, max(min((a for a, _ in rec.get("qh") or [] if a > 0), default=nom / M3H / 2) * M3H, 2 * q), ratio, low is not None, d["night"], out=zr.h_out, starts=d["starts"] or self.n.v("starts"), b=self.n.v("tank_b"))
+        n.spare = zr.h_net                                     # потери в сети и теплообменнике ночью близки к нулю
+        n.drop = d["night_drop"] or min(self.n.v("night_drop"), max(round(n.spare - 0.05, 1), 1.0))
+        g.tank_v = d["tank_v"]
+        self.step(sec, f"{g.title}: наименьшая подача насоса", "Q_min по паспорту" if n.known else "Q_min = k·Q_ном·n", "задана" if n.known else f"{fmt(self.n.v('pump_qmin') * 100, 0)} %·{fmt(nom / M3H, 1)} м³/ч·{fmt(ratio)}", f"{fmt(n.q_low / M3H)} м³/ч; ночью нужно {fmt(q / M3H, 3)} м³/ч", "" if n.known else self.n.ref("pump_qmin"),
+                  "" if n.known else "Доля номинальной подачи — допущение. Наименьшую подачу подтверждает изготовитель насоса.")
+        if not n.bad:
+            return
+        fact, lim = f"{fmt(q / M3H)} м³/ч", f"не меньше {fmt(n.q_low / M3H)} м³/ч" + ("" if n.known else " (допущение)")
+        if n.way == "none":
+            self.check(WARN, f"{key}:night", f"{nm}: ночью насос работает на недопустимо малой подаче", fact, lim, "", "Выберите режим сна с баком или малый ночной насос, иначе приложите подтверждение изготовителя.", "ps")
+            return
+        if n.way == "small":
+            zr.small = self.small_pump(zr, g, n)
+            return
+        reserve.tank(n)
+        n.v = self.val(f"{key}:tank", nm, "Объём бака для ночного режима, не меньше", "volume_l", n.v, 0)
+        self.step(sec, f"{g.title}: бак для режима сна", "W = q·(1 − q/q_нап)/n; V = W·B/(1 − A)", f"q = {fmt(q / M3H, 3)}; q_нап = {fmt(n.q_fill / M3H, 1)} м³/ч; n = {fmt(n.starts, 0)}; A = {fmt(n.on + reserve.ATM, 1)}/{fmt(n.out + reserve.ATM, 1)}; B = {fmt(n.b, 1)}", f"W = {fmt(n.w * 1000, 0)} л; V = {fmt(n.v * 1000, 0)} л", self.n.ref("tank_b"),
+                  f"Насос включается при {fmt(n.on / M_PER_MPA)} МПа, отключается при {fmt(n.out / M_PER_MPA)} МПа. Давление падает не больше, чем на потери в сети, которых ночью нет: {fmt(n.spare, 1)} м.")
+        if g.tank_v is None:
+            g.tank_v, g.tank_w = min((a["v"] / 1000 for a in self.db.items("tank") if a.get("v") and a["v"] / 1000 >= n.v - 1e-9), default=n.v), n.w          # ближайший больший из базы
+        elif g.tank_v < n.v - 1e-6:
+            self.check(WARN, f"{key}:tank", f"{nm}: бак меньше, чем нужно ночью", f"{fmt(g.tank_v * 1000, 0)} л", f"{fmt(n.v * 1000, 0)} л при {fmt(n.starts, 0)} включениях в час", self.n.ref("tank_b"), "Очистите объём бака: программа возьмёт расчётный. Или разрешите больше включений.", "ps")
+        if n.drop > n.spare + 1e-6:
+            self.check(WARN, f"{key}:drop", f"{nm}: ночью верхним приборам не хватит напора", f"падение {fmt(n.drop, 1)} м", f"не больше {fmt(n.spare, 1)} м", "", "Уменьшите «Падение давления ночью».", "ps")
+        self.check(INFO, f"{key}:sleep", f"{nm}: ночью насосы уходят в сон, воду держит бак {fmt(g.tank_v * 1000, 0)} л", fact, lim, self.n.ref("starts"), "Включение и отключение — в карте настроек.", "ps")
+
+    def small_pump(self, zr: ZoneRes, main: PumpGroup, n: reserve.Night) -> PumpGroup:
+        """Малый насос на ночной расход вместо режима сна."""
+        key, q = f"night{zr.idx}", max(2 * n.q, 1.0 * M3H)
+        g = PumpGroup(key, main.sysm, f"Ночной насос {main.sysm}", q, main.h, 1, 0, P.System(main.h, 0.0), True, t=main.t)
+        self.step("Работа насосов ночью", f"{main.sysm}: малый ночной насос", "q = 2·q_мин, не меньше 1 м³/ч; H = H_нас", f"2·{fmt(n.q / M3H, 3)}", f"q = {fmt(q / M3H, 1)} м³/ч; H = {fmt(main.h, 1)} м")
+        pos = Position(key, "pump", g.title, {"q": q, "h": g.h, "n_work": 1, "n_res": 0})
+        top = self.r.x["h_in_max"] if not self.r.x["reservoir"] else 0.0
+        ch = self.finish(pos, [pump_option(a, g, top) for a in self.db.items("pump") if a.get("series") != "RW"], lambda a: pump_option(a, g, top), self.d["pref"]["pump"])
+        if ch is None:
+            self.check(WARN, key + ":nopump", f"{g.title}: в базе нет подходящего", f"{fmt(q / M3H, 1)} м³/ч; {fmt(g.h, 1)} м", "", "", "Запросите подбор или возьмите режим сна с баком.", "select")
+        else:
+            g.p_motor, g.point = ch.rec.get("n"), ch.metrics.get("point")
+            g.dead = P.shutoff(pump_curve(ch.rec) or [[0, g.h]])
+            if not ch.ok:
+                self.check(WARN, key + ":bad", f"{g.title}: {ch.rec['model']} не подходит", "; ".join(ch.reasons), "", "", "Выберите другой насос.", "select")
+        g.branch = g.suction = g.pressure = self.pick(self.d["pref"]["mat"], q, self.n.v("v_pressure"), g.title)
+        self.r.groups.append(g)
+        return g
+
+    def tank_room(self) -> None:
+        """Объём и размеры приёмного резервуара."""
+        d, x, ps, tu = self.d, self.r.x, self.d["ps"], self.d["tu"]
+        zs = [z for z in self.r.zones if z.pumped]
+        whole = len(zs) == len(self.r.zones)                   # зоны на напоре сети воду из резервуара не берут
+        fl = [(z.tot if d["gvs"]["scheme"] != "open" else z.cold) for z in zs]
+        q_t = x["q_in_t"] if whole else sum(f.q_t or f.q_hr / 2 for f in fl)
+        q_hr = x["q_in_hr"] if whole else sum(z.q_hr for z in zs)
+        fill = ps["res_fill"] or tu["q_hr"] or tu["q_day"] or q_t * 1.2
+        hours = ps["res_hours"] or self.n.v("fire_hours") * 3600
+        t = reserve.Tank(q_t, max(q_hr, q_t), fill, n=ps["res_n"] or 2, level=ps["res_level"] or 1.6, width=ps["res_w"] or 2.0)
+        sec, fire = "Резервуар", 0.0
+        if x["fire_pumped"]:
+            aupt = d["aupt"]["q"] * d["aupt"]["time"] if d["aupt"]["on"] and d["fire"]["system"] == "aupt" else 0.0
+            fire = max(x["q_pk"] * hours + aupt - (fill * hours if ps["res_top"] else 0.0), 0.0)
+        x["tank"] = reserve.reservoir(t, fire, self.n.v("starts_open"), self.n.v("tank_b_open"))
+        if q_t:
+            kmax, k = t.q_hr / t.q_t, t.fill / t.q_t
+            self.step(sec, "Регулирующий объём", "φ = 1 − K_п + (K − 1)·(K_п/K)^(K/(K−1)); W = φ·24·q_ср" if k < kmax else "W = q/(4n)", f"K = {fmt(kmax)}; K_п = {fmt(max(k, 1.0))}; φ = {fmt(t.phi, 3)}; q_ср = {fmt(t.q_t / M3H)} м³/ч", f"{fmt(t.w, 1)} м³", "СП 30.13330.2020, п. 14.8, 14.9", "Формула сверена с таблицей прил. Д при K = 2; 2,5; 3.")
+        if fire:
+            self.step(sec, "Пожарный запас", "W₁ = q_ВПВ·t" + (" − q_сети·t" if ps["res_top"] else ""), f"{fmt(x['q_pk'] / LS, 1)} л/с·{fmt(hours / 3600, 1)} ч", f"{fmt(fire, 1)} м³", self.n.ref("fire_hours"))
+        self.step(sec, "Объём и размеры", "V = B·W + W₁", f"{fmt(self.n.v('tank_b_open'), 1)}·{fmt(t.w, 1)} + {fmt(fire, 1)}", f"{fmt(t.v, 1)} м³: {t.text}", self.n.ref("tank_b_open"))
+        if not t.enough:
+            self.check(ERROR, "res:fill", "Сеть не успевает наполнять резервуар", fmt(fill / M3H) + " м³/ч", f"не меньше {fmt(q_t / M3H)} м³/ч", "СП 30.13330.2020, п. 14.9", "Уточните расход, который даёт сеть, или запросите больший по ТУ.", "ps")
+        if t.hours > self.n.v("water_age"):
+            self.check(WARN, "res:age", "Вода в резервуаре застаивается", f"обмен за {fmt(t.hours, 0)} ч", f"{fmt(self.n.v('water_age'), 0)} ч", self.n.ref("water_age"), "Уменьшите пожарный запас: подтвердите пополнение во время пожара или отделите пожарный резервуар.", "ps")
+        self.check(INFO, "res:volume", f"Резервуар: {t.text}", f"всего {fmt(t.v, 1)} м³", "", "СП 30.13330.2020, раздел 14", "На плане помещения он условный. Размеры и массу программа отдаёт в задания АР и КР.", "ps")
+
+    def disks(self) -> None:
+        """Отверстия диафрагм у пожарных кранов с избытком давления."""
+        d, x, fr = self.d, self.r.x, self.d["fire"]
+        rows = x.get("pk_rows", [])
+        x["disks"] = []
+        if not (fr["on"] and fr["cut"] == "disk" and any(a["over"] for a in rows)):
+            return
+        one = fr["n_floor"] or (max(-(-fr["n_pk"] // max(d["bld"]["floors"], 1)), 1) if fr["n_pk"] else fr["jets"])
+        lim = self.n.v("pk_h_max") * M_PER_MPA
+        out = x["disks"] = reserve.disks(rows, x["h_pk"], lim, float(fr["dn"]), fr["q_jet"], fr["disk_n"] or int(self.n.v("disk_floors")), lambda n: n * one)
+        x["disk_note"] = "" if fr["n_floor"] else f"принято по {one} ПК на этаже"
+        for a in out:
+            self.step("Внутренний противопожарный водопровод", f"Диафрагмы {a.code}, эт. {ranges(a.floors)}", "Δh = ζ·v²/2g; ζ = (1 − f + 0,707·√(1 − f))²/f²; f = (d/D)²", f"D = {fmt(fr['dn'], 0)} мм; q = {fmt(fr['q_jet'] / LS, 1)} л/с; гасить не больше {fmt(a.dh + a.left[0] - x['h_pk'], 1)} м", f"d = {fmt(a.d, 1)} мм, гасит {fmt(a.dh, 1)} м, у кранов остаётся {fmt(a.left[0] / M_PER_MPA)}–{fmt(a.left[1] / M_PER_MPA)} МПа", "СП 10.13130.2020, п. 7.5, прил. Б",
+                      "Отверстие — по верхнему этажу группы. Формула сверена с номограммой прил. Б в двух точках.")
+
     def plan(self, pl: Any, text: Any) -> None:
         """Что расчёт взял из плана помещения и что плану мешает."""
+        from .room import approved
         d, x = self.d, self.r.x
         known = bool(d["room"]["l"] and d["room"]["w"])
         if known and d["ps"]["h_int"] is None:
@@ -829,6 +984,8 @@ class Calc:
         bad = [a for a in pl.problems if a.level == "norm"]
         if bad and (known or d["room"]["sheet"]):
             self.check(WARN, "room:pass", f"План размещения: нарушено проходов — {len(bad)}", bad[0].text, "", bad[0].ref, "Передвиньте агрегаты на плане или измените размеры помещения.", "room")
+        if known and d["room"]["bom"] and pl.bom and not approved(self.p, pl):
+            self.check(INFO, "room:draft", "План не утверждён: трубы, фитинги и крепления в спецификации — предварительные", "", "", "", "Посмотрите план на странице «Помещение» и утвердите его.", "room")
         if known and d["room"]["bom"] and self.p.pipes:
             self.check(WARN, "room:pipes", "Трубы посчитаны по плану и ещё вписаны вручную", f"вручную: {len(self.p.pipes)}", "", "", "Удалите ручные строки на странице «Документы» или снимите галочку «Трубы, фитинги и крепления по плану».", "room")
 
@@ -944,7 +1101,11 @@ class Calc:
                 if fr["cut"] == "prv":
                     self.check(INFO, f.key + ":diaphragm", f"{who} у ПК выше предела — предусмотрены регуляторы, эт. {ranges([a['floor'] for a in over])}", what, fmt(self.n.v("pk_h_max"), 2) + " МПа", self.n.ref("pk_h_max"), "Ставятся между клапаном и головкой.", "fire")
                 else:
-                    self.check(WARN, f.key + ":diaphragm", f"{who} у ПК выше предела на {len(over)} этажах — нужны диафрагмы", what, fmt(self.n.v("pk_h_max"), 2) + " МПа", self.n.ref("pk_h_max"), "Гасимый напор по этажам — в отчёте. Методику подбора отверстий передаёт заказчик (ТЗ, п. 4.7). Вместо диафрагм можно выбрать регуляторы давления.", "fire")
+                    self.disks()
+                    mine = [a for a in x["disks"] if a.code == f.code]
+                    self.check(INFO, f.key + ":diaphragm", f"{who} у ПК выше предела — предусмотрены диафрагмы: " + "; ".join(f"эт. {ranges(a.floors)} — {fmt(a.d, 1)} мм" for a in mine), what, fmt(self.n.v("pk_h_max"), 2) + " МПа", self.n.ref("pk_h_max"), "Диаметр отверстия — в спецификации и карте настроек. Вместо диафрагм можно выбрать регуляторы давления.", "fire")
+                    if any(a.left[1] > lim + 1e-6 for a in mine):
+                        self.check(WARN, f.key + ":disk", f"{f.code}: диафрагма не снижает давление до предела", fmt(max(a.left[1] for a in mine) / M_PER_MPA) + " МПа", fmt(self.n.v("pk_h_max"), 2) + " МПа", self.n.ref("pk_h_max"), "Выберите регуляторы давления.", "fire")
             if g:
                 key = "fire_static_joint" if fr["system"] == "joint" else "fire_static_sep"
                 stat = self.fire_static(f) + x["z_axis"] - f.z_low
@@ -1017,16 +1178,14 @@ class Calc:
         if d["wt"]["on"] and not d["wt"]["q_wash"]:
             self.check(INFO, "wt:wash", "Расход промывки водоподготовки не задан", "пусто", "", "", "Нужен для задания НК.", "wt")
         if x["reservoir"]:
-            self.check(WARN, "res:volume", "Объём резервуара программа не считает", "не рассчитан", "", "СП 30.13330.2020, раздел 14", "Определите регулирующий и пожарный объём отдельным расчётом.", "tu")
+            self.tank_room()
         if x.get("no_pn"):
             self.check(WARN, "pump:pn0", "В базе не указано рабочее давление насосов", "; ".join(f"{t}: до {fmt(h / M_PER_MPA, 2)} МПа" for t, h in x["no_pn"]), "PN корпуса и фланцев", "ТЗ, п. 4.10", "Уточните у изготовителя исполнение по давлению. Расчёт принял PN16.", "select")
         un = self.r.x.get("unverified_equipment", [])
         if un:
             self.check(WARN, "db:unverified", f"Использованы непроверенные записи базы: {len(un)}", ", ".join(sorted(set(un))), "«проверено»", "ТЗ, раздел 5", "Сверьте с каталогом и отметьте запись в базе.", "db")
-        bad = self.n.unverified()
-        if bad:
-            self.check(WARN, "norms:unverified", f"Использованы не сверенные нормы: {len(bad)}", "; ".join(self.n.data[k]["title"] for k in bad[:4]) + (" и др." if len(bad) > 4 else ""), "«проверено»", "ТЗ, раздел 4", "Сверьте значения с действующей редакцией и отметьте в справочнике.", "norms")
         for key in x.get("assumptions", []):
+            self.r.x.setdefault("show", {})[key] = self.show(key)
             self.check(INFO, "as:" + key, f"Допущение: {FIELDS[key].title}", self.show(key), "", "", "Подтвердите значение или впишите своё.", key.split(".")[0])
         for v in self.r.vals:
             if v.manual:
@@ -1121,12 +1280,34 @@ def once(p: Project, gaps: list[Gap], norms: Norms, db: EquipDB, rules: Rules, h
     return c
 
 
+def auto(r: Result, norms: Norms) -> dict[str, str]:
+    """Что расчёт взял вместо пустых полей, о которых нет замечаний: для подсказки в самом поле."""
+    d, x = r.data, r.x
+    assert d is not None
+    out = {"net.ff": fmt(d["net"]["ff"], 0), "net.nr": fmt(d["net"]["nr"], 0), "ps.starts": fmt(norms.data["starts"]["value"], 0), "fire.disk_n": fmt(norms.data["disk_floors"]["value"], 0)}
+    ns = [(z.night, z.group) for z in r.zones if z.night and z.group]
+    if ns:
+        out["ps.q_low"] = " и ".join(dict.fromkeys(fmt(n.q_low / M3H) for n, _ in ns)) + " м³/ч"
+        out["ps.night_drop"] = " и ".join(dict.fromkeys(fmt(n.drop, 1) for n, _ in ns)) + " м"
+        tanks = [fmt(g.tank_v * 1000, 0) for _, g in ns if g.tank_v]
+        if tanks:
+            out["ps.tank_v"] = " и ".join(dict.fromkeys(tanks))
+    t = x.get("tank")
+    if t:
+        out |= {"ps.res_fill": f"{fmt(t.fill / M3H)} м³/ч", "ps.res_hours": f"{fmt(norms.data['fire_hours']['value'], 0)} ч", "ps.res_n": str(t.n), "ps.res_level": f"{fmt(t.level, 1)} м", "ps.res_w": f"{fmt(t.width, 1)} м"}
+    if x.get("disks"):
+        out["fire.n_floor"] = fmt(x["disks"][0].n / len(x["disks"][0].floors), 0)
+    return out
+
+
 def finish(c: Calc, src: Project, norms: Norms, rules: Rules) -> Result:
     for title, why in rules.broken.items():
         c.check(ERROR, "rules:" + title, f"Правило «{title}» не прочитано", why, "правило пропущено", "ТЗ, п. 6.2", "Исправьте условие в справочнике правил.", "rules")
     c.r.rules = list({(a["title"], a["result"], a["where"]): a for a in rules.applied}.values())
     order = {ERROR: 0, WARN: 1, INFO: 2}
     c.r.journal.sort(key=lambda a: (order[a.level], a.level == ERROR and not a.code.startswith("in:"), a.soft))
+    if c.r.ok:
+        c.r.x["auto"] = auto(c.r, norms)
     src.norms = norms.snapshot()
     return c.r
 

@@ -52,7 +52,7 @@ def window(argv: list[str]) -> tuple:
     app.setApplicationName(APP)
     app.setStyle("Fusion")
     st = State()
-    apply(app, st.cfg.get("theme", "light"), st.cfg.get("accent", "orange"))
+    apply(app, st.cfg)
     left = st.start_session()
     return app, Window(st), left
 
@@ -87,14 +87,15 @@ def selftest(out: Path, shot: Path | None) -> int:
         lines.append(f"OK окно: страниц {len(w.pages)}, листов {len(w.preview.pages)}")
         import time
 
+        from vkapp.style import DAY, THEMES
         from vkapp.variants import VariantsDialog
         from vkapp.viewer import Viewer
         t = time.perf_counter()
-        for theme in ("dark", "light"):
+        for theme in (*THEMES, DAY):
             w.st.cfg["theme"] = theme
             w.apply_style()
             app.processEvents()
-        lines.append(f"OK смена темы: {(time.perf_counter() - t) / 2 * 1000:.0f} мс")
+        lines.append(f"OK смена темы: {(time.perf_counter() - t) / (len(THEMES) + 1) * 1000:.0f} мс, тем {len(THEMES)}")
         t = time.perf_counter()
         docs_ = Viewer(w.st, w, w.go).docs
         lines.append(f"OK просмотр: документов {len(docs_)}, {(time.perf_counter() - t) * 1000:.0f} мс")

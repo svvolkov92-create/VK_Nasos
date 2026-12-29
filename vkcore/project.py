@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import FILE_FORMAT, FILE_VERSION, VERSION
-from .schema import FIELDS, new_data, new_zone, visible
+from .schema import FIELDS, active, new_data, new_zone
 
 SET, ASSUMED = "задано", "допущение"
 
@@ -67,7 +67,7 @@ class Project:
     def assumed(self, groups: set[str] | None = None) -> list[str]:
         """Поля с отметкой «допущение»: всего проекта или этих групп."""
         return [k for k, m in self.meta.items() if m.get("status") == ASSUMED and k in FIELDS and (groups is None or k.split(".")[0] in groups)
-                and visible(FIELDS[k], self.data) and self.data[k.split(".")[0]][k.split(".")[1]] not in (None, "")]
+                and active(FIELDS[k], self.data) and self.data[k.split(".")[0]][k.split(".")[1]] not in (None, "")]
 
     def confirm(self, keys: list[str]) -> None:
         for k in keys:

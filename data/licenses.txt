@@ -2,3 +2,4 @@
 Python (PSF), Qt 6 и PySide6 (LGPL v3, динамическое подключение, исходники: https://code.qt.io), ezdxf (MIT), openpyxl (MIT),
 python-docx (MIT), lxml (BSD), Pillow (MIT-CMU), fontTools (MIT), NumPy (BSD), pyparsing (MIT), PyInstaller (GPL с исключением для собранных программ).
 Шрифт GOST type B (© АСКОН) в поставку не входит: программа использует установленный в Windows.
+Шрифты интерфейса: Montserrat, IBM Plex Sans, Golos Text, PT Sans — SIL Open Font License 1.1, файлы не изменены, текст лицензии — data/ui/fonts/OFL.txt.

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .norms import Norms, fire_height, jet_height, jets_by_norm
-from .schema import CONS, FIELDS, SEG, ZONE, Data, F, fire_by_zones, new_zone, visible
+from .schema import CONS, FIELDS, SEG, ZONE, Data, F, active, fire_by_zones, new_zone
 from .units import LS, M3H, elev, fmt
 
 BLANK = "____"
@@ -33,8 +33,8 @@ class Gap:
 FIX = {"fire:qjet": "fire.q_jet", "fire:qmin": "fire.q_jet", "fire:jets": "fire.jets", "fire:table": "fire.nozzle", "fire:confirm": "fire.confirmed", "fire:jeth": "fire.jet_h", "fire:rest": "ps.reservoir", "ps:reservoir": "ps.reservoir", "inlet:flats": "inlet.count", "fire:absent": "fire.on", "fire:lines": "fire.lines", "fire:npk": "fire.n_pk",
        "fire:inlets": "inlet.count", "fire:heads": "fire.heads", "fire:wt": "wt.bypass", "fire:res": "ps.n_res_fire", "fire:jockey": "fire.jockey", "fire:reserve": "fire.reserve", "tu:day": "tu.q_day", "tu:hr": "tu.q_hr", "tu:hmax": "tu.h_max",
        "tu:hfire": "tu.h_gar_fire", "inlet:dn": "inlet.dn", "v:Ввод": "inlet.dn", "pn:inlet": "inlet.mat", "ps:living": "bld.near_living", "ps:vfd": "ps.control", "ps:bypass": "ps.bypass", "wt:wash": "wt.q_wash", "wt:q": "wt.q",
-       "circ:none": "gvs.q_ht", "circ:h": "gvs.h_circ", "aupt:h": "aupt.h", "prv:loss": "ps.h_int", "ps:prv_set": "ps.prv_floor_set", "fire:static": "fire.prv", "fire:diaphragm": "fire.cut", "fire:prv": "fire.prv", "net:rest": "ps.reservoir", "pipe:none": "pref.mat"}
-FIX_PS = {"low": "prv_floor", "res": "n_res", "tank": "tank_v", "stop": "p_low"}
+       "circ:none": "gvs.q_ht", "circ:h": "gvs.h_circ", "aupt:h": "aupt.h", "prv:loss": "ps.h_int", "ps:prv_set": "ps.prv_floor_set", "fire:static": "fire.prv", "fire:diaphragm": "fire.cut", "fire:prv": "fire.prv", "res:fill": "ps.res_fill", "res:age": "ps.res_n", "net:rest": "ps.reservoir", "pipe:none": "pref.mat"}
+FIX_PS = {"low": "prv_floor", "res": "n_res", "tank": "tank_v", "night": "night", "stop": "p_low"}
 FIX_ZONE = {"hfree": "h_free", "reserve": "reserve", "zlow": "z_low", "zero": "supply"}
 
 
@@ -81,7 +81,7 @@ def put(p: Any, key: str, value: Any) -> None:
 
 def page_of(key: str) -> str:
     g = key.split(".")[0].rstrip("0123456789")
-    return {"aupt": "fire", "zone": "zones", "new": "cons"}.get(g, g)
+    return {"aupt": "fire", "zone": "zones", "net": "zones", "new": "cons"}.get(g, g)
 
 
 def top_floor(text: Any, i: int, n: int, floors: int) -> int:
@@ -103,7 +103,7 @@ def complete(src: Data, norms: Norms) -> tuple[Data, list[Gap]]:
 
     def empty(key: str) -> bool:
         g, k = key.split(".")
-        return d[g][k] in (None, "") and visible(FIELDS[key], d)
+        return d[g][k] in (None, "") and active(FIELDS[key], d)
 
     if not d["zones"]:
         d["zones"] = [new_zone()]
@@ -166,6 +166,9 @@ def complete(src: Data, norms: Norms) -> tuple[Data, list[Gap]]:
             if z[k] is None:
                 v = new_zone()[k]
                 need(key + k, v, f"{fmt(v, 0)} м", title=nm + ZF[k].title.lower())
+        if d["net"]["on"]:                                  # потери посчитает схема дома (house.py), число не нужно
+            z["h_c"], z["h_h"] = z["h_c"] or 0.0, z["h_h"] or 0.0
+            seg = {"c", "h"}
         if z["h_c"] is None and "c" not in seg:
             need(key + "h_c", H_NET, f"условно {fmt(H_NET, 0)} м", True, "Потери от насосной до диктующего прибора входят в напор насосов.", nm + "потери в сети В1")
         if z["h_h"] is None and closed and "h" not in seg:
@@ -176,8 +179,9 @@ def complete(src: Data, norms: Norms) -> tuple[Data, list[Gap]]:
         if by_zones and z["z_pk_low"] is None:
             need(key + "z_pk_low", z["z_low"] + 0.25, elev(z["z_low"] + 0.25) + " — нижний этаж зоны", title=nm + "отметка нижнего ПК")
         if by_zones and z["h_pk_net"] is None:
-            v = z["h_c"] if z["h_c"] is not None else H_NET
+            v = z["h_c"] or H_NET
             need(key + "h_pk_net", v, fmt(v, 1) + " м — как в В1", title=nm + "потери в сети В2 до ПК")
+    house(d, floors, need, empty)
     consumers(d, norms, zs, need, out)
     # пожаротушение и водоподготовка
     if fire["on"]:
@@ -195,8 +199,8 @@ def complete(src: Data, norms: Norms) -> tuple[Data, list[Gap]]:
         if empty("fire.z_pk"):
             v = (floors - 1) * fh + 1.35
             need("fire.z_pk", v, elev(v) + " — на верхнем этаже")
-        if empty("fire.h_net"):
-            v = max([z["h_c"] for z in zs if z["h_c"] is not None], default=H_NET)
+        if empty("fire.h_net") and not (d["net"]["on"] and d["net"]["fire"]):
+            v = max([z["h_c"] for z in zs if z["h_c"] is not None], default=H_NET) or H_NET
             need("fire.h_net", v, fmt(v, 1) + " м — как в В1")
         if fire["system"] == "aupt" and not d["aupt"]["on"]:
             fire["system"] = "sep"
@@ -205,6 +209,28 @@ def complete(src: Data, norms: Norms) -> tuple[Data, list[Gap]]:
         if empty(key):
             need(key, v, "условно " + t, True, "Задание смежного раздела.")
     return d, out
+
+
+def house(d: Data, floors: int, need: Any, empty: Any) -> None:
+    """Сеть дома: сколько квартир и стояков. Пока её расчёт выключен, значения нужны только для показа, замечаний о них нет."""
+    n = d["net"]
+    if n["ff"] is None:
+        flats = d["bld"]["flats"]
+        v = max(round(flats / floors), 1) if flats else 4
+        if empty("net.ff"):
+            need("net.ff", v, f"{v} — " + ("квартиры здания по этажам" if flats else "условно"))
+        n["ff"] = v
+    if n["nr"] is None:
+        v = max(-(-int(n["ff"]) // 2), 1)
+        if empty("net.nr"):
+            need("net.nr", v, f"{v} — по стояку на две квартиры этажа")
+        n["nr"] = v
+    for k in ("scheme", "place", "l0", "step", "lf", "lk", "h_flat", "mat_main", "mat_riser", "mat_flat", "mat_fire", "v"):
+        if n[k] in (None, ""):
+            f = FIELDS["net." + k]
+            if empty(f.key):
+                need(f.key, f.default, f"{dict(f.options)[f.default] if f.options else fmt(f.default, 1)} — обычное значение")
+            n[k] = f.default
 
 
 def consumers(d: Data, norms: Norms, zs: list[dict], need: Any, out: list[Gap]) -> None:

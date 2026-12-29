@@ -7,14 +7,14 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea, QTableWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QTableWidgetItem, QVBoxLayout, QWidget
 
 from vkcore.equipdb import COMMON, CURVES, EXTRA, KINDS, TEXTS, EquipError, curve_text, parse_curve
 from vkcore.units import fmt, parse
 
 from .state import State
 from .style import C
-from .widgets import Combo, Page, Table, button, label
+from .widgets import Combo, Page, Table, button, label, set_st
 
 STR = TEXTS | CURVES | {"maker", "model", "article", "name", "doc", "conn", "size", "url", "source", "date"}
 
@@ -181,12 +181,25 @@ class RecDialog(QDialog):
 
 class NormsPage(Page):
     def __init__(self, st: State):
-        super().__init__("Справочник норм", "Числа взяты из копий СП в открытом доступе. Сверьте каждое с действующей редакцией и поставьте отметку — предупреждение исчезнет.", False)
+        super().__init__("Справочник норм", "Числа взяты из копий СП в открытом доступе. Сверили число с действующей редакцией — поставьте галочку: она действует во всех объектах и у всех, кто работает с этой базой. Поменяли значение или редакцию — галочка снимется.", False)
         self.st = st
-        self.t = Table(["Сверено", "Величина", "Значение", "Ед.", "Документ, пункт", "Редакция"], [66, 260, 90, 56, 190, 130], 1)
+        self.every = False                     # весь справочник, а не только нужное этому объекту
+        top = QHBoxLayout()
+        self.b_mine, self.b_all = QPushButton(""), QPushButton("")
+        for b, on in ((self.b_mine, False), (self.b_all, True)):
+            b.setObjectName("seg")
+            b.setCheckable(True)
+            b.clicked.connect(lambda _=False, on=on: self.show_every(on))
+            top.addWidget(b)
+        top.setSpacing(0)
+        top.addStretch(1)
+        self.count = label("", "pill")
+        top.addWidget(self.count)
+        self.box.addLayout(top)
+        self.t = Table(["Сверено", "Величина", "Значение", "Ед.", "Документ, пункт", "Редакция"], [78, 260, 90, 56, 190, 130], 1)
         self.t.itemSelectionChanged.connect(self.show_item)
         self.t.itemDoubleClicked.connect(lambda _: self.edit())
-        self.t.itemChanged.connect(self.tick)
+        self.t.itemChanged.connect(self.checked)
         self.box.addWidget(self.t, 1)
         self.hint = label("", "sub", True)
         self.box.addWidget(self.hint)
@@ -195,11 +208,22 @@ class NormsPage(Page):
         r.addWidget(self.b)
         r.addStretch(1)
         self.box.addLayout(r)
+        self.live(st, self.refresh)            # у каждого объекта свой набор норм
         self.refresh()
 
     def refresh(self) -> None:
         self.b.setEnabled(self.st.admin)
-        d = {k: v for k, v in self.st.norms.data.items() if v["kind"] != "note"}
+        every = {k: v for k, v in self.st.norms.data.items() if v["kind"] != "note"}
+        mine = {k: v for k, v in every.items() if k in self.st.norms.used}
+        d = every if self.every or not mine else mine
+        self.b_mine.setText(f"Нужны этому объекту: {len(mine)}")
+        self.b_all.setText(f"Все: {len(every)}")
+        self.b_mine.setEnabled(bool(mine))
+        self.b_mine.setChecked(d is not every)
+        self.b_all.setChecked(d is every)
+        n = sum(bool(v["verified"]) for v in d.values())
+        self.count.setText(f"сверено {n} из {len(d)}")
+        set_st(self.count, "ok" if n == len(d) else "pre")
         self.t.fill([["", v["title"], fmt(v["value"], 3, True) if v["kind"] == "number" else "таблица", v["unit"], f"{v['doc']}, {v['clause']}", v["edition"]] for v in d.values()], {i: C.OK for i, v in enumerate(d.values()) if v["verified"]}, list(d))
         self.t.blockSignals(True)
         for i, v in enumerate(d.values()):
@@ -209,16 +233,20 @@ class NormsPage(Page):
         self.t.blockSignals(False)
         self.show_item()
 
+    def show_every(self, on: bool) -> None:
+        self.every = on
+        self.refresh()
+
     def show_item(self) -> None:
         k = self.t.current()
-        self.hint.setText((self.st.norms.data[k]["note"] + "\n" if k and self.st.norms.data[k]["note"] else "") + self.st.norms.data["sources"]["note"])
+        self.hint.setText(("" if self.st.admin else "Галочки и значения меняет администратор базы: Настройки → База и шрифт.\n") + (self.st.norms.data[k]["note"] + "\n" if k and self.st.norms.data[k]["note"] else "") + self.st.norms.data["sources"]["note"])
 
     def write(self) -> None:
         self.st.norms.save(self.st.base / "norms.json")
         self.refresh()
         self.st.recompute()
 
-    def tick(self, it: QTableWidgetItem) -> None:
+    def checked(self, it: QTableWidgetItem) -> None:
         if it.column() == 0:
             if self.st.admin:
                 self.st.norms.data[it.data(Qt.ItemDataRole.UserRole)]["verified"] = it.checkState() == Qt.CheckState.Checked
@@ -253,7 +281,9 @@ class NormsPage(Page):
             except ValueError as x:
                 QMessageBox.warning(self, "Не сохранено", f"Значение не читается: {x}")
                 continue
-            n.update(value=v, clause=cl.text().strip(), edition=ed.text().strip())
+            new = {"value": v, "clause": cl.text().strip(), "edition": ed.text().strip()}
+            if any(n[k] != a for k, a in new.items()):
+                n.update(new, verified=False)              # сверяли прежнее число
             self.write()
             return
 

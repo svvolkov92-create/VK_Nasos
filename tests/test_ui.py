@@ -400,12 +400,12 @@ def test_settings(env, win):
     from vkapp.dialogs import Settings
     from vkapp.style import C
     d = Settings(win.st, win)
-    d.c_theme.setCurrentIndex(d.c_theme.findData("dark"))
-    d.c_theme.activated.emit(d.c_theme.currentIndex())
-    assert C.dark and win.st.cfg["theme"] == "dark"
-    d.c_theme.setCurrentIndex(d.c_theme.findData("light"))
-    d.c_theme.activated.emit(d.c_theme.currentIndex())
-    assert not C.dark
+    assert not d.c_acc.isEnabled()                      # у новых тем акцент свой
+    d.themes.pick(d.themes.keys.index("night"))
+    assert C.dark and win.st.cfg["theme"] == "night"
+    d.themes.pick(d.themes.keys.index("light"))
+    assert not C.dark and d.c_acc.isEnabled()
+    d.themes.pick(d.themes.keys.index("tandem"))
     d.defs["obj.gip"].w.setText("Иванов")
     d.defs["obj.gip"].w.textEdited.emit("Иванов")
     p = win.st.new_project()
@@ -458,16 +458,15 @@ def test_answers_then_issue(env, win, tmp_path, monkeypatch):
     win.st.cfg["out"] = str(tmp_path)
     win.st.recompute()
     win.go("docs")
-    assert win.docs.b.isEnabled() and "без ответа: 6" in win.docs.stop.text()
+    assert win.docs.b.isEnabled() and "без ответа: 4" in win.docs.stop.text()
     win.go("journal")
     answer(win, "fire:confirm", "Подтверждаю").click()
-    assert p.data["fire"]["confirmed"] and len(win.st.result.open_warnings(p.comments)) == 5
-    answer(win, "fire:diaphragm", "Диафрагмы").click()
-    assert p.comments["fire:diaphragm"].startswith("У пожарных кранов") and len(win.st.result.open_warnings(p.comments)) == 4
+    assert p.data["fire"]["confirmed"] and len(win.st.result.open_warnings(p.comments)) == 3
+    answer(win, "fire:reserve", "Оставить без запаса").click()
+    assert p.comments["fire:reserve"] and len(win.st.result.open_warnings(p.comments)) == 2
     win.jour.toggle("done")
-    answer(win, "fire:diaphragm", "Вернуть").click()
-    answer(win, "fire:diaphragm", "Регуляторы давления").click()
-    assert p.data["fire"]["cut"] == "prv"
+    answer(win, "fire:reserve", "Вернуть").click()
+    assert len(win.st.result.open_warnings(p.comments)) == 3
     answer(win, "pump:pn0", "Выбрать другой насос").click()
     assert win.key == "select"
     win.go("journal")
@@ -497,13 +496,26 @@ def test_zones_add_drop(env, win):
     assert not win.st.result.missing
 
 
-def test_norm_tick_removes_warning(env, win):
+def test_norm_ticks_live_in_the_base(env, win, monkeypatch):
+    """Сверка норм — на странице «Нормы», журнал о ней молчит. Новое значение снимает галочку."""
     two(env, win)
     win.go("norms")
     t = win.norms.t
+    assert not [c for c in win.st.result.journal if c.code == "norms:unverified"]
+    n = t.rowCount()
+    assert 30 < n < len(win.st.norms.data) - 20 and win.norms.count.text() == f"сверено 0 из {n}"
     for i in range(t.rowCount()):
         t.item(i, 0).setCheckState(Qt.CheckState.Checked)
-    assert not [c for c in win.st.result.journal if c.code == "norms:unverified"]
+    assert win.norms.count.text() == f"сверено {n} из {n}"
+    from PySide6.QtWidgets import QDialog, QLineEdit
+    monkeypatch.setattr(QDialog, "exec", lambda d: d.findChildren(QLineEdit)[0].setText("21") or 1)
+    row = next(i for i in range(n) if t.item(i, 1).text() == "Свободный напор у диктующего прибора")
+    t.selectRow(row)
+    win.norms.edit()
+    assert win.st.norms.data["h_free"]["value"] == 21 and not win.st.norms.data["h_free"]["verified"]
+    assert win.norms.count.text() == f"сверено {n - 1} из {n}"
+    win.norms.b_all.click()
+    assert t.rowCount() > n
 
 
 def test_save_open_and_recover(env, win, tmp_path):
@@ -949,7 +961,7 @@ def test_theme_change_is_fast(env, win):
     """Оформляется только видимое: остальные страницы ждут, пока их откроют."""
     two(env, win)
     win.go("fire")
-    win.st.cfg["theme"] = "dark"
+    win.st.cfg["theme"] = "night"
     win.apply_style()
     pages = [win.stack.widget(i) for i in range(win.stack.count())]
     assert [p for p in pages if getattr(p, "dressed", -1) == win.st.style] == [win.stack.currentWidget()]
@@ -1250,3 +1262,91 @@ def test_room_flow_hint_and_picture(env, win):
     v.touch()
     v.repaint()
     assert v.shot is shot                                         # подпись или размер тела не перерисовывают
+
+
+def test_house_panel(env, win):
+    """Сеть дома на странице «Зоны»: диаметр в таблице, кнопка «Взять в расчёт», поля зон закрыты."""
+    two(env, win)
+    win.go("zones")
+    page = win.stack.currentWidget()
+    pan, p = page.net, win.st.project
+    assert pan.isVisible() and pan.t.rowCount() == len(win.st.result.x["house"][0, "В1"].segs) + 1
+    pan.systems.group.buttons()[1].click()
+    assert pan.key == (0, "Т3")
+    pan.zones.group.buttons()[1].click()
+    c = pan.t.cellWidget(0, 3)
+    c.setCurrentIndex(c.findData(50.0))
+    c.activated.emit(c.currentIndex())
+    assert p.data["zones"][1]["net_dn"] == {"h:m0": 50} and win.st.result.x["house"][1, "Т3"].segs[0].manual
+    c = pan.t.cellWidget(0, 3)
+    c.setCurrentIndex(0)
+    c.activated.emit(0)
+    assert not p.data["zones"][1]["net_dn"]
+    was = win.st.result.zones[0].group.h
+    pan.b_use.click()
+    assert p.data["net"]["on"] and win.st.result.zones[0].group.h > was + 3 and not page.eds[0, "h_c"].w.isEnabled()
+    pan.b_use.click()
+    assert not p.data["net"]["on"] and page.eds[0, "h_c"].w.isEnabled() and page.eds[0, "h_c"].w.text() == "4,5"
+    win.st.replace(env.load("one"))                              # одна зона: переключатель зон прячется, ничего не падает
+    win.app.processEvents()
+    assert not pan.zones.isVisible()
+
+
+def test_night_and_disk_panels(env, win):
+    from vkapp.panels import DiskPanel, NightPanel, TankPanel
+    two(env, win)
+    win.go("ps")
+    page, p = win.stack.currentWidget(), win.st.project
+    n, t = page.findChild(NightPanel), page.findChild(TankPanel)
+    assert n.card.isVisible() and n.hour.isVisible() and not t.isVisible() and n.b_way["tank"].isChecked()
+    n.b_way["small"].click()
+    assert p.data["ps"]["night"] == "small" and not n.hour.isVisible() and "Ночной насос" in n.l_way["small"].text()
+    p.set("ps.reservoir", "yes")
+    win.st.touch()
+    win.st.flush()
+    assert t.isVisible() and "застоя нет" in t.note.text()
+    win.go("ps#ps.night")                                       # поле не потерялось: до него доходят поиск и замечания
+    win.go("fire")
+    k = win.stack.currentWidget().findChild(DiskPanel)
+    assert k.isVisible() and k.t.rowCount() == len(win.st.result.x["disks"])
+    p.set("fire.on", False)
+    win.st.touch()
+    win.st.flush()
+    assert not k.isVisible()
+    for name in ("night", "cad", "contrast"):
+        win.st.cfg["theme"] = name
+        win.apply_style()
+        win.app.processEvents()
+
+
+def test_assumptions_by_page(env, win):
+    from PySide6.QtWidgets import QPushButton
+    two(env, win)
+    win.go("journal")
+    p = win.st.project
+
+    def press(text, i=0):
+        win.app.processEvents()
+        [b for b in win.jour.findChildren(QPushButton) if b.text() == text and b.isVisible()][i].click()
+    n = len(p.assumed())
+    assert not [b for b in win.jour.findChildren(QPushButton) if b.text() == "Верно"]
+    press("Показать")
+    press("Верно")
+    assert len(p.assumed()) == n - 1
+    press("Подтвердить страницу")
+    assert len(p.assumed()) < n - 2
+    press("Подтвердить все")
+    assert not p.assumed()
+
+
+def test_approve_plan(env, win):
+    from PySide6.QtWidgets import QPushButton
+    p = env.load("two", True)
+    p.path = None
+    win.st.replace(p)
+    win.go("room")
+    win.app.processEvents()
+    next(b for b in win.stack.currentWidget().findChildren(QPushButton) if b.text() == "Утвердить план").click()
+    win.app.processEvents()
+    assert win.st.project.layout["approved"] and not any(c.code == "room:draft" for c in win.st.result.journal)
+    assert not [b for b in win.stack.currentWidget().findChildren(QPushButton) if b.text() == "Утвердить план" and b.isVisible()]

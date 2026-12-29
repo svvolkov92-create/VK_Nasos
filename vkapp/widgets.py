@@ -271,7 +271,7 @@ class Form(QFrame):
 
     def marks(self) -> None:
         d = self.st.project.data
-        used = {g.key: g.used for g in self.st.result.gaps if g.used != "пусто"}          # что программа взяла вместо пустого
+        used = {**self.st.result.x.get("auto", {}), **{g.key: g.used for g in self.st.result.gaps if g.used != "пусто"}}          # что программа взяла вместо пустого
         wrong = {g.key: g for g in self.st.result.wrong}
         lim = self.st.norms.data["h_max_device"]["value"]
         more = 0

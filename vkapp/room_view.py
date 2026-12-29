@@ -22,8 +22,7 @@ from vkcore.units import fmt
 
 from . import mesh
 from .mesh import Face
-from .style import C
-from .view import COL
+from .style import BLACK, WHITE, C
 
 TONES = {"pump": "#5d88b8", "motor": "#3f6c4a", "steel": "#9aa1a8", "valve": "#7d858d", "handle": "#c4522f", "rubber": "#3a3a3c", "meter": "#c9a227", "frame": "#8b8478", "tank": "#b6493a", "panel": "#c9cdd1", "box": "#8fa7bd", "in": "#2323c8", "out": "#0f7fe0", "hanger": "#6d6a63"}
 LIGHT = (-0.35, -0.55, 0.76)
@@ -105,7 +104,8 @@ def shadow(a: flow.Run, b: flow.Run) -> bool:
 
 
 def pipe_color(sysm: str) -> str:
-    return COL.get(sys_layer(sysm), COL["VK_V0"])
+    pal = BLACK if C.dark else WHITE
+    return pal.get(sys_layer(sysm)[3:], pal["V0"])
 
 
 class RoomView(QWidget):
@@ -281,7 +281,7 @@ class RoomView(QWidget):
 
     # ---------------------------------------------------------------- тела
     def unit_faces(self, u: Unit, fine: bool) -> list[Face]:
-        sign = (fine, u.x, u.y, u.rot, u.flip, u.l, u.b, u.h, len(u.solids), id(u.solids))
+        sign = (C.dark, fine, u.x, u.y, u.rot, u.flip, u.l, u.b, u.h, len(u.solids), id(u.solids))
         got = self.cache.get(u.key)
         if got and got[0] == sign:
             return got[1]
@@ -386,7 +386,7 @@ class RoomView(QWidget):
         q.end()
 
     def now(self) -> tuple[Any, ...]:
-        return self.width(), self.height(), self.devicePixelRatioF(), C.dark
+        return self.width(), self.height(), self.devicePixelRatioF(), C.key
 
     def blank(self) -> QPixmap:
         pm = QPixmap(int(self.width() * self.devicePixelRatioF()), int(self.height() * self.devicePixelRatioF()))
@@ -686,10 +686,10 @@ class RoomView(QWidget):
             if u.placed:
                 x0, y0, x1, y1 = u.rect
                 p = self.scr(((x0 + x1) / 2, (y0 + y1) / 2, 0.0 if self.flat else u.z + u.h + 0.12))
-                self.pill(q, p, str(self.numbers.get(u.key, "")), C.ACC if u.key == self.sel else C.SF, "#ffffff" if u.key == self.sel else C.INK, True, 13)
+                self.pill(q, p, str(self.numbers.get(u.key, "")), C.ACC if u.key == self.sel else C.SF, C.ACT if u.key == self.sel else C.INK, True, 13)
         for o in pl.openings:
             p = self.scr(pl.point(o, -0.42))
-            self.pill(q, p, o.sysm + (f" {o.key[2:]}" if o.key in ("in1", "in2") and pl.opening("in2") else ""), C.ACC if o.key == self.sel else C.SF, "#ffffff" if o.key == self.sel else pipe_color(o.sysm) if not C.dark else C.INK, False, 11)
+            self.pill(q, p, o.sysm + (f" {o.key[2:]}" if o.key in ("in1", "in2") and pl.opening("in2") else ""), C.ACC if o.key == self.sel else C.SF, C.ACT if o.key == self.sel else pipe_color(o.sysm) if not C.dark else C.INK, False, 11)
         for a in pl.problems:
             if a.line and a.level == "norm":
                 (ax, ay), (bx, by) = a.line

@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QFileDialog, QFrame, QGri
 from vkcore import docs, gaps, papers, remarks
 from vkcore.answers import AS_IS, Answer, act, answers, question
 from vkcore.result import ERROR, INFO, WARN, Check
+from vkcore.schema import FIELDS, GROUPS
 from vkcore.ugo import SYMS
 from vkcore.units import UNITS, fmt, parse
 from vkcore.why import lead, why
@@ -26,6 +27,7 @@ from .why import WhyView
 from .widgets import Combo, Page, Table, button, label, set_st, tool
 
 log = logging.getLogger("vk")
+PAGE_NAMES = {**{g.key: g.title for g in GROUPS}, "zones": "Зоны и сеть дома"}
 
 
 class CalcPage(Page):
@@ -280,7 +282,7 @@ class JournalPage(Page):
         super().__init__("Журнал проверок", "Красное закрывает выпуск. На остальное можно ответить кнопкой, а можно выпустить документы и без ответа: замечание попадёт в отчёт с отметкой.")
         self.st = st
         self.shape: Any = None
-        self.open: set[str] = set()
+        self.open: set[str] = {"info"}
         self.body = QVBoxLayout()
         self.body.setSpacing(6)
         self.box.addLayout(self.body)
@@ -294,8 +296,9 @@ class JournalPage(Page):
         ask = r.open_warnings(com)
         done = [c for c in r.journal if c.level == WARN and not c.soft and com.get(c.code, "").strip()]
         soft = [c for c in r.journal if c.soft]
-        info = [c for c in r.journal if c.level == INFO]
-        shape = ([(c.code, c.title, c.actual, com.get(c.code)) for c in r.journal], sorted(self.open), self.st.style)
+        info = [c for c in r.journal if c.level == INFO and not c.code.startswith("as:")]
+        mine = p.assumed()
+        shape = (mine, [(c.code, c.title, c.actual, com.get(c.code)) for c in r.journal], sorted(self.open), self.st.style)
         if shape == self.shape or busy(self):
             return
         at = focused(self)
@@ -314,13 +317,59 @@ class JournalPage(Page):
                 self.card(c, "ask")
         if not errs and not ask:
             self.body.addWidget(label("Вопросов нет, документы можно выпускать.", "h2"))
-        for key, t, items in (("done", "Решено", done), ("soft", "Не заполнено, расчёту не мешает", soft), ("info", "Сообщения и допущения", info)):
+        for key, t, items in (("done", "Решено", done), ("soft", "Не заполнено, расчёту не мешает", soft), ("info", "К сведению", info)):
             if items:
                 on = key in self.open
                 self.body.addWidget(button(("▾  " if on else "▸  ") + f"{t}: {len(items)}", lambda key=key: self.toggle(key), "more"))
                 for c in items if on else []:
                     self.card(c, key)
+        if mine:
+            self.assumed(mine)
         refocus(self, at)
+
+    def assumed(self, keys: list[str]) -> None:
+        """Допущения одной строкой; раскрытые — по страницам, у каждой своя кнопка."""
+        f = QFrame()
+        f.setObjectName("card")
+        v = QVBoxLayout(f)
+        v.setContentsMargins(12, 8, 12, 9)
+        v.setSpacing(4)
+        on = "as" in self.open
+        h = QHBoxLayout()
+        t = QVBoxLayout()
+        t.setSpacing(0)
+        t.addWidget(label(f"Допущения: {len(keys)}", "h2"))
+        t.addWidget(label("Значения, которые программа поставила сама. В отчёте они перечислены все.", "sub", True))
+        h.addLayout(t, 1)
+        h.addWidget(button("Подтвердить все", lambda: self.confirm(keys)))
+        h.addWidget(button("Скрыть" if on else "Показать", lambda: self.toggle("as")))
+        v.addLayout(h)
+        pages: dict[str, list[str]] = {}
+        for k in keys if on else []:
+            pages.setdefault(gaps.page_of(k), []).append(k)
+        for page, ks in pages.items():
+            h = QHBoxLayout()
+            h.setContentsMargins(0, 8, 0, 0)
+            h.addWidget(label(f"{PAGE_NAMES.get(page, page)}: {len(ks)}", "h2"), 1)
+            h.addWidget(button("Открыть", lambda page=page: self.go.emit(page), "link"))
+            h.addSpacing(10)
+            h.addWidget(button("Подтвердить страницу", lambda ks=ks: self.confirm(ks), "link"))
+            v.addLayout(h)
+            for k in ks:
+                h = QHBoxLayout()
+                h.addWidget(label(FIELDS[k].title, "", True), 3)
+                h.addWidget(label(self.st.result.x.get("show", {}).get(k, ""), "sub", True), 2)
+                b = button("Верно", lambda k=k: self.confirm([k]))
+                b.setAccessibleName(f"Верно: {FIELDS[k].title}")
+                h.addWidget(b)
+                v.addLayout(h)
+        self.body.addSpacing(6)
+        self.body.addWidget(f)
+
+    def confirm(self, keys: list[str]) -> None:
+        self.st.project.confirm(keys)
+        self.st.touch()
+        self.st.flush()
 
     def toggle(self, key: str) -> None:
         self.open ^= {key}

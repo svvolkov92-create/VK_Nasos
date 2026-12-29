@@ -348,7 +348,7 @@ class Builder:
                 self.taps[0].clear()
                 run.go(4)
             run.el(self.valve("res.v", node, MAIN, mp.dn))
-            tank = run.el(El("res", "REZERVUAR", node, "Резервуар с разрывом струи, с поплавковым клапаном и переливом", MAIN, kind="tank", note="объём по расчёту раздела НВ"))
+            tank = run.el(El("res", "REZERVUAR", node, "Резервуар с разрывом струи, с поплавковым клапаном и переливом", MAIN, kind="tank", note=x["tank"].text if x.get("tank") else ""))
             run.el(self.valve("res.v1", node, MAIN, mp.dn, "на всасывающей линии"))
             if tank:                                   # вторая всасывающая линия: СП 30.13330.2020, п. 13.24
                 low = Run(self, tank.x + 22, LOW, MAIN, mp.dn, run.q, node, "res.2", run.qf, "вторая всасывающая линия, рассчитана на полный расход")
@@ -946,7 +946,7 @@ class Builder:
         if two:                                                    # вода может войти с любого конца
             return (None, g.q, "расход, если вода входит с этой стороны") if g.fire else (g.q, None, "расход, если вода входит с этой стороны")
         if n <= 0:
-            return (jockey.q if jockey else None), None, "жокей-насос"
+            return (jockey.q if jockey else None), None, "ночной насос" if jockey and jockey.vfd else "жокей-насос"
         if work <= 0:
             work, note = min(n, g.n_work), "расход при включении резервного насоса"
         return (None, q1 * work, note) if g.fire else (q1 * work, None, note)
@@ -977,8 +977,8 @@ class Builder:
         k, dn = key + ".j", g.branch.dn
         br = Run(self, x, y, insys, dn, g.q, node, k, None, "жокей-насос", up=1)
         br.el(self.valve(k + ".v1", node, insys, dn))
-        self.text("жокей", br.x + 5.2, br.y + GAP + 6.2, key=f"t:{k}:role")
-        br.el(El(k + ".p", "NASOS_J", node, f"Жокей-насос, Q={fmt(g.q / M3H, 1)} м³/ч, H={fmt(g.h, 1)} м, N={fmt(g.p_motor, 2, True) if g.p_motor else '—'} кВт", g.sysm, rec.get("dn") or dn, rec.get("pn"), rec.get("model", ""), rec.get("maker", ""),
+        self.text("ночной" if g.vfd else "жокей", br.x + 5.2, br.y + GAP + 6.2, key=f"t:{k}:role")
+        br.el(El(k + ".p", "NASOS_J", node, f"{'Ночной насос' if g.vfd else 'Жокей-насос'}, Q={fmt(g.q / M3H, 1)} м³/ч, H={fmt(g.h, 1)} м, N={fmt(g.p_motor, 2, True) if g.p_motor else '—'} кВт", g.sysm, rec.get("dn") or dn, rec.get("pn"), rec.get("model", ""), rec.get("maker", ""),
                  rec.get("doc") or "", mass=rec.get("mass"), kind="pump", params={"position": g.key, "q": g.q, "h": g.h, "n": g.p_motor}), then=g.sysm)
         br.el(self.simple(k + ".chk", "KLAPAN_OBR", node, "Клапан обратный", g.sysm, dn, kind="check"))
         br.el(self.valve(k + ".v2", node, g.sysm, dn))
@@ -997,7 +997,7 @@ class Builder:
         run = Run(self, xc + 1, y, MAIN, g.suction.dn, g.q, node, key)
         self.own_meter(zr, run)
         run.el(self.valve(key + ".sv", node, MAIN, g.suction.dn))
-        st = self.group(g, run, key, h_in, two=self.two)
+        st = self.group(g, run, key, h_in, two=self.two, jockey=zr.small)
         out = st.out
         v = f"{fmt(g.tank_v * 1000, 0)} л" if g.tank_v else "объём по данным изготовителя установки"
         self.hang(out, El(key + ".tank", "BAK", node, f"Бак мембранный, {v}", code, kind="tank", params={"v": g.tank_v}))

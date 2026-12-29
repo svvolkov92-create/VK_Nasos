@@ -84,6 +84,7 @@ class ZoneRes:
     h_req: float = 0.0
     lead: str = "В1"
     h_net: float = 0.0
+    loss: dict[str, float] = field(default_factory=dict)          # потери в сети, взятые в расчёт: c — В1, h — Т3
     dh_common: float = 0.0
     z_dev: float = 0.0
     h_free: float = 0.0
@@ -97,6 +98,8 @@ class ZoneRes:
     reg_text: str = ""             # «В1.1 и Т3: эт. 1–5, 40 шт.»
     regs: list[dict[str, Any]] = field(default_factory=list)      # этажи с регуляторами: floor, z, h (напор до регулятора)
     h_low: float | None = None
+    night: Any = None              # работа ночью: reserve.Night
+    small: PumpGroup | None = None # малый ночной насос
     h_dead: float = 0.0            # наибольший напор на выходе группы (нулевая подача), от оси насоса
     h_out: float = 0.0             # поддерживаемый напор на выходе группы
     pipe: Pipe | None = None

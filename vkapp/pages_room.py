@@ -13,6 +13,7 @@ from vkcore.schema import F, Group
 from vkcore.units import fmt
 
 from .pages_in import G, clear
+from .panels import Note
 from .room_view import RoomView
 from .state import State
 from .style import C
@@ -380,11 +381,32 @@ class RoomPage(Page):
         t = label("Материалы", "h2")
         t.setContentsMargins(0, 8, 0, 0)
         self.mv.addWidget(t)
-        rows = "".join(f"<tr><td style='padding:2px 8px 2px 0'>{a.name}" + (f"<br><span style='color:{C.MUT}'>{a.note}</span>" if a.note.startswith("в поставке") else "") + f"</td><td align='right' style='white-space:nowrap; padding:2px 0'>{fmt(a.qty, 1, True)} {a.unit}</td></tr>" for a in pl.bom)
+        goes = known and d["room"]["bom"]
+        ok = room.approved(self.st.project, pl)
+        if goes:
+            n = Note()
+            n.say("ok" if ok else "warn", "План утверждён, количества окончательные. Сдвинете что-нибудь — отметка снимется." if ok else "Количества предварительные: трассу проложила программа. В спецификации они со знаком ≈.")
+            self.mv.addWidget(n)
+            if not ok:
+                b = button("Утвердить план", self.approve, "pri")
+                b.setEnabled(not pl.clash and not pl.unplaced)
+                b.setToolTip("Места агрегатов и трассы вас устраивают: пометка «предварительно» исчезнет" if b.isEnabled() else "Сначала уберите пересечения и поставьте все агрегаты")
+                self.mv.addWidget(b, alignment=Qt.AlignmentFlag.AlignLeft)
+        about = "" if ok or not goes else "≈ "
+        rows = "".join(f"<tr><td style='padding:2px 8px 2px 0'>{a.name}" + (f"<br><span style='color:{C.MUT}'>{a.note}</span>" if a.note.startswith("в поставке") else "") + f"</td><td align='right' style='white-space:nowrap; padding:2px 0'>{about}{fmt(a.qty, 1, True)} {a.unit}</td></tr>" for a in pl.bom)
         q = label(f"<table width='100%' cellspacing='0'>{rows}</table>", "", True)          # одна надпись: список обновляется на каждый шаг мыши
         q.setTextFormat(Qt.TextFormat.RichText)
         self.mv.addWidget(q)
         self.mv.addWidget(label("Попадают в спецификацию." if known and d["room"]["bom"] else "В спецификацию не идут: " + ("снята галочка ниже." if known else "не заданы размеры помещения."), "sub", True))
+
+    def approve(self) -> None:
+        """План устраивает: места и количества больше не предварительные."""
+        assert self.pl is not None
+        p = self.st.project
+        room.keep(p, self.pl)
+        p.layout["approved"] = room.fingerprint(self.pl)
+        self.st.touch()
+        self.st.flush()
 
     def show_item(self) -> None:
         pl, key = self.pl, self.view.sel

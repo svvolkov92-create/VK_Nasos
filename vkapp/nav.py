@@ -11,7 +11,7 @@ from vkcore import docs
 from vkcore.project import Project
 from vkcore.result import ERROR, WARN, Result
 
-from .style import C
+from .style import C, lum
 
 STAGES = [("Объект и ТУ", ["quick", "obj", "bld", "tu", "inlet"]), ("Потребители и зоны", ["zones", "cons", "gvs"]), ("Системы", ["fire", "wt", "ps", "room", "pref"]), ("Расчёт и подбор", ["calc", "select", "papers"]),
           ("Схема и выпуск", ["scheme", "journal", "docs"]), ("Справочники", ["db", "norms", "rules"])]
@@ -45,26 +45,27 @@ def state(key: str, p: Project, r: Result) -> tuple[str, int]:
     return ("err", e) if e else ("warn", w) if w else ("ok", 0)
 
 
-def mark(kind: str, part: float = 0.0) -> QIcon:
-    """Знак состояния: галочка, точка, кольцо выполнения."""
+def mark(kind: str, part: float = 0.0, menu: bool = False) -> QIcon:
+    """Знак состояния: галочка, точка, кольцо выполнения. menu — на фоне меню, он бывает тёмным."""
+    ok, warn, err, line, acc = (C.NAV_OK, C.NAV_WRN, C.NAV_ERR, C.NAV_LN, C.NAV_SELI if lum(C.NAV) < 0.2 else C.ACC) if menu else (C.OK, C.WRN, C.ERR, C.LINE2, C.ACC)
     pm = QPixmap(32, 32)
     pm.fill(Qt.GlobalColor.transparent)
     q = QPainter(pm)
     q.setRenderHint(QPainter.RenderHint.Antialiasing)
     q.scale(2, 2)
     if kind == "ring":
-        q.setPen(QPen(QColor(C.LINE2), 2))
+        q.setPen(QPen(QColor(line), 2))
         q.drawEllipse(QRectF(2.5, 2.5, 11, 11))
-        q.setPen(QPen(QColor(C.OK if part >= 1 else C.ACC), 2))
+        q.setPen(QPen(QColor(ok if part >= 1 else acc), 2))
         q.drawArc(QRectF(2.5, 2.5, 11, 11), 90 * 16, -int(part * 360 * 16))
         if part >= 1:
             q.drawPolyline(QPolygonF([QPointF(5.6, 8.2), QPointF(7.4, 10), QPointF(10.6, 6.2)]))
     elif kind == "ok":
-        q.setPen(QPen(QColor(C.OK), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        q.setPen(QPen(QColor(ok), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         q.drawPolyline(QPolygonF([QPointF(4, 8.4), QPointF(7, 11.2), QPointF(12, 5)]))
     elif kind in ("err", "warn", "todo"):
-        q.setPen(Qt.PenStyle.NoPen if kind != "todo" else QPen(QColor(C.LINE2), 1.4))
-        q.setBrush(QColor({"err": C.ERR, "warn": C.WRN}[kind]) if kind != "todo" else Qt.BrushStyle.NoBrush)
+        q.setPen(Qt.PenStyle.NoPen if kind != "todo" else QPen(QColor(line), 1.4))
+        q.setBrush(QColor({"err": err, "warn": warn}[kind]) if kind != "todo" else Qt.BrushStyle.NoBrush)
         q.drawEllipse(QPointF(8, 8), 3.2, 3.2)
     q.end()
     return QIcon(pm)
@@ -129,18 +130,23 @@ class Nav(QTreeWidget):
 
     def refresh(self, p: Project, r: Result) -> None:
         self.states = {k: state(k, p, r) for k in self.items}
+        self.setFixedWidth({14: 262, 15: 286}.get(C.fs, 246))
+        for it in self.items.values():
+            it.setForeground(0, QColor(C.NAV_MUT if it.parent() else C.NAV_INK))
+        for it in self.stages:
+            it.setForeground(0, QColor(C.NAV_INK))
         for k, it in self.items.items():
             s, n = self.states[k]
-            it.setIcon(0, mark(s) if s else QIcon())
+            it.setIcon(0, mark(s, menu=True) if s else QIcon())
             it.setText(1, str(n) if n else "")
-            it.setForeground(1, QColor(C.ERR if s == "err" else C.WRN))
+            it.setForeground(1, QColor(C.NAV_ERR if s == "err" else C.NAV_WRN))
         for top, (_, keys) in zip(self.stages, STAGES, strict=True):
             done = [k for k in keys if self.states[k][0] == "ok"]
             has = [k for k in keys if self.states[k][0]]
             if has:
-                top.setIcon(0, mark("ring", len(done) / len(has)))
+                top.setIcon(0, mark("ring", len(done) / len(has), True))
                 top.setText(1, f"{len(done)}/{len(has)}")
-                top.setForeground(1, QColor(C.MUT))
+                top.setForeground(1, QColor(C.NAV_MUT))
 
 
 def left(p: Project, r: Result) -> list[tuple[str, str, str]]:

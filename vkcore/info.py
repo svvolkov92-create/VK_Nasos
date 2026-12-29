@@ -11,9 +11,9 @@ from .units import LS, M3H, M_PER_MPA, RHO, G, fmt
 
 Row = tuple[str, str]
 # поля исходных данных, которые удобно править прямо на схеме
-QUICK = {"NASOS:zone": ["pref.pump", "ps.n_work", "ps.n_res", "ps.control"], "NASOS:fire": ["pref.pump", "ps.n_res_fire", "fire.reserve", "fire.jockey"], "NASOS_J": ["fire.jockey"], "NASOS:circ": ["gvs.q_ht", "gvs.h_sup", "gvs.h_circ"],
+QUICK = {"NASOS:zone": ["pref.pump", "ps.n_work", "ps.n_res", "ps.control"], "NASOS:fire": ["pref.pump", "ps.n_res_fire", "fire.reserve", "fire.jockey"], "NASOS_J:night": ["ps.night", "pref.pump"], "NASOS_J": ["fire.jockey"], "NASOS:circ": ["gvs.q_ht", "gvs.h_sup", "gvs.h_circ"],
          "NASOS:drain": ["room.drain_q", "room.drain_h", "room.pit_size"], "SCHETCHIK:meter": ["pref.meter", "inlet.node"], "SCHETCHIK:wm": ["pref.meter"], "SCHETCHIK:gm": ["gvs.meter", "pref.meter"], "SCHETCHIK": ["gvs.meter"],
-         "GOLOVKA": ["fire.heads"], "UZEL_UPR": ["aupt.uu"], "VODOPODG": ["wt.q", "wt.dh", "wt.bypass"], "BAK": ["ps.tank_v"], "REZERVUAR": ["ps.tank_level"], "inlet": ["inlet.count", "inlet.node", "inlet.dn", "inlet.mat"], "line2": ["fire.lines", "fire.n_pk"], "around": ["ps.bypass"],
+         "GOLOVKA": ["fire.heads"], "UZEL_UPR": ["aupt.uu"], "VODOPODG": ["wt.q", "wt.dh", "wt.bypass"], "BAK": ["ps.night", "ps.tank_v", "ps.starts", "ps.night_drop"], "REZERVUAR": ["ps.res_n", "ps.res_level", "ps.res_w", "ps.tank_level"], "inlet": ["inlet.count", "inlet.node", "inlet.dn", "inlet.mat"], "line2": ["fire.lines", "fire.n_pk"], "around": ["ps.bypass"],
          "PRIYAMOK": ["room.pit_size"]}
 
 
@@ -34,7 +34,7 @@ def quick(e: El) -> list[str]:
 
 # что меняет поле, словами: для подписи у подсвеченного места схемы
 WHAT = {"ps.n_work": "число и марку насосов, DN ветвей", "ps.n_res": "число резервных насосов", "ps.control": "марку насосов, датчик и бак", "ps.unit": "рамку комплектной установки", "ps.reservoir": "резервуар и напор насосов", "ps.bypass": "обводную линию насосов",
-        "ps.h_int": "напор насосов", "ps.axis": "отметку оси и подпор", "ps.tank_v": "объём бака", "ps.n_res_fire": "число резервных пожарных насосов", "tu.h_gar": "нужны ли насосы и их напор", "tu.h_gar_fire": "напор пожарных насосов", "tu.h_max": "регулятор после узла учёта",
+        "ps.h_int": "напор насосов", "ps.axis": "отметку оси и подпор", "ps.tank_v": "объём бака", "ps.night": "бак или малый ночной насос", "ps.q_low": "нужен ли бак для ночи", "ps.starts": "объём бака", "ps.night_drop": "объём бака", "ps.res_n": "число и размеры резервуаров", "ps.res_level": "размеры резервуаров", "ps.res_w": "размеры резервуаров", "ps.res_fill": "объём резервуара", "ps.res_hours": "пожарный запас в резервуаре", "ps.res_top": "пожарный запас в резервуаре", "ps.n_res_fire": "число резервных пожарных насосов", "tu.h_gar": "нужны ли насосы и их напор", "tu.h_gar_fire": "напор пожарных насосов", "tu.h_max": "регулятор после узла учёта",
         "inlet.count": "число вводов", "inlet.node": "место счётчика", "inlet.dn": "диаметр ввода", "inlet.prv": "регулятор после узла учёта", "inlet.prv_set": "настройку регулятора", "inlet.h_node": "напор насосов", "fire.jets": "пожарный расход и насосы", "fire.q_jet": "пожарный расход и насосы",
         "fire.lines": "число трубопроводов пожарной насосной", "fire.n_pk": "число трубопроводов пожарной насосной", "fire.heads": "патрубки для пожарных машин", "fire.jockey": "жокей-насос с баком", "fire.prv": "регулятор после пожарных насосов", "fire.reserve": "напор пожарных насосов",
         "fire.zoning": "число пожарных групп", "gvs.scheme": "отводы на ГВС и узлы учёта", "gvs.q_ht": "расход и насос циркуляции", "gvs.h_sup": "напор насоса циркуляции", "gvs.h_circ": "напор насоса циркуляции", "gvs.meter": "счётчик на подпитке ГВС", "room.pit": "дренажные насосы",
@@ -67,6 +67,8 @@ def affects(s: Any, key: str, d: dict[str, Any]) -> tuple[list[str], str]:
         out = like("aupt") or like("fire")
     elif g == "gvs":
         out = like("zone") if key in ("gvs.scheme", "gvs.meter", "gvs.dh_hx", "gvs.place") else like("circ", "t", "zone") if key == "gvs.t_hot" else like("circ") or like("zone")
+    elif g == "net":
+        return like("fire") if key in ("net.fire", "net.mat_fire") else like("zone"), "потери в сети и напор насосов"
     elif key == "pref.pump":
         out = like("zone", "fire")
     elif g == "ps" or key == "bld.z_pump":

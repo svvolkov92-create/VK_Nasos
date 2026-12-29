@@ -1,7 +1,7 @@
 """Три контрольных объекта ТЗ, ручная проверка напоров, правила схемы и журнал."""
 import pytest
 
-from vkcore.result import ERROR, WARN
+from vkcore.result import ERROR, INFO, WARN
 from vkcore.units import LS, M3H
 
 
@@ -183,11 +183,12 @@ def test_ready_flows(env):
     assert r.ok and r.groups[0].q == pytest.approx(1.97 * LS)
 
 
-def test_silent_gaps_are_reported(env):
-    """То, чего программа не считает, должно быть видно в журнале."""
+def test_reservoir_is_sized(env):
+    """Резервуар нужен — объём и размеры посчитаны, в журнале они сообщением."""
     p = env.load("two")
     p.set("tu.direct_ban", True)
-    assert "res:volume" in codes(env.run(p), WARN)
+    r = env.run(p)
+    assert "res:volume" in codes(r, INFO) and r.x["tank"].v > 0
 
 
 def test_independent_hand_calculation(env):

@@ -119,7 +119,7 @@ def test_fill_and_status(env):
     n = select.fill_empty(p.elements, r, env.db.items)
     r = env.run(p)
     assert n > 15 and r.x["status"][r.scheme.el("in1.chk").pos] == "pre"
-    assert not r.scheme.el("zone0.tank").model                   # объём бака неизвестен — программа не выбирает
+    assert r.scheme.el("zone0.tank").model == "WAV-300"          # объём бака посчитан по ночному режиму
     row = next(a for a in r.scheme.spec if "in1.v1" in a.keys)
     assert (row.model, row.maker, row.mass) == ("VT.314 DN40", "VALTEC", 1.717)          # наименьшие потери
 

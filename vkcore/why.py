@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from .house import Net
 from .result import Result, Step, Val, ZoneRes
 from .units import UNITS, elev, fmt
 
@@ -31,6 +32,10 @@ def lost(r: Result, fire: bool, key: str) -> list[Part]:
     return [p for p in out if p[1]]
 
 
+def segments(net: Net) -> list[Part]:
+    return [(s.name + (f", DN {s.pipe.dn:g}" if s.pipe else ""), s.h, "zones#net.on") for s in net.segs if s.h > 1e-9]
+
+
 def zone(r: Result, z: ZoneRes, hot: bool) -> list[Part]:
     i, d = z.idx, r.data
     src = d["zones"][i]
@@ -42,7 +47,7 @@ def zone(r: Result, z: ZoneRes, hot: bool) -> list[Part]:
         total = z.h_c
     rest = [*lost(r, False, f"zone{z.idx}"), ("Счётчик зоны", z.dh_own, "select")]
     net = total - sum(p[1] for p in out + rest)
-    out.append(("Сеть горячей воды до прибора" if hot else "Сеть до прибора", net, f"zones#zone{i}.{'h_h' if hot else 'h_c'}"))
+    out.append(("Сеть горячей воды до прибора" if hot else "Сеть до прибора", net, "zones#net.on" if d["net"]["on"] else f"zones#zone{i}.{'h_h' if hot else 'h_c'}"))
     return [p for p in [*out, *rest] if abs(p[1]) > 1e-9]
 
 
@@ -62,7 +67,7 @@ def step_of(r: Result, key: str) -> Step | None:
             q = r.positions.get(f"zone{m[1]}.{m[2]}")
             t = f"{q.title}: потери" if q else ""
         else:
-            t = {"q": nm + "секундный расход, " + ("общий" if r.data["gvs"]["scheme"] != "open" else "В1"), "h_c": nm + "требуемый напор, В1", "h_t": nm + "требуемый напор, Т3", "h_pump": nm + "напор насосов", "tank": nm + "объём бака"}.get(m[3], "")
+            t = {"q": nm + "секундный расход, " + ("общий" if r.data["gvs"]["scheme"] != "open" else "В1"), "h_c": nm + "требуемый напор, В1", "h_t": nm + "требуемый напор, Т3", "h_pump": nm + "напор насосов", "tank": f"{z.group.title}: бак для режима сна" if z.night and z.group else nm + "объём бака", "net_c": nm[:-2] + ", В1: потери до диктующего прибора", "net_h": nm[:-2] + ", Т3: потери до диктующего прибора"}.get(m[3], "")
             if m[3] == "q" and len(r.zones) == 1:
                 t = STEPS["q_s_tot" if r.data["gvs"]["scheme"] != "open" else "q_s_c"]
     else:
@@ -86,7 +91,7 @@ def why(r: Result, key: str) -> Why | None:
         return None
     w = Why(key, f"{v.section}: {v.title[0].lower() + v.title[1:]}" if v.section.startswith("Зона") else v.title, show(v, v.value), step=step_of(r, key), manual=show(v, v.computed) if v.manual else "")
     d, x = r.data, r.x
-    m = re.match(r"zone(\d+):(h_c|h_t|h_pump|q|tank)$", key)
+    m = re.match(r"zone(\d+):(h_c|h_t|h_pump|q|tank|q_night|net_c|net_h)$", key)
     head, _, fz = key.partition(":")
     if m:
         z = r.zones[int(m[1])]
@@ -96,14 +101,23 @@ def why(r: Result, key: str) -> Why | None:
         elif m[2] == "h_pump":
             gar = -(v.computed or 0) + z.h_req + z.reserve
             w.parts = [(f"Требуемый напор, {z.lead}", z.h_req, f"zones#zone{z.idx}.z"), ("Запас", z.reserve, f"zones#zone{z.idx}.reserve"), ("Уже есть перед насосами" if x["reservoir"] else "Гарантированный напор сети", -gar, "ps#ps.reservoir" if x["reservoir"] else "tu#tu.h_gar")]
+        elif m[2] in ("net_c", "net_h"):
+            w.parts = segments(x["house"][z.idx, "В1" if m[2] == "net_c" else "Т3"])
+            w.note = "Участки до самого дальнего прибора — на странице «Зоны», диаметры там же."
+        elif m[2] == "q_night":
+            w.go, w.note = "cons#cons.q_hr_min", "Доля зоны в наименьшем часовом расходе здания: по среднему часовому расходу зон."
         else:
-            w.go = "cons" if m[2] == "q" else "ps#ps.p_low"
+            w.go = "cons" if m[2] == "q" else "ps#ps.tank_v" if z.night else "ps#ps.p_low"
+    elif head == "h_fire_net":
+        f = next(a for a in x["fire_zones"] if a.key == (fz or "fire"))
+        w.parts = segments(x["house"][int(f.key[4:] or 0), f.code])
+        w.note = "Весь расход струй идёт до верхнего крана одним путём: это запас."
     elif head in ("h_fire", "h_fire_pump"):
         f = next(a for a in x["fire_zones"] if a.key == (fz or "fire"))
         i = f.key[4:]
         page = f"zones#zone{i}." if i else "fire#fire."
         if head == "h_fire":
-            w.parts = [p for p in [(f"Подъём до верхнего ПК, {elev(f.z_pk)}", f.z_pk - d["tu"]["z_ref"], page + "z_pk"), ("Напор у пожарного крана", x["h_pk"], "fire#fire.dn"), ("Сеть до крана", f.h_net, page + ("h_pk_net" if i else "h_net")), *lost(r, True, f.key)] if p[1]]
+            w.parts = [p for p in [(f"Подъём до верхнего ПК, {elev(f.z_pk)}", f.z_pk - d["tu"]["z_ref"], page + "z_pk"), ("Напор у пожарного крана", x["h_pk"], "fire#fire.dn"), ("Сеть до крана", f.h_net, "zones#net.on" if d["net"]["on"] and d["net"]["fire"] else page + ("h_pk_net" if i else "h_net")), *lost(r, True, f.key)] if p[1]]
             w.note = f"Сеть при пожаре даёт {fmt(d['tu']['h_gar_fire'], 1)} м."
         else:
             res = d["fire"]["reserve"] or 0.0

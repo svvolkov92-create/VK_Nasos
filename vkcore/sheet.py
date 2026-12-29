@@ -140,7 +140,10 @@ def notes(p: Project, r: Result) -> list[str]:
     if regs:
         out.append(f"Регуляторы давления {FLOOR_PRV[d['ps']['prv_floor']]}, настройка {fmt(x['prv_floor_set'] / M_PER_MPA)} МПа: {'; '.join(z.reg_text for z in regs).rstrip('.')}.")
     if d["fire"]["on"] and any(a["over"] for a in x.get("pk_rows", [])):
-        out.append(f"У пожарных кранов {'регуляторы давления' if d['fire']['cut'] == 'prv' else 'диафрагмы'}: " + "; ".join(f"{c} — эт. {ranges([a['floor'] for a in x['pk_rows'] if a['over'] and a['code'] == c])}" for c in dict.fromkeys(a["code"] for a in x["pk_rows"] if a["over"])) + ".")
+        out.append(f"У пожарных кранов {'регуляторы давления' if d['fire']['cut'] == 'prv' else 'диафрагмы'}: " + "; ".join([f"{a.code} — эт. {ranges(a.floors)}, отверстие {fmt(a.d, 1)} мм" for a in x["disks"]] if x.get("disks") else [f"{c} — эт. {ranges([a['floor'] for a in x['pk_rows'] if a['over'] and a['code'] == c])}" for c in dict.fromkeys(a["code"] for a in x["pk_rows"] if a["over"])]) + ".")
+    for z in r.zones:
+        if z.group and z.night and z.night.bad and z.night.way == "tank":
+            out.append(f"{z.group.sysm}: ночью насосы отключаются при {fmt(z.night.out / M_PER_MPA)} МПа и включаются при {fmt(z.night.on / M_PER_MPA)} МПа, воду держит бак.")
     if x.get("fire_heads"):
         out.append("Патрубки ГМ-80 вывести наружу на высоту 1,20±0,15 м от земли, не дальше 200 м от пожарного гидранта, со светоотражающим указателем.")
     if any(g.fire for g in r.groups):
@@ -150,7 +153,7 @@ def notes(p: Project, r: Result) -> list[str]:
     if r.groups:
         out.append("Насосные агрегаты установить на виброизолирующие основания.")
     if x["reservoir"]:
-        out.append("Объём резервуара определить отдельным расчётом.")
+        out.append(f"Приёмный резервуар: {x['tank'].text}." if x.get("tank") else "Объём резервуара определить отдельным расчётом.")
     miss = [e.name for e in r.scheme.els if e.kind in ("pump", "drain", "meter") and not e.model and e.counted]
     if miss:
         out.append("Марки, которых нет в спецификации, определяются по опросным листам.")
@@ -386,9 +389,16 @@ SPEC_COLS = [("Позиция", 20), ("Наименование и технич�
 
 def extras(p: Project, r: Result) -> list[dict]:
     """Материалы помимо схемы: трубы, фитинги, крепления и рамы по плану помещения, затем вписанное вручную."""
+    from .room import approved  # room сам пользуется листами
     ro, pl = p.data["room"], r.x.get("room")
-    rows = [{"name": a.name, "doc": a.doc, "len": a.qty, "unit": a.unit, "m1": a.mass, "note": a.note, "plan": True} for a in pl.bom] if pl and ro["bom"] and ro["l"] and ro["w"] else []
-    return rows + p.pipes
+    rough = not approved(p, pl)                             # план не утверждён: трассу проложила программа, количества — предварительные
+    rows = [{"name": a.name, "doc": a.doc, "len": a.qty, "unit": a.unit, "m1": a.mass, "note": "; ".join(t for t in ("предварительно" if rough else "", a.note) if t), "sec": ROUGH if rough else PLAN, "rough": rough} for a in pl.bom] if pl and ro["bom"] and ro["l"] and ro["w"] else []
+    disks = [{"name": f"Диафрагма для пожарного крана DN {p.data['fire']['dn']}, отверстие {fmt(a.d, 1)} мм, {a.code}, эт. {ranges(a.floors)}", "len": a.n, "unit": "шт.", "note": r.x.get("disk_note", ""), "sec": "Пожарные краны"} for a in r.x.get("disks", [])]
+    return disks + rows + p.pipes
+
+
+PLAN = "Трубы, фитинги и крепления в помещении"
+ROUGH = PLAN + ". Количества со знаком ≈ предварительные: посчитаны по автоматической трассе, уточнить после утверждения плана"
 
 
 def spec_rows(rows: list[SpecRow], extra: list[dict]) -> list[list[str]]:
@@ -401,12 +411,14 @@ def spec_rows(rows: list[SpecRow], extra: list[dict]) -> list[list[str]]:
         out.append([a.pos, a.name, a.model, a.code, a.maker, a.unit, fmt(a.qty, 0), fmt(a.mass, 2, True) if a.mass else "", a.note])
     if extra:
         n = len(rows)
-        plan = any(t.get("plan") for t in extra)
-        out.append(["", "Трубы, фитинги и крепления в помещении" if plan else "Трубы обвязки", "", "", "", "", "", "", ""])
+        own = "Трубы, вписанные вручную" if any(t.get("sec") in (PLAN, ROUGH) for t in extra) else "Трубы обвязки"
+        last = None
         for i, t in enumerate(extra, 1):
-            if plan and not t.get("plan") and extra[i - 2].get("plan"):
-                out.append(["", "Трубы, вписанные вручную", "", "", "", "", "", "", ""])
-            out.append([str(n + i), t["name"], t.get("doc", ""), "", t.get("maker", ""), t.get("unit", "м"), fmt(t["len"], 1, True), fmt(t.get("m1"), 2, True) if t.get("m1") else "", t.get("note", "")])
+            sec = t.get("sec", own)
+            if sec != last:
+                out.append(["", sec, "", "", "", "", "", "", ""])
+                last = sec
+            out.append([str(n + i), t["name"], t.get("doc", ""), "", t.get("maker", ""), t.get("unit", "м"), ("≈ " if t.get("rough") else "") + fmt(t["len"], 1, True), fmt(t.get("m1"), 2, True) if t.get("m1") else "", t.get("note", "")])
     return out
 
 

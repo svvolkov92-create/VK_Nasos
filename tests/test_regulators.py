@@ -124,10 +124,11 @@ def test_fire_regulator_cannot_help(env):
 
 def test_hydrant_regulators_instead_of_diaphragms(env):
     p = env.load("two")
-    assert "fire:diaphragm" in codes(env.run(p), "предупреждение")
+    r = env.run(p)
+    assert "fire:diaphragm" in codes(r, "сообщение") and r.x["disks"]
     p.set("fire.cut", "prv")
     r = env.run(p)
-    assert "fire:diaphragm" in codes(r, "сообщение")
+    assert "fire:diaphragm" in codes(r, "сообщение") and not r.x.get("disks")
     assert any("регуляторы давления: В2 — эт." in t for t in sheet.notes(p.on(r.data), r))
 
 

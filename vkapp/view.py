@@ -19,10 +19,14 @@ from vkcore.scheme import El, Line, Mov, Txt
 from vkcore.sheet import Page
 from vkcore.ugo import SYMS, tags
 
-from .style import C
+from .style import C, lum, mix
 
-COL = {"VK_V0": "#2323c8", "VK_V1": "#0f7fe0", "VK_V1_2": "#123a8c", "VK_V1_3": "#17a2d6", "VK_V1_4": "#0c8a8a", "VK_V2": "#d911c9", "VK_V2_2": "#a00f5a", "VK_V2_3": "#b23ad9", "VK_V2_4": "#7a2bb8", "VK_T3": "#d0211c", "VK_T4": "#15803d", "VK_DRENAZH": "#7a756c"}
-INK = "#1b1a18"
+
+def pipe_color(sysm: str) -> str:
+    """Цвет системы на листе: на тёмном листе трубы светлее."""
+    return C.PIPES.get(sys_layer(sysm)[3:], C.PIPES["V0"])
+
+
 ST = {"ok": "#2d7a33", "pre": "#d99a00", "old": "#d99a00", "bad": "#c4281c", "none": "#c4281c"}
 LAYERS = {"kip": "Приборы (КИП)", "callouts": "Выноски позиций", "labels": "Подписи"}
 PX = 100                                       # размер шрифта, в котором рисуется текст перед масштабированием
@@ -144,7 +148,7 @@ class SchemeView(QWidget):
         pic = QPicture()
         q = QPainter(pic)
         q.setRenderHint(QPainter.RenderHint.Antialiasing)
-        q.fillRect(QRectF(0, 0, pg.w, pg.h), QColor("white"))
+        q.fillRect(QRectF(0, 0, pg.w, pg.h), QColor(C.PAPER))
         q.translate(0, pg.h)
         q.scale(1, -1)
         if pg.scheme:
@@ -152,28 +156,28 @@ class SchemeView(QWidget):
             q.save()
             q.translate(*pg.shift)
             for g in s.segs:
-                q.setPen(QPen(QColor(COL[sys_layer(g.sysm)]), 0.7))
+                q.setPen(QPen(QColor(pipe_color(g.sysm)), 0.7))
                 q.drawPolyline(QPolygonF([QPointF(*a) for a in g.pts]))
             for name, x, y, rot, attrs in s.marks:
                 if name == "UZEL_M" and "callouts" in self.hidden:
                     continue
                 if name == "UZEL_M":
                     q.setPen(Qt.PenStyle.NoPen)
-                    q.setBrush(QColor(INK))
+                    q.setBrush(QColor(C.PINK))
                     q.drawEllipse(QPointF(x, y), 0.4, 0.4)
                 else:
                     self._sym(q, name, x, y, rot, attrs)
             for e in s.els:
                 if e.kind == "kip" and "kip" in self.hidden:
                     continue
-                self._sym(q, e.block, e.x, e.y, e.rot, {"TAG": e.tag, "POS": e.pos}, "#b5520a" if e.added else INK)
+                self._sym(q, e.block, e.x, e.y, e.rot, {"TAG": e.tag, "POS": e.pos}, ("#b5520a" if lum(C.PAPER) > 0.4 else "#ffa866") if e.added else "")
             q.setBrush(Qt.BrushStyle.NoBrush)
-            q.setPen(QPen(QColor(INK), 0.2))
+            q.setPen(QPen(QColor(C.PINK), 0.2))
             for ln in s.lines:
                 if ln.layer == "GRANITSA":
                     self._dash(q, ln)
                     continue
-                q.setPen(QPen(QColor(INK), 0.2))
+                q.setPen(QPen(QColor(C.PINK), 0.2))
                 if ln.layer != "VYNOSKA" or "callouts" not in self.hidden:
                     q.drawPolyline(QPolygonF([QPointF(*a) for a in ln.pts]))
             for t in s.txts:
@@ -182,7 +186,7 @@ class SchemeView(QWidget):
                     self._text(q, t)
             q.restore()
         for pts, code in pg.pipes:
-            q.setPen(QPen(QColor(COL[sys_layer(code)]), 0.7))
+            q.setPen(QPen(QColor(pipe_color(code)), 0.7))
             q.drawPolyline(QPolygonF([QPointF(*a) for a in pts]))
         for name, x, y, rot, attrs in pg.syms:
             self._sym(q, name, x, y, rot, attrs)
@@ -190,7 +194,7 @@ class SchemeView(QWidget):
         for ln in pg.dashes:
             self._dash(q, ln)
         for ln in pg.lines:
-            q.setPen(QPen(QColor(INK), 0.25 if ln.layer.endswith("TONK") else 0.5))
+            q.setPen(QPen(QColor(C.PINK), 0.25 if ln.layer.endswith("TONK") else 0.5))
             q.drawPolyline(QPolygonF([QPointF(*a) for a in ln.pts]))
         for t in pg.txts:
             self._text(q, t)
@@ -199,13 +203,13 @@ class SchemeView(QWidget):
 
     def _dash(self, q: QPainter, ln: Line) -> None:
         """Граница установки: короткий штрих, чтобы читался и на маленьком экране."""
-        pen = QPen(QColor("#7a756c"), 0.3)
+        pen = QPen(QColor(mix(C.PINK, C.PAPER, 0.45)), 0.3)
         pen.setDashPattern([10, 5])
         q.setPen(pen)
         q.drawPolyline(QPolygonF([QPointF(*a) for a in ln.pts]))
 
-    def _sym(self, q: QPainter, name: str, x: float, y: float, rot: int, attrs: dict[str, str], ink: str = INK) -> None:
-        s = SYMS[name]
+    def _sym(self, q: QPainter, name: str, x: float, y: float, rot: int, attrs: dict[str, str], ink: str = "") -> None:
+        s, ink = SYMS[name], ink or C.PINK
         q.save()
         q.translate(x, y)
         q.rotate(rot)
@@ -234,8 +238,8 @@ class SchemeView(QWidget):
                 self._text(q, Txt(attrs[tag], tx, ty, h, "MC", -rot), ink)
         q.restore()
 
-    def _text(self, q: QPainter, t: Txt, ink: str = INK) -> None:
-        w = font.width(t.s, t.h)
+    def _text(self, q: QPainter, t: Txt, ink: str = "") -> None:
+        w, ink = font.width(t.s, t.h), ink or C.PINK
         q.save()
         q.translate(t.x, t.y)
         q.rotate(t.rot)
@@ -276,7 +280,9 @@ class SchemeView(QWidget):
             path.addRect(QRectF(0, 0, self.page.w, self.page.h))
             hole = QPainterPath()
             hole.addRect(self._r(m.rect).adjusted(-5, -8, 5, 5))
-            q.fillPath(path - hole, QColor(255, 255, 255, 190))
+            veil = QColor(C.PAPER)
+            veil.setAlpha(190)
+            q.fillPath(path - hole, veil)
         for seg, w, alpha in ((self.hover, 2.4, 90), (self.pipe, 2.4, 170)):
             if seg:
                 q.setBrush(Qt.BrushStyle.NoBrush)
@@ -602,7 +608,7 @@ class MiniMap(QWidget):
         self.setGeometry(v.width() - round(h * pg.w / pg.h) - 12, v.height() - h - 12, round(h * pg.w / pg.h), h)
         if self.of is not v.pic or self.pm is None or self.pm.size() != self.size():
             self.of, self.pm = v.pic, QPixmap(self.size())
-            self.pm.fill(QColor("white"))
+            self.pm.fill(QColor(C.PAPER))
             q = QPainter(self.pm)
             q.setRenderHint(QPainter.RenderHint.Antialiasing)
             q.scale(self.width() / pg.w, self.height() / pg.h)

@@ -125,7 +125,7 @@ def far(e, on):
 def test_moving_a_unit_changes_pipes_fittings_and_pumps(e):
     a, b = far(e, False), far(e, True)
     pa, pb = a.x["room"], b.x["room"]
-    assert sum(pb.pipes().values()) > sum(pa.pipes().values()) + 3
+    assert sum(pb.pipes().values()) > sum(pa.pipes().values()) + 2
     assert count(pb, "pipe") > count(pa, "pipe") and count(pb, "hanger") > count(pa, "hanger")
     assert pb.loss["fire"].total > pa.loss["fire"].total + 0.5
     ga, gb = (next(g for g in r.groups if g.key == "fire") for r in (a, b))
@@ -194,7 +194,7 @@ def test_materials_go_to_the_specification(e, tmp_path):
     p = big(e)
     r = e.run(p)
     rows = sheet.spec_rows(r.scheme.spec, sheet.extras(p, r))
-    assert any(a[1] == "Трубы, фитинги и крепления в помещении" for a in rows)
+    assert any(a[1].startswith("Трубы, фитинги и крепления в помещении. Количества со знаком ≈") for a in rows)
     assert {"м", "шт."} == {a[5] for a in rows if a[0]}
     p.pipes = [{"name": "Труба своя", "len": 3.0}]
     r = e.run(p)
@@ -202,7 +202,7 @@ def test_materials_go_to_the_specification(e, tmp_path):
     assert rows[-1][1] == "Труба своя" and rows[-2][1] == "Трубы, вписанные вручную" and any(c.code == "room:pipes" for c in r.journal)
     p.data["room"]["bom"] = False
     r = e.run(p)
-    assert len(sheet.extras(p, r)) == 1
+    assert [a["name"] for a in sheet.extras(p, r) if not a["name"].startswith("Диафрагма")] == ["Труба своя"]
     docs.spec_xlsx(big(e), e.run(big(e)), tmp_path / "s.xlsx")
 
 

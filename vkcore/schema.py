@@ -47,6 +47,12 @@ _gvs = _has("gvs.scheme", "closed", "open")
 _wt = _has("wt.on", True)
 _aupt = _has("aupt.on", True)
 _two = _has("inlet.count", 2)
+_risers, _floors = _has("net.scheme", "risers"), _has("net.scheme", "floors")
+_vfd = _has("ps.control", "vfd")
+
+
+def _tank(d: Data) -> bool:
+    return d["ps"]["reservoir"] != "no"
 
 
 def _fire_zones(d: Data) -> bool:
@@ -128,6 +134,19 @@ GROUPS: list[Group] = [
         F("gvs.h_sup", "Потери в подающих трубах при циркуляции", unit="head", show=_gvs), F("gvs.h_circ", "Потери в циркуляционных трубах", unit="head", show=_gvs),
         F("gvs.h_hx_circ", "Потери в теплообменнике при циркуляции", unit="head", default=1.0, show=_closed),
     ]),
+    Group("net", "Сеть дома", [
+        F("net.on", "Считать потери в сети по схеме дома", "bool", default=False, help="Участки до диктующего прибора программа соберёт сама. Число в таблице зон тогда не используется; участки, вписанные вручную, важнее."),
+        F("net.scheme", "Как разведена вода", "choice", default="risers", options=[("risers", "стояки у квартир"), ("floors", "главный стояк, на этажах — коллекторы")]),
+        F("net.ff", "Квартир на этаже", "int", lo=1, hi=100, help="Пусто — квартиры здания, разделённые на число этажей."),
+        F("net.nr", "Стояков в доме", "int", lo=1, hi=60, show=_risers, help="Пусто — по стояку на две квартиры этажа."),
+        F("net.place", "Насосная", "choice", default="end", options=[("end", "у торца дома"), ("mid", "в середине дома")], show=_risers),
+        F("net.l0", "От насосной до первого стояка", unit="len", default=12.0, lo=0, hi=1000, nd=1), F("net.step", "Между стояками", unit="len", default=8.0, lo=0.5, hi=200, nd=1, show=_risers),
+        F("net.lf", "Труба в квартире до дальнего прибора", unit="len", default=8.0, lo=0, hi=100, nd=1, show=_risers), F("net.lk", "От коллектора до дальнего прибора", unit="len", default=25.0, lo=0, hi=200, nd=1, show=_floors),
+        F("net.h_flat", "Потери в фильтре и клапане квартиры", unit="head", default=1.0, lo=0, hi=20, nd=1),
+        F("net.mat_main", "Трубы в подвале", "choice", default="Сталь оцинкованная", options=[(m, m) for m in MATS]), F("net.mat_riser", "Трубы стояков", "choice", default="Полипропилен PP-R SDR6", options=[(m, m) for m in MATS]),
+        F("net.mat_flat", "Трубы в квартирах", "choice", default="Полипропилен PP-R SDR6", options=[(m, m) for m in MATS]), F("net.v", "Скорость, не больше, м/с", default=1.5, lo=0.3, hi=3, nd=1),
+        F("net.fire", "Потери до диктующего ПК — тоже по схеме дома", "bool", default=False, show=_fire), F("net.mat_fire", "Трубы В2", "choice", default="Сталь оцинкованная", options=[(m, m) for m in MATS], show=lambda d: bool(d["fire"]["on"] and d["net"]["fire"])),
+    ]),
     Group("fire", "Пожаротушение", [
         F("fire.on", "Есть внутренний противопожарный водопровод (В2)", "bool", default=True),
         F("fire.jets", "Число струй", "int", show=_fire, lo=1, hi=8), F("fire.q_jet", "Расход струи", unit="flow_s", show=_fire, help="Пусто — по табл. 7.3 СП 10.13130.2020 для выбранного крана."),
@@ -138,13 +157,15 @@ GROUPS: list[Group] = [
         F("fire.system", "Система", "choice", default="sep", options=[("sep", "раздельная"), ("joint", "объединённая с В1"), ("aupt", "совмещённая с АУПТ")], show=_fire),
         F("fire.zoning", "Пожарные насосы", "choice", default="one", options=[("one", "одна группа на здание"), ("zones", "своя группа на каждую зону")], show=_fire_zones, help="При группах по зонам отметки и потери ПК задаются на странице «Зоны»."),
         F("fire.z_pk", "Отметка диктующего ПК", unit="len", show=_one_fire, nd=3), F("fire.z_low", "Отметка нижнего ПК", unit="len", default=1.35, show=_one_fire, nd=3),
-        F("fire.h_net", "Потери в сети до диктующего ПК", unit="head", show=_one_fire),
+        F("fire.h_net", "Потери в сети до диктующего ПК", unit="head", show=lambda d: _one_fire(d) and not (d["net"]["on"] and d["net"]["fire"])),
         F("fire.n_pk", "Пожарных кранов в здании", "int", show=_fire, lo=1, hi=5000, help="Меньше 12 — допускается один трубопровод к насосам и один ввод (СП 10.13130.2020, п. 12.27 и 6.1.7). Пусто — как для 12 и более."),
         F("fire.lines", "Трубопроводов к насосам и от них", "choice", default="auto", options=[("auto", "по норме"), ("1", "по одному"), ("2", "по два")], show=_fire),
         F("fire.heads", "Патрубки ГМ-80 для пожарных машин", "bool", default=False, show=_fire, help="Норма требует их при расходе ВПВ больше 10 л/с: не менее двух, DN 80 (СП 10.13130.2020, п. 12.17). Если нужны, а галочки нет, программа предупредит."),
         F("fire.jockey", "Жокей-насос с мембранным баком", "bool", default=False, show=_fire, help="Держит давление в сети, не требуется нормой. Допускается п. 6.1.11 СП 10.13130.2020."),
         F("fire.bypass", "Обводная линия вокруг пожарных насосов", "bool", default=True, show=_fire, help="Затвор и обратный клапан: пока насосы стоят, сеть В2 наполнена под напором ввода. Норма её не требует. После резервуара не ставится."),
         F("fire.cut", "Избыток давления у ПК снижают", "choice", default="disk", options=[("disk", "диафрагмы"), ("prv", "регуляторы давления")], show=_fire, help="Ставят между клапаном и головкой при давлении больше 0,45 МПа (СП 10.13130.2020, п. 7.5). На этажах с избытком."),
+        F("fire.disk_n", "Одно отверстие диафрагмы на этажей", "int", lo=1, hi=4, show=lambda d: bool(d["fire"]["on"]) and d["fire"]["cut"] == "disk", help="Пусто — 3. Норма допускает 3–4 этажа (СП 10.13130.2020, п. 7.5). Если нижнему этажу всё ещё много, программа поделит группу сама."),
+        F("fire.n_floor", "Пожарных кранов на этаже", "int", lo=1, hi=50, show=_fire, help="Чтобы сосчитать диафрагмы. Пусто — по числу кранов в здании или по числу струй."),
         F("fire.prv", "Регулятор после пожарных насосов", "choice", default="auto", options=[("auto", "по расчёту"), ("no", "не ставить")], show=_fire, help="По расчёту — если без расхода давление у нижнего ПК выше предела (СП 10.13130.2020, п. 6.2.20, 13.12–13.14)."),
         F("fire.reserve", "Запас по напору В2", unit="head", default=2.0, show=_fire), F("fire.confirmed", "Число струй и расход подтверждены инженером", "bool", default=False, show=_fire),
         F("aupt.on", "Есть АУПТ от этого ввода", "bool", default=False), F("aupt.q", "АУПТ: расход на вводе в узел управления", unit="flow_s", show=_aupt, required=True),
@@ -168,8 +189,17 @@ GROUPS: list[Group] = [
         F("ps.prv_n", "Таких ответвлений на этаже", "int", lo=1, hi=100, help="Квартир или коллекторов на одном этаже: чтобы сосчитать регуляторы. Пусто — без количества."),
         F("ps.h_int", "Потери в обвязке насосной", unit="head", help="Пусто — по плану помещения: трубы, фитинги и арматура. Пока размеры помещения не заданы — 2 м."), F("ps.axis", "Ось насоса над полом", unit="len", default=0.3),
         F("ps.p_low", "Снижение напора до включения насосов (каскад)", unit="head", default=10.0, show=_has("ps.control", "cascade")),
-        F("ps.tank_v", "Объём бака по данным изготовителя", unit="volume_l", show=_has("ps.control", "vfd"), help="При частотном регулировании расчёт не выполняется.", nd=0),
+        F("ps.night", "Если ночной расход меньше допустимого для насоса", "choice", default="tank", options=[("tank", "режим сна с баком"), ("small", "малый ночной насос"), ("none", "оставить как есть")], show=_vfd, help="Насос с частотным приводом нельзя долго держать на малой подаче: вода в корпусе греется."),
+        F("ps.q_low", "Наименьшая подача одного насоса", unit="flow_h", lo=0, show=_vfd, help="По паспорту насоса. Пусто — из базы, а если там нет — 10 % номинальной подачи (допущение)."),
+        F("ps.starts", "Включений ночью в час, не больше", "int", lo=1, hi=200, show=_vfd, help="Пусто — 8: СП 30.13330.2020, п. 14.8 даёт 6–10. Чем больше, тем меньше бак. Руководство Антарус MLV допускает до 200 пусков в час у двигателей до 4 кВт."),
+        F("ps.night_drop", "Падение давления ночью до включения", unit="head", lo=1, hi=40, nd=1, show=_vfd, help="Пусто — 8 м, но не больше потерь в сети, которых ночью нет."),
+        F("ps.tank_v", "Объём бака по данным изготовителя", unit="volume_l", show=_vfd, help="Пусто — по расчёту ночного режима.", nd=0),
         F("ps.tank_level", "Уровень воды над осью насоса при разрыве струи", unit="len", default=0.5),
+        F("ps.res_fill", "Резервуар: сколько даёт сеть", unit="flow_h", lo=0, show=_tank, help="Пусто — разрешённый часовой расход из ТУ, а если его нет — суточный, поделённый на 24."),
+        F("ps.res_hours", "Резервуар: время тушения", unit="time_h", lo=0, hi=36000, nd=1, show=_tank, help="Пусто — 1 час (СП 10.13130.2020, п. 6.1.23)."),
+        F("ps.res_top", "Резервуар пополняется во время пожара", "bool", default=False, show=_tank, help="Только если это подтвердила ресурсоснабжающая организация."),
+        F("ps.res_n", "Резервуаров", "int", lo=1, hi=10, show=_tank, help="Пусто — 2: один можно мыть, пока работает другой."),
+        F("ps.res_level", "Резервуар: глубина воды", unit="len", lo=0.3, hi=10, show=_tank, help="Пусто — 1,6 м."), F("ps.res_w", "Резервуар: ширина одного", unit="len", lo=0.3, hi=30, show=_tank, help="Пусто — 2,0 м. Длину программа посчитает."),
         F("ps.noise", "Ограничения по шуму", "text"), F("ps.eta", "КПД насоса для оценки мощности", unit="percent", help="Если пусто — из справочника."),
     ]),
     Group("room", "Помещение", [
@@ -201,7 +231,7 @@ ZONE = [
 ]
 # поля, от которых зависят схема и подбор: остальные на странице свёрнуты
 MAIN = {"bld": {"floors", "floor_h", "z_pump", "z_meter", "fclass", "flats"}, "tu": {"number", "date", "h_gar", "h_gar_fire", "h_max", "z_ref", "q_day", "direct_ban"}, "inlet": {"count", "node", "dn", "length", "z", "prv"},
-        "gvs": {"scheme", "q_ht", "h_sup", "h_circ"}, "fire": {"on", "jets", "dn", "system", "zoning", "z_pk", "h_net", "n_pk", "confirmed"}, "aupt": {"on", "q", "h"}, "ps": {"n_work", "n_res", "n_res_fire", "control", "reservoir", "prv_floor"}}
+        "gvs": {"scheme", "q_ht", "h_sup", "h_circ"}, "fire": {"on", "jets", "dn", "system", "zoning", "z_pk", "h_net", "n_pk", "disk_n", "n_floor", "confirmed"}, "aupt": {"on", "q", "h"}, "ps": {"n_work", "n_res", "n_res_fire", "control", "q_low", "starts", "night_drop", "tank_v", "reservoir", "res_fill", "res_hours", "res_top", "res_n", "res_level", "res_w", "prv_floor"}, "net": {"on", "scheme", "ff", "nr", "place", "l0", "step", "lf", "lk", "fire"}}
 FLOOR_PRV = {"flat": "на ответвлениях в квартиры", "floor": "на этажных коллекторах"}
 READY_ZONE = {"q_s", "q_s_c", "q_s_h", "q_hr"}
 FIRE_ZONE = {"z_pk", "z_pk_low", "h_pk_net"}
@@ -214,7 +244,7 @@ FIELDS: dict[str, F] = {f.key: f for g in GROUPS for f in g.fields}
 
 def new_zone(n: int = 1) -> dict:
     return {"n": n, "use": "res", "meter": False, "z_pk": None, "z_pk_low": None, "h_pk_net": None, "floors": "", "z": None, "h_free": 20.0, "z_low": None, "h_c": None, "h_h": None, "reserve": 2.0,
-            "supply": "auto", "q_s": None, "q_s_c": None, "q_s_h": None, "q_hr": None, "segments": []}
+            "supply": "auto", "q_s": None, "q_s_c": None, "q_s_h": None, "q_hr": None, "segments": [], "net_dn": {}}
 
 
 def new_data() -> Data:
@@ -229,6 +259,11 @@ def new_data() -> Data:
 
 def visible(f: F, d: Data) -> bool:
     return f.show is None or f.show(d)
+
+
+def active(f: F, d: Data) -> bool:
+    """Поле участвует в расчёте: сеть дома, пока её расчёт не включён, — нет."""
+    return visible(f, d) and (d["net"]["on"] or f.key == "net.on" or not f.key.startswith("net."))
 
 
 def main(key: str) -> bool:

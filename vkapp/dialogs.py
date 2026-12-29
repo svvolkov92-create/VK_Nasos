@@ -15,7 +15,8 @@ from vkcore.schema import FIELDS
 
 from .preview import fill_makers
 from .state import State
-from .style import ACCENTS, dress
+from .style import ACCENTS, OLD, dress
+from .themes import Gallery
 from .update import Checker
 from .widgets import Combo, Edit, button, label
 
@@ -32,7 +33,7 @@ class Settings(QDialog):
         super().__init__(win)
         self.st, self.win = st, win
         self.setWindowTitle("Настройки")
-        self.resize(820, 560)
+        self.resize(1010, 660)
         h = QHBoxLayout(self)
         h.setContentsMargins(0, 0, 0, 0)
         self.list = QListWidget()
@@ -81,10 +82,15 @@ class Settings(QDialog):
                 self.cfg(key, x)
                 self.win.apply_style()
                 dress(self)
+                self.c_acc.setEnabled(self.st.cfg["theme"] in OLD)
+                self.themes.update()
             return put
-        self.c_theme = self.combo(v, "Тема", [("system", "как в Windows"), ("light", "светлая"), ("dark", "тёмная")], self.st.cfg.get("theme", "light"), style("theme"))
-        self.c_acc = self.combo(v, "Акцент", [(k, a[0]) for k, a in ACCENTS.items()], self.st.cfg.get("accent", "orange"), style("accent"))
-        v.addWidget(label("Лист схемы всегда белый — как на печати.", "sub"))
+        self.themes = Gallery(self.st.cfg.get("theme", ""))
+        self.themes.picked.connect(style("theme"))
+        v.addWidget(self.themes)
+        self.c_acc = self.combo(v, "Акцент прежних тем", [(k, a[0]) for k, a in ACCENTS.items()], self.st.cfg.get("accent", "orange"), style("accent"))
+        self.c_acc.setEnabled(self.st.cfg.get("theme") in OLD)
+        v.addWidget(label("В «Синьке» и «Чёрном поле» лист схемы на экране тёмный, в остальных темах белый. DXF и документы от темы не зависят.", "sub", True))
         self.combo(v, "Схема рядом с данными", [("right", "справа"), ("below", "снизу")], self.st.cfg.get("place", "right"), lambda x: (self.cfg("place", x), self.win.place()))
         v.addWidget(label("Ширину панелей меняйте, перетаскивая границу. Режим «данные / вместе / схема» запоминается для каждой страницы.", "sub", True))
 

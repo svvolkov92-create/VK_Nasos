@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -18,7 +19,7 @@ from .clash import Clash
 from .piping import Item, Loss, Part, Tree, joints, names
 from .project import Project
 from .result import PumpGroup, Result
-from .route import TRIES, Router
+from .route import QUICK, TRIES, Router
 from .ugo import SYMS
 from .units import fmt
 
@@ -126,7 +127,8 @@ class Unit:
     def arm(self, port: str) -> tuple[int, int, int] | None:
         """Направление от патрубка внутрь агрегата; None — труба подходит с любой стороны."""
         if self.kind == "tank":
-            return 0, 0, 1                                   # патрубок снизу: сверху труба прошла бы сквозь бак
+            p = self.ports[port]                             # патрубок снизу выведен вперёд: труба подходит спереди, сбоку или из-под потолка
+            return piping.way(self.world(p), self.world((p[0], p[1] - 0.1, p[2])))
         if self.kind not in ("pumps", "node"):
             return None
         p = self.ports[port]
@@ -594,6 +596,7 @@ def frame(x0: float, x1: float, b: float) -> list[Solid]:
     return out + [Solid((x, 0.02 + t, 0.0), (x + t, b - 0.02 - t, FRAME), 0.0, "frame", True) for x in (x0, (x0 + x1 - t) / 2, x1 - t)]
 
 
+STUB = 0.09                                # вылет патрубка бака перед корпусом: труба с фитингом проходит мимо стенки
 LEG = 0.36                                 # ножки бака: доля диаметра от оси
 LEGS = (pi / 6, 5 * pi / 6, 3 * pi / 2)
 
@@ -640,6 +643,9 @@ class Maker:
         f = next((f for f in self.r.x.get("fire_zones", []) if f.group is g), None)
         if f and f.jockey:
             rows.append((f"{g.key}.j", f.jockey))
+        z = next((z for z in self.r.zones if z.group is g), None)
+        if z and z.small:
+            rows.append((f"{g.key}.j", z.small))
         rows = [a for a in rows if a[0] + ".p" in self.by_key]
         if not rows or not (g.suction and g.pressure and g.branch):
             return None
@@ -918,10 +924,10 @@ class Maker:
         d, h, exact = sizes.tank(rec, v)
         u = Unit(key, name, "tank", d, d, h, "размеры из базы оборудования" if exact else "размеров нет: приняты по объёму", not exact, carry=(d, h), mass=rec.get("mass"))
         z0 = tank_base(h)
-        u.solids = [Solid((d / 2, d / 2, z0), (d / 2, d / 2, h), d / 2, "tank", True), Solid((d / 2, d / 2, z0 - 0.08), (d / 2, d / 2, z0), 0.02, "steel", True)]
+        u.solids = [Solid((d / 2, d / 2, z0), (d / 2, d / 2, h), d / 2, "tank", True), Solid((d / 2, d / 2, z0 - 0.08), (d / 2, d / 2, z0), 0.02, "steel", True), Solid((d / 2, d / 2, z0 - 0.08), (d / 2, d + STUB, z0 - 0.08), 0.02, "steel", True)]
         u.solids += [Solid((d / 2 + d * LEG * cos(a), d / 2 + d * LEG * sin(a), 0.0), (d / 2 + d * LEG * cos(a), d / 2 + d * LEG * sin(a), z0 + 0.05), 0.018, "frame", True) for a in LEGS]
         u.things = [Thing("tank", (d / 2, d / 2, 0.0), "z", h, title=f"{name}, {fmt(v * 1000, 0)} л" + (f", {model}" if model else ""), size=(d, d, h))]
-        u.ports = {"in": (d / 2, d / 2, z0 - 0.08)}          # патрубок снизу, труба подходит между ножками
+        u.ports = {"in": (d / 2, d + STUB, z0 - 0.08)}       # патрубок снизу, между ножками выведен вперёд: труба опускается перед баком
         if d >= 0.4:
             u.items = [Item("anchor", "Анкер М10 в пол", "", 3)]
         u.size = f"{fmt(v * 1000, 0)} л" + (f", {model}" if model else "")
@@ -959,7 +965,7 @@ def build(p: Project, r: Result, rules: Rules, items: Callable[[str], list[dict[
     if d["wt"]["on"]:
         us.append(mk.box("wt", "Блок водоподготовки", "wt", (1.4, 0.7, 1.8), "box", "размеры условные: впишите по паспорту"))
     if x.get("reservoir"):
-        us.append(mk.box("res", "Резервуар", "res", (2.0, 1.5, 1.5), "tank", "объём программа не считает: впишите размеры"))
+        us.append(mk.box("res", "Резервуар", "res", (2.0, 1.5, 1.5), "tank", "на плане условно: размеры по расчёту — на странице «Насосная»"))
         links.append(Link(src, "res.in", "В0", dn_in, "К резервуару", qi, qi + qf, main))
         src = "res.out"
     top = h - 0.35
@@ -975,7 +981,7 @@ def build(p: Project, r: Result, rules: Rules, items: Callable[[str], list[dict[
             out(f"net{zr.idx}", f"В1, зона {zr.n}: в сеть", "node.out" if node else "in1", "В1", zr.pipe.dn, zr.q, zr.q)
     hh = ff = False
     for g in r.groups:
-        if "jockey" in g.key or g.key.endswith(".j"):
+        if g.key.startswith(("jockey", "night")):
             continue
         u = mk.pumps(g)
         if not u:
@@ -1148,7 +1154,7 @@ def layouts(pl: Plan, r: Rules) -> Iterator[tuple[int, list[Any]]]:
                 total += pick[0]
             else:
                 u.x = u.y = None
-                lost += 1
+                lost += 1 if u.kind in ("tank", "panel") else 3          # лучше остаться без бака, чем без насосов
         for u in todo:                                       # патрубки почти на одной оси — ставим точно: труба без двух лишних отводов
             if u.placed:
                 was = u.x, u.y
@@ -1207,7 +1213,10 @@ def trace(pl: Plan, rad: Callable[[float], float], quick: bool = False) -> None:
     if sign not in _routes:                                  # правка не трогала помещения — трассы те же
         if len(_routes) > 40:
             _routes.clear()
-        _routes[sign] = Router(pl, rad, lambda ref: end(pl, ref), lambda ref: port_arm(pl, ref)).run(lambda o: options(pl, o), 2 if quick else TRIES)
+        way = Router(pl, rad, lambda ref: end(pl, ref), lambda ref: port_arm(pl, ref))
+        if quick:
+            way.cells = QUICK
+        _routes[sign] = way.run(lambda o: options(pl, o), 2 if quick else TRIES)
     trees, got = _routes[sign]
     pl.trees, pl.routes = list(trees.values()), []
     for k, (j, pts, g) in sorted(got.items()):
@@ -1241,6 +1250,17 @@ def outfit(pl: Plan, quick: bool = False) -> None:
     f.openings()
     pl.parts, pl.bom, pl.loss = f.parts, f.bom(), piping.losses(pl, f)
     pl.clash = clash.find(pl, f.tubes, f.parts)
+
+
+def fingerprint(pl: Plan) -> str:
+    """Отпечаток плана: что где стоит и сколько материалов. Сдвинули агрегат или сменился насос — отпечаток другой."""
+    keep = ([(u.key, round(u.x, 3), round(u.y, 3), round(u.l, 3), round(u.b, 3), round(u.h, 3), u.rot) for u in pl.units if u.placed], [(o.key, o.wall, round(o.at, 3), round(o.z, 3)) for o in pl.openings], [(a.name, round(a.qty, 2), a.unit) for a in pl.bom])
+    return hashlib.sha256(repr(keep).encode()).hexdigest()[:16]
+
+
+def approved(p: Project, pl: Plan | None) -> bool:
+    """План утвердил инженер, и с тех пор он не менялся."""
+    return pl is not None and bool(p.layout.get("approved")) and p.layout["approved"] == fingerprint(pl)
 
 
 def place_pit(pl: Plan, r: Rules) -> None:

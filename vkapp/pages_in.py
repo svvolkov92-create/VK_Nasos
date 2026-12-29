@@ -16,6 +16,7 @@ from vkcore.schema import CONS, CONS_NORM, FIRE_ZONE, GROUPS, READY_ZONE, SEG, Z
 from vkcore.units import LS, M3H, M_PER_MPA, fmt
 
 from .building import Building
+from .panels import HousePanel
 from .state import State
 from .style import C
 from .widgets import Edit, Form, IconButton, Page, Table, button, label, set_st
@@ -439,7 +440,7 @@ class FoodDialog(Ask):
 
 class ZonesPage(Page):
     def __init__(self, st: State):
-        super().__init__("Зоны водоснабжения", "От одной до четырёх зон. Отметки — от 0,000. Потери в сети — числом или по участкам до диктующего прибора.")
+        super().__init__("Зоны водоснабжения", "От одной до четырёх зон. Отметки — от 0,000. Потери в сети — числом или по схеме дома, она ниже.")
         self.st = st
         row = QHBoxLayout()
         self.b_add = button("Добавить зону", self.add)
@@ -469,7 +470,10 @@ class ZonesPage(Page):
         self.box.addWidget(self.card)
         self.regs = label("", "sub", True)
         self.box.addWidget(self.regs)
+        self.net = HousePanel(st)
+        self.box.addWidget(self.net)
         self.box.addStretch(1)
+        self.live(st, self.net.fresh)
         st.replaced.connect(self.rebuild)
         st.changed.connect(self.sync)
         self.mode: Any = None
@@ -490,7 +494,7 @@ class ZonesPage(Page):
 
     def _mode(self) -> Any:
         d = self.st.project.data
-        return d["cons"]["mode"], d["gvs"]["scheme"], len(d["zones"]), fire_by_zones(d)
+        return d["cons"]["mode"], d["gvs"]["scheme"], len(d["zones"]), fire_by_zones(d), d["net"]["on"], d["net"]["fire"]
 
     def sync(self) -> None:
         if self.mode != self._mode():
@@ -532,6 +536,8 @@ class ZonesPage(Page):
             if f.key in READY_ZONE and not ready or f.key == "h_h" and not closed or f.key in FIRE_ZONE and not fire:
                 continue
             must = f.required or f.key == "q_s" and len(d["zones"]) > 1
+            auto = bool(d["net"]["on"] and (f.key in ("h_c", "h_h") or f.key == "h_pk_net" and d["net"]["fire"]))          # потери даст схема дома
+            must = must and not auto
             t = label(f.title + (" *" if must else ""))
             t.setToolTip(f.help)
             g.addWidget(t, r, 0)
@@ -546,6 +552,10 @@ class ZonesPage(Page):
                     e.w.setText("")
                     e.w.setPlaceholderText("по участкам")
                     need = False
+                elif auto:
+                    e.w.setEnabled(False)
+                    e.w.setText("")
+                    e.w.setPlaceholderText("по схеме")
                 set_st(e.w, "miss" if need and z.get(f.key) in (None, "") else "")
                 e.changed.connect(lambda v, z=z, k=f.key, e=e, need=need: self.put(z, k, v, e, need))
                 g.addWidget(e, r, j + 1)

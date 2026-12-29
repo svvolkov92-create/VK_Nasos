@@ -21,7 +21,7 @@ def test_only_bespoke_positions_stay_empty(env):
     """Без марки остаётся то, что по заданию смежников, по данным изготовителя или без исходных данных."""
     _, r = filled(env, "two")
     left = {r.scheme.el(a.keys[0]).block for a in r.scheme.spec if not r.scheme.el(a.keys[0]).model}
-    assert left == {"SCHETCHIK", "BAK", "NASOS"}
+    assert left == {"SCHETCHIK", "NASOS"}
 
 
 def test_fire_regulator_has_a_range(env):
