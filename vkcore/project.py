@@ -75,7 +75,8 @@ class Project:
 
     def input_hash(self) -> str:
         """Отпечаток всего, что влияет на документы: по нему выпуск помечается устаревшим."""
-        keep = (self.data, self.meta, self.over, {k: v.get("model") for k, v in self.selection.items()}, self.elements,
+        data = self.data if self.data["pref"].get("aged") else {**self.data, "pref": {k: v for k, v in self.data["pref"].items() if k != "aged"}}      # выпуски до 0.16 не устаревают из-за нового поля
+        keep = (data, self.meta, self.over, {k: v.get("model") for k, v in self.selection.items()}, self.elements,
                 self.added, self.comments, self.pipes, *([self.shifts] if self.shifts else []), *([self.variants] if self.variants else []), *([self.fills] if self.fills else []), *([self.layout] if self.layout and (self.data["room"].get("sheet") or self.data["room"].get("l") and self.data["room"].get("w")) else []))
         raw = json.dumps(keep, ensure_ascii=False, sort_keys=True, default=str)
         return hashlib.sha256(raw.encode()).hexdigest()[:16]

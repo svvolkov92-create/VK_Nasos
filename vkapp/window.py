@@ -198,6 +198,10 @@ class Window(QMainWindow):
                 b = button("Сравнить варианты…", self.variants)
                 b.setToolTip("Разное число насосов, изготовитель, регулирование — числа рядом")
                 p.box.addWidget(b, alignment=Qt.AlignmentFlag.AlignLeft)
+            if keys[0] == "tu":
+                b = button("Запрос технических условий…", lambda: self.view_docs("request"))
+                b.setToolTip("Готовый запрос в водоканал из данных программы: нагрузки, объект, перечень приложений. Условия ещё не нужны")
+                p.box.addWidget(b, alignment=Qt.AlignmentFlag.AlignLeft)
             p.box.addStretch(1)
             return p
         self.objs = ObjectsPage(st)
@@ -221,7 +225,7 @@ class Window(QMainWindow):
         self.home.act.connect(lambda kind, f: self.example(f) if kind == "example" else self.open(f))
         self.jour.go.connect(self.go)
         self.docs.go.connect(self.go)
-        self.docs.view.connect(self.view_docs)
+        self.docs.view.connect(lambda: self.view_docs())
         self.sch.pin.connect(lambda n: self.preview.view.show_pin(n))
         fill_makers(st, self.stack.widget(self.pages["pref"]).findChild(Form))
 
@@ -425,10 +429,10 @@ class Window(QMainWindow):
     def settings(self) -> None:
         Settings(self.st, self).exec()
 
-    def view_docs(self) -> None:
+    def view_docs(self, key: str = "") -> None:
         self.st.flush()
         if self.st.result.ok:
-            Viewer(self.st, self, self.go).exec()
+            Viewer(self.st, self, self.go, key).exec()
 
     def variants(self) -> None:
         VariantsDialog(self.st, self).exec()

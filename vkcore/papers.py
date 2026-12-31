@@ -21,9 +21,9 @@ if TYPE_CHECKING:
     from .project import Project
     from .result import Result
 
-PASS, MANUAL, CERT, TYPE, CAT = "Паспорт", "Руководство", "Сертификат", "Описание типа", "Каталог"
-KINDS = {PASS: "Пс", MANUAL: "РЭ", CERT: "Ср", TYPE: "СИ", CAT: "Кт"}
-LONG = {PASS: "паспорт", MANUAL: "руководство", CERT: "сертификат или декларация", TYPE: "утверждение типа средства измерений", CAT: "каталог"}
+PASS, MANUAL, CERT, TYPE, CAT, MODEL = "Паспорт", "Руководство", "Сертификат", "Описание типа", "Каталог", "BIM-модель"
+KINDS = {PASS: "Пс", MANUAL: "РЭ", CERT: "Ср", TYPE: "СИ", CAT: "Кт", MODEL: "BIM"}
+LONG = {PASS: "паспорт", MANUAL: "руководство", CERT: "сертификат или декларация", TYPE: "утверждение типа средства измерений", CAT: "каталог", MODEL: "модель для Revit или чертёж"}
 STATE = {"ok": "проверено", "link": "не сверяли", "own": "добавлено вами", "soon": "срок кончается", "diff": "сверить", "old": "срок истёк", "ask": "запросить"}
 HINT = {"ok": "Документ открыт, марка сверена", "link": "Ссылка есть, но документ с этой маркой никто не сверял", "own": "Ссылку или файл добавил инженер", "soon": "Документ скоро перестанет действовать", "diff": "Документ на другое исполнение или старый",
         "old": "Документ больше не действует", "ask": "Файла в открытом доступе нет"}
@@ -101,7 +101,7 @@ def needs(kind: str, name: str) -> list[str]:
 def ascii_url(url: str) -> str:
     """Адрес, который понимает сеть: пробелы и русские буквы закодированы, готовые %D0 не трогаем."""
     u = urlsplit(url)
-    return urlunsplit((u.scheme, u.netloc.encode("idna").decode() if not u.netloc.isascii() else u.netloc, quote(u.path, safe="/%:@!$&'()*+,;=~"), quote(u.query, safe="=&%/?:@!$'()*+,;~"), ""))
+    return urlunsplit((u.scheme, u.netloc.encode("idna").decode() if not u.netloc.isascii() else u.netloc, quote(u.path, safe="/%:@!$&'()*+,;=~"), quote(u.query, safe="=&%/?:@!$'()*+,;~"), quote(u.fragment, safe="=&%/?:@!$'()*+,;~")))
 
 
 class Shelf:
@@ -335,9 +335,10 @@ def text(p: Paper) -> str:
     return p.name if p.kind.lower()[:7] in p.name.lower() else f"{p.kind}. {p.name}"
 
 
-def rows(items: list[Item]) -> list[list[str]]:
+def rows(items: list[Item], model: bool = False) -> list[list[str]]:
+    """Строки реестра: документы или, отдельно, BIM-модели."""
     out = []
-    for i, ln in enumerate(lines(items), 1):
+    for i, ln in enumerate([a for a in lines(items) if (a.paper.kind == MODEL) == model], 1):
         p = ln.paper
         out.append([str(i), ln.where, ln.title, text(p), p.term or "—", p.url, STATE[p.state].capitalize() + (f". {p.note}" if p.note else "")])
     return out
@@ -384,17 +385,25 @@ def xlsx(p: Project, items: list[Item], out: Path) -> None:
         ws.page_setup.orientation, ws.page_setup.paperSize, ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = "landscape", 9, 1, 0
         ws.sheet_properties.pageSetUpPr.fitToPage = True
         ws.print_title_rows = "4:4"
+
+    def link(ws: Any) -> None:
+        for r in ws.iter_rows(min_row=5, max_col=7):
+            c = r[5]
+            if c.value:
+                local = str(c.value).startswith(FILE)
+                c.hyperlink = "Паспорта/" + quote(str(c.value)[len(FILE):]) if local else ascii_url(str(c.value))
+                c.value, c.font = "Файл" if local else "Открыть", Font(name="Arial", size=10, color="0563C1", underline="single")
+            else:
+                c.value = "—"
     a = wb.active
     a.title = "Паспорта"
     sheet(a, "Паспорта и руководства на оборудование" + (f". {title}" if title else ""), f"Составлен {today()}. «Проверено» — документ открыт и марка сверена.", HEAD, rows(items), [5, 14, 34, 46, 22, 11, 56])
-    for r in a.iter_rows(min_row=5, max_col=7):
-        c = r[5]
-        if c.value:
-            local = str(c.value).startswith(FILE)
-            c.hyperlink = "Паспорта/" + quote(str(c.value)[len(FILE):]) if local else ascii_url(str(c.value))
-            c.value, c.font = "Файл" if local else "Открыть", Font(name="Arial", size=10, color="0563C1", underline="single")
-        else:
-            c.value = "—"
+    link(a)
+    models = rows(items, True)
+    if models:
+        m = wb.create_sheet("BIM-модели")
+        sheet(m, "BIM-модели и чертежи изготовителей", f"Составлен {today()}. Модели проверяет тот, кто ведёт информационную модель.", HEAD, models, [5, 14, 34, 46, 22, 11, 56])
+        link(m)
     b = wb.create_sheet("Расхождения")
     sheet(b, "Расхождения между спецификацией и документами изготовителей", f"Составлен {today()}. Программа сверяет исполнение, срок, диаметр и номер госреестра.", HEAD2, diff_rows(diffs(items), set(p.papers.get("done", []))), [5, 36, 60, 22, 52])
     wb.save(out)
@@ -404,7 +413,7 @@ def links(items: list[Item]) -> dict[str, str]:
     """Позиция → лучшая ссылка: паспорт, руководство, потом остальное. Для спецификации."""
     out = {}
     for it in items:
-        best = next((m for _, m in marks(it.papers) if m.url.startswith("http") and m.state != "old"), None)
+        best = next((m for _, m in marks([a for a in it.papers if a.kind != MODEL]) if m.url.startswith("http") and m.state != "old"), None)
         if best:
             out.update(dict.fromkeys(it.pos, ascii_url(best.url)))
     return out

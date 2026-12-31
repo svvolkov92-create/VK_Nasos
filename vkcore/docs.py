@@ -255,7 +255,8 @@ def regulators(p: Project, r: Result) -> list[list[Any]]:
 
 
 # пустое место документа, у которого есть поле в программе: {раздел: {строка: поле}}
-FIELD_OF = {"q": {"noise": "ps.noise", "door": "room.door_w", "rso": "tu.rso_meter", "data": "tu.rso_data", "pit": "room.pit_size", "wash": "wt.q_wash", "freq": "wt.wash"},
+CLICK = "Щёлкните выделенное место, чтобы заполнить его."
+FIELD_OF = {"request": {"name": "obj.name", "addr": "obj.address", "use": "obj.purpose", "floors": "bld.floors", "height": "bld.height", "f_pk": "fire.n_pk", **dict.fromkeys(("cold_s", "cold_h", "cold_d", "k_h", "k_d", "hot_s", "hot_h", "hot_d"), "cons.mode"), "hot_g": "gvs.q_ht"}, "q": {"noise": "ps.noise", "door": "room.door_w", "rso": "tu.rso_meter", "data": "tu.rso_data", "pit": "room.pit_size", "wash": "wt.q_wash", "freq": "wt.wash"},
             "АР": {"l": "room.l", "w": "room.w", "h": "room.h", "d1": "room.door_w", "d2": "room.door_h", "snd": "ps.noise"}, "КР": {"pit": "room.pit_size"}, "РСО": {"data": "tu.rso_data"}, "ЭОМ": {"wt.p": "wt.power"}, "НВ": {"wash": "wt.q_wash"}, "ТМ": {"cir": "gvs.q_ht"}}
 
 
@@ -594,7 +595,8 @@ def spec_xlsx(p: Project, r: Result, out: Path, links: dict[str, str] | None = N
 
 
 # ------------------------------------------------------------------------- выпуск
-KINDS = {"report": "Расчётный отчёт", "dxf": "Принципиальная схема и спецификация, DXF", "spec": "Спецификация, XLSX", "papers": "Реестр паспортов и сертификатов, XLSX", "water": "Расчёт расходов воды и баланс, DOCX и XLSX", "protocol": "Протокол подбора оборудования", "quest": "Опросные листы", "tasks": "Задания смежникам", "card": "Карта настроек для наладки", "note": "Текст для ПЗ"}
+KINDS = {"report": "Расчётный отчёт", "dxf": "Принципиальная схема и спецификация, DXF", "spec": "Спецификация, XLSX", "papers": "Реестр паспортов и сертификатов, XLSX", "water": "Расчёт расходов воды и баланс, DOCX и XLSX", "protocol": "Протокол подбора оборудования", "quest": "Опросные листы", "tasks": "Задания смежникам", "card": "Карта настроек для наладки", "note": "Текст для ПЗ", "request": "Запрос технических условий, DOCX"}
+ALONE = {"request"}                                         # нужны до проекта, а не вместе с ним: в выпуск — только если отметили
 
 
 @dataclass
@@ -690,6 +692,67 @@ def card(p: Project, r: Result, norms: Norms, tpl: Path, out: Path | HtmlKit) ->
     render(tpl / "report.docx", out, {**fields(p), "title": "Карта настроек водомерного узла и насосной"}, build)
 
 
+# ------------------------------------------------------------------------- запрос технических условий
+ASKED = "Запрос о выдаче технических условий на подключение к централизованной системе водоснабжения"
+ATTACH = ["копия документа, удостоверяющего личность, и документ о полномочиях того, кто подписал запрос", "правоудостоверяющие документы на земельный участок; выписка из ЕГРН — не старше 30 календарных дней", "правоудостоверяющие документы на подключаемый объект, если он уже построен",
+          "документы о границах участка: топографическая карта М 1:500 или схема", "градостроительный план участка, если он есть", "копия договора на подготовку проектной документации, если запрос подаёт проектировщик или застройщик по договору"]
+
+
+def request_rows(p: Project, r: Result) -> list[tuple[str, list[Row]]]:
+    """Запрос по форме приложения № 1 к Правилам подключения (ПП РФ от 30.11.2021 № 2130). Условные числа в запрос не идут: None — заполнить."""
+    raw, d, x, fl = p.data, r.data, r.x, r.flows
+    assert d is not None
+    lack = any(re.match(r"(cons|new)\d+\.|zone\d+\.q_", g.key) for g in r.missing)
+    closed, sch, b = d["gvs"]["scheme"] == "closed", d["gvs"]["scheme"], raw["bld"]
+    tall = b["floors"] and all(g.key != "bld.floors" for g in r.missing)           # этажность задана, а не принята условно
+    day, hot, tot, tbl = fl["tot" if closed else "cold"].q_day, fl["hot"], fl["tot"], r.x["water"]
+
+    def q(v: float, k: float, nd: int = 2) -> str | None:
+        return None if lack or not v else fmt(v / k, nd)
+    load: list[Row] = [("cold_s", "Холодная вода, л/с", q(x["q_in"], LS)), ("cold_h", "Холодная вода, м³/ч", q(x["q_in_hr"], M3H)), ("cold_d", "Холодная вода, м³/сут", q(day, 1 / 86400))]
+    if sch == "open":
+        load += [("hot_g", "Горячая вода, Гкал/ч", q(x.get("q_heat") or 0.0, 1.163e6, 4)), ("hot_s", "Горячая вода, л/с", q(hot.q_s, LS)), ("hot_h", "Горячая вода, м³/ч", q(hot.q_hr, M3H)), ("hot_d", "Горячая вода, м³/сут", q(hot.q_day, 1 / 86400))]
+    load.append(("f_out", "На наружное пожаротушение, л/с", None))
+    fr = d["fire"]
+    if fr["on"]:
+        load += [("f_in", "На внутреннее пожаротушение, л/с", fmt(x["q_pk"] / LS) if tall else None), ("f_pk", "Пожарных кранов, шт.", str(fr["n_pk"]) if fr["n_pk"] else None)]
+    else:
+        load.append(("f_in", "На внутреннее пожаротушение, л/с", "не требуется"))
+    load.append(("f_au", "На автоматическое пожаротушение, л/с", fmt(d["aupt"]["q"] / LS) if d["aupt"]["on"] else "не предусмотрено"))
+    load += [("k_s", "Водоотведение, л/с", None), ("k_h", "Водоотведение, м³/ч", q(tot.q_hr, M3H)), ("k_d", "Водоотведение, м³/сут", q(tbl.drain if tbl else 0.0, 1 / 86400))]
+    out: list[tuple[str, list[Row]]] = [
+        ("Исполнитель и заявитель", [("to", "Кому: организация водопроводно-канализационного хозяйства", None), ("who", "Заявитель: полное и сокращённое наименование или Ф. И. О.", None), ("ids", "ОГРН, ИНН; для гражданина — паспорт, ИНН, СНИЛС", None),
+                                     ("mail", "Адрес, телефон, электронная почта", None), ("why", "Основание обращения: кто заявитель по п. 9 или 11 Правил", None), ("land", "Право на земельный участок, кадастровый номер", None)]),
+        ("Объект", [("work", "Новое строительство, реконструкция или модернизация", None), ("name", "Наименование", raw["obj"]["name"] or None), ("use", "Назначение", raw["obj"]["purpose"] or None), ("addr", "Место расположения", raw["obj"]["address"] or None),
+                    ("floors", "Этажность", str(b["floors"]) if tall else None), ("height", "Высота, м", fmt(b["height"], 1) if b["height"] else None), ("term", "Планируемый срок ввода в эксплуатацию, если известен", None)]),
+        ("Подключение", [("kind", "Вид подключения", "холодное" + (" и горячее" if sch == "open" else "") + " водоснабжение; водоотведение"), ("res", "Вид ресурса", "питьевая вода" + (", горячая вода" if sch == "open" else "") + "; сброс хозяйственно-бытовых сточных вод"), ("n", "Вводов водопровода", str(d["inlet"]["count"]))]),
+        ("Наибольшая необходимая мощность (нагрузка)", load), ("Ответ", [("back", "Как получить результат: электронная почта, почта, иное", None)])]
+    return out
+
+
+def request(p: Project, r: Result, tpl: Path, out: Path | HtmlKit) -> None:
+    show = isinstance(out, HtmlKit)
+
+    def cell(k: str, v: Any) -> Any:
+        if show:
+            return place(p, "request", k, v)
+        return MISSING if v is None else v
+
+    def build(k: Kit) -> None:
+        k.p("По форме приложения № 1 к Правилам подключения, утверждённым постановлением Правительства РФ от 30.11.2021 № 2130.", small=True)
+        for t, rows in request_rows(p, r):
+            k.h(t, 2)
+            k.table(["Показатель", "Значение"], [[a, cell(key, v)] for key, a, v in filled(p, "request", rows)], [95, 85], size=10)
+        if r.data and r.data["gvs"]["scheme"] == "closed":
+            k.p("Горячую воду готовят в здании: вода на неё входит в расходы холодной.")
+        k.p("Просим указать в технических условиях гарантируемый напор в точке присоединения, отметку, к которой он относится, и наибольший напор в сети: без них нельзя подобрать насосы.")
+        k.h("Приложения", 2)
+        for t in ATTACH:
+            k.li(t)
+        k.p("Подпись: ____________________    Дата: ______________")
+    render(tpl / "report.docx", out, {**fields(p), "title": ASKED}, build)
+
+
 def papers_html(p: Project, r: Result, base: Path, k: HtmlKit) -> None:
     items = papers.collect(r, papers.Shelf(base))
     k.title = "Паспорта и руководства на оборудование"
@@ -709,7 +772,7 @@ def preview(src: Project, r: Result, norms: Norms, base: Path) -> list[Doc]:
             k.title = title
             k.table(["Показатель", "Значение"], [[a, place(p, sec, key, v)] for key, a, v in rows], [95, 85])
             if any(v is None for _, _, v in raw):
-                k.p("Щёлкните выделенное место, чтобы заполнить его.", small=True)
+                k.p(CLICK, small=True)
         return make
 
     def spec(k: HtmlKit) -> None:
@@ -722,6 +785,8 @@ def preview(src: Project, r: Result, norms: Norms, base: Path) -> list[Doc]:
     out += [Doc("note", KINDS["note"], lambda k: note(p, r, norms, tpl, (base / "note.txt").read_text(encoding="utf-8"), k)), Doc("protocol", KINDS["protocol"], lambda k: protocol(p, r, tpl, k)), Doc("card", KINDS["card"], lambda k: card(p, r, norms, tpl, k))]
     for (t, rows), (_, raw) in zip(questionnaires(p, r), _questionnaires(p, r), strict=True):
         out.append(Doc("quest:" + t, "Опросный лист. " + t, rows_doc("q:" + t, "Опросный лист. " + t, rows, raw), sum(v is None for _, _, v in rows)))
+    n = sum(v is None for _, rows in request_rows(p, r) for _, _, v in filled(p, "request", rows))
+    out.append(Doc("request", KINDS["request"].partition(",")[0], lambda k: request(p, r, tpl, k), n))
     raw_t = _tasks(p, r)
     for s, rows in tasks(p, r).items():
         out.append(Doc("task:" + s, f"Задание {s}", rows_doc(s, f"Задание разделу {s}: {SECTIONS[s]}", rows, raw_t[s]), sum(v is None for _, _, v in rows)))
@@ -763,7 +828,7 @@ def since(p: Project, r: Result, norms: Norms, base: Path) -> Changes | None:
         return None
     was, now = dict(rec["nums"]), dict(numbers(r))
     new = prints(p, r, norms, base)
-    return Changes(diff.changes(rec["snap"], {k: v for k, v in p.to_dict().items() if k in rec["snap"]}) if "snap" in rec else [], [[k, was.get(k, "—"), now.get(k, "нет")] for k in dict.fromkeys([*was, *now]) if was.get(k) != now.get(k)], {k for k in new if new[k] != rec["prints"].get(k)})
+    return Changes(diff.changes(rec["snap"], {k: v for k, v in p.to_dict().items() if k in rec["snap"]}) if "snap" in rec else [], [[k, was.get(k, "—"), now.get(k, "нет")] for k in dict.fromkeys([*was, *now]) if was.get(k) != now.get(k)], {k for k in new if new[k] != rec["prints"].get(k) and not (k in ALONE and k not in rec["kinds"])})
 
 
 def doc_title(key: str) -> str:
@@ -865,6 +930,12 @@ def issue(p: Project, r: Result, norms: Norms, base: Path, folder: Path, kinds: 
         say(KINDS["card"])
         f = dst / f"{code} Карта настроек.docx"
         card(p, r, norms, tpl, f)
+        files.append(f)
+    if "request" in kinds:
+        say(KINDS["request"])
+        f = dst / f"{code} Запрос ТУ.docx"
+        request(p, r, tpl, f)
+        missing += [f"Запрос технических условий: {a}" for _, rows in request_rows(p, r) for _, a, v in filled(p, "request", rows) if v is None]
         files.append(f)
     if "quest" in kinds:
         say(KINDS["quest"])

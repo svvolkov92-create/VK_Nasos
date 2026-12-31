@@ -222,13 +222,17 @@ class Calc:
         x["q_fire"] = x["q_pk"] + ((d["aupt"]["q"] or 0) if d["aupt"]["on"] else 0)
 
     # ---------------------------------------------------------------- ввод, счётчик, водоподготовка
+    def tubes(self) -> list[dict]:
+        """Трубы базы; с учётом зарастания, если его включили."""
+        return [HY.aged(a) if self.d["pref"]["aged"] else a for a in self.db.items("pipe")]
+
     def pipes(self, mat: str) -> list[HY.Pipe]:
-        return [HY.pipe_from(r) for r in self.db.items("pipe") if r["mat"] == mat]
+        return [HY.pipe_from(r) for r in self.tubes() if r["mat"] == mat]
 
     def pick(self, mat: str, q: float, v: float, where: str, dn_min: float = 0) -> HY.Pipe:
         ps = self.pipes(mat)
         if not ps:
-            ps = [HY.pipe_from(r) for r in self.db.items("pipe")]
+            ps = [HY.pipe_from(r) for r in self.tubes()]
             if not ps:
                 self.check(ERROR, "pipe:none", "В базе нет труб", "", "", "", "Добавьте трубы в базу.", "db")
                 raise Stop
@@ -266,7 +270,7 @@ class Calc:
                 continue
             self.step("Ввод и водомерный узел", f"Потери во вводе{t}", "Δh = λ·L/d·v²/2g·(1 + k_м)",
                       f"{pipe.title}; q = {fmt(qq / LS, 3)} л/с; v = {fmt(HY.velocity(qq, pipe.d))} м/с; λ = {fmt(HY.friction(pipe, qq, tc), 4)}; L = {fmt(i['length'], 1)} м; k_м = {fmt(i['local'] or 0)}",
-                      f"{fmt(res)} м", "СП 40-102-2000" if pipe.method == "polymer" else "формула Альтшуля",
+                      f"{fmt(res)} м", HY.METHOD[pipe.method],
                       "При двух вводах каждый рассчитан на 100 % расхода (СП 30, п. 8.23)." if n_in == 2 else "")
         x["dh_in"] = self.val("dh_in", "Ввод и водомерный узел", "Потери во вводе", "head", dh)
         x["dh_in_f"] = self.val("dh_in_f", "Ввод и водомерный узел", "Потери во вводе при пожаре", "head", dhf) if qf else 0.0
@@ -413,7 +417,7 @@ class Calc:
         q_cir = v("circ_beta") * d["gvs"]["q_ht"] / 1000 / (4.2 * (d["gvs"]["dt"] or v("circ_dt"))) * LS if hot and d["gvs"]["q_ht"] else 0.0
 
         def pipes(mat: str) -> list[HY.Pipe]:
-            return self.pipes(mat) or [HY.pipe_from(a) for a in self.db.items("pipe")]
+            return self.pipes(mat) or [HY.pipe_from(a) for a in self.tubes()]
         every = r.flows["hot"].q_s or 1.0
         for zr in r.zones:
             if zr.cold.q_s > 0:
@@ -1263,7 +1267,7 @@ def once(p: Project, gaps: list[Gap], norms: Norms, db: EquipDB, rules: Rules, h
         pass
     if c.r.ok:
         from .scheme import build, overlaps
-        c.r.x["db_pipes_all"] = db.items("pipe")
+        c.r.x["db_pipes_all"] = c.tubes()
         c.r.x["db_pipes"] = [a for a in c.r.x["db_pipes_all"] if a["mat"] == p.data["pref"]["mat"]] or c.r.x["db_pipes_all"]
         # арматура и баки базы: по ним видно, проверена ли запись, и находится та же серия другого диаметра
         rows = db.con.execute("SELECT maker, model, mass, article, verified, url, source, dn FROM equipment WHERE kind NOT IN ('pump', 'meter', 'pipe')")

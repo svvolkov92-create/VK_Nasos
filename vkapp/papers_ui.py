@@ -180,7 +180,7 @@ class AddPaper(QDialog):
         dress(self)
 
     def pick(self) -> None:
-        f, _ = QFileDialog.getOpenFileName(self, "Документ изготовителя", "", "Документы (*.pdf *.docx *.doc *.xlsx *.jpg *.png *.dwg *.zip);;Все файлы (*)")
+        f, _ = QFileDialog.getOpenFileName(self, "Документ изготовителя", "", "Документы (*.pdf *.docx *.doc *.xlsx *.jpg *.png *.dwg *.zip *.rfa *.stp *.step);;Все файлы (*)")
         if f:
             self.use(Path(f))
 

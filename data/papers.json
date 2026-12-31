@@ -895,6 +895,283 @@
    "state": "ok",
    "url": "https://cms.media.wilo.com/dcidocpfinder/wilo_f_020000190000277400010092/1179553/wilo_f_020000190000277400010092.pdf",
    "ed": "04.2023"
+  },
+  {
+   "id": "тепловодомер-всхнд-40-bim",
+   "maker": "Тепловодомер",
+   "mask": "^ВСХНд-40$",
+   "kind": "BIM-модель",
+   "name": "Счётчик ВСХНд-40, семейство Revit",
+   "state": "ok",
+   "url": "https://bimlib.pro/model/turbinnyyschetchikvodyvshnddu40teplovodomer/31453/",
+   "ed": "Revit 2019"
+  },
+  {
+   "id": "тепловодомер-всхнд-50-bim",
+   "maker": "Тепловодомер",
+   "mask": "^ВСХНд-50$",
+   "kind": "BIM-модель",
+   "name": "Счётчик ВСХНд-50, семейство Revit",
+   "state": "ok",
+   "url": "https://bimlib.pro/model/turbinnyyschetchikvodyvshnddu50teplovodomer/31464/",
+   "ed": "Revit 2019"
+  },
+  {
+   "id": "тепловодомер-всхнд-65-bim",
+   "maker": "Тепловодомер",
+   "mask": "^ВСХНд-65$",
+   "kind": "BIM-модель",
+   "name": "Счётчик ВСХНд-65, семейство Revit",
+   "state": "ok",
+   "url": "https://bimlib.pro/model/turbinnyyschetchikvodyvshnddu65teplovodomer/31486/",
+   "ed": "Revit 2019"
+  },
+  {
+   "id": "тепловодомер-всхнд-80-bim",
+   "maker": "Тепловодомер",
+   "mask": "^ВСХНд-80$",
+   "kind": "BIM-модель",
+   "name": "Счётчик ВСХНд-80, семейство Revit",
+   "state": "ok",
+   "url": "https://bimlib.pro/model/turbinnyyschetchikvodyvshnddu80teplovodomer/31494/",
+   "ed": "Revit 2019"
+  },
+  {
+   "id": "тепловодомер-всхнд-100-bim",
+   "maker": "Тепловодомер",
+   "mask": "^ВСХНд-100$",
+   "kind": "BIM-модель",
+   "name": "Счётчик ВСХНд-100, семейство Revit",
+   "state": "ok",
+   "url": "https://bimlib.pro/model/turbinnyyschetchikvodyvshnddu100teplovodomer/31498/",
+   "ed": "Revit 2019"
+  },
+  {
+   "id": "тепловодомер-всхнд-150-bim",
+   "maker": "Тепловодомер",
+   "mask": "^ВСХНд-150$",
+   "kind": "BIM-модель",
+   "name": "Счётчик ВСХНд-150, семейство Revit",
+   "state": "ok",
+   "url": "https://bimlib.pro/model/turbinnyyschetchikvodyvshnddu150teplovodomer/31506/",
+   "ed": "Revit 2019"
+  },
+  {
+   "id": "тепловодомер-всхнд-200-bim",
+   "maker": "Тепловодомер",
+   "mask": "^ВСХНд-200$",
+   "kind": "BIM-модель",
+   "name": "Счётчик ВСХНд-200, семейство Revit",
+   "state": "ok",
+   "url": "https://bimlib.pro/model/turbinnyyschetchikvodyvshnddu200teplovodomer/31806/",
+   "ed": "Revit 2019"
+  },
+  {
+   "id": "тепловодомер-всхнд-250-bim",
+   "maker": "Тепловодомер",
+   "mask": "^ВСХНд-250$",
+   "kind": "BIM-модель",
+   "name": "Счётчик ВСХНд-250, семейство Revit",
+   "state": "ok",
+   "url": "https://bimlib.pro/model/turbinnyyschetchikvodyvshnddu250teplovodomer/31810/",
+   "ed": "Revit 2019"
+  },
+  {
+   "id": "декаст-вскм90-bim",
+   "maker": "Декаст",
+   "mask": "^ВСКМ 90-(25|32|40|50)",
+   "kind": "BIM-модель",
+   "name": "Счётчики ВСКМ 90, DN25–50, семейство Revit",
+   "state": "ok",
+   "url": "https://bimlib.pro/model/schetchikvodyobshchedomovoyvskm90/40268/",
+   "ed": "Revit 2019"
+  },
+  {
+   "id": "термотроник-питерфлоу-bim",
+   "maker": "Термотроник",
+   "mask": "^Питерфлоу РС",
+   "kind": "BIM-модель",
+   "name": "Питерфлоу РС: модели по классам и присоединению",
+   "state": "ok",
+   "url": "https://bimlib.pro/manufacturer/termotronik/3b13d5b9-96d4-423a-a48d-21b1e853c552",
+   "ed": "Revit 2019",
+   "note": "На странице выберите фланцевое или «сэндвич» и класс прибора"
+  },
+  {
+   "id": "антарус-mlv-bim",
+   "maker": "Антарус",
+   "mask": "^MLV (3|4|10|15)-\\d+$",
+   "kind": "BIM-модель",
+   "name": "Насосы MLV, семейство Revit на каждую серию",
+   "state": "ok",
+   "url": "https://bimlib.pro/model/nasos-antarus-mlv/41446/",
+   "ed": "Revit 2020"
+  },
+  {
+   "id": "антарус-mlv-прочие-bim",
+   "maker": "Антарус",
+   "mask": "^MLV (?!(3|4|10|15)-\\d+$)",
+   "kind": "BIM-модель",
+   "name": "Насосы MLV, семейство Revit",
+   "state": "link",
+   "url": "https://bimlib.pro/model/nasos-antarus-mlv/41446/",
+   "ed": "Revit 2020",
+   "note": "Есть ли файл именно этой серии, смотрите в полном списке на странице"
+  },
+  {
+   "id": "cnp-td-bim",
+   "maker": "CNP",
+   "mask": "^TD",
+   "kind": "BIM-модель",
+   "name": "Циркуляционные насосы TD, семейство Revit",
+   "state": "link",
+   "url": "https://bimlib.pro/model/cirkulyacionnyenasosy/44047/",
+   "ed": "Revit 2019",
+   "note": "На странице файлы TD 32–150; букву G в марке сверить"
+  },
+  {
+   "id": "wilo-helix-v-bim",
+   "maker": "Wilo",
+   "mask": "^Helix V",
+   "kind": "BIM-модель",
+   "name": "Helix V, библиотека Revit, архив",
+   "state": "ok",
+   "url": "https://wilo.ru/strapi/uploads/Wilo_Helix_V_4ccfa1f0de.zip",
+   "note": "Со страницы «BIM и CAD-чертежи» сайта Wilo"
+  },
+  {
+   "id": "dab-nkv-малые-bim",
+   "maker": "DAB",
+   "mask": "^NKV (1|3|6|10|15|20)/",
+   "kind": "BIM-модель",
+   "name": "NKV 1–20, модель Revit",
+   "state": "ok",
+   "url": "https://www.bimobject.com/en-us/dab-pumps/product/nkv-1-3-6-10-15-20"
+  },
+  {
+   "id": "dab-nkv-большие-bim",
+   "maker": "DAB",
+   "mask": "^NKV (32|45|65|95)/",
+   "kind": "BIM-модель",
+   "name": "NKV 32–95, модель Revit",
+   "state": "ok",
+   "url": "https://www.bimobject.com/en-us/dab-pumps/product/nkv-32-45-65-95"
+  },
+  {
+   "id": "dab-feka-vs-bim",
+   "maker": "DAB",
+   "mask": "^FEKA VS",
+   "kind": "BIM-модель",
+   "name": "FEKA VS, модель Revit",
+   "state": "ok",
+   "url": "https://www.bimobject.com/en-us/dab-pumps/product/feka-vs"
+  },
+  {
+   "id": "wester-wav-bim",
+   "maker": "Wester",
+   "mask": "^WAV",
+   "kind": "BIM-модель",
+   "name": "Баки WAV и WAO 8–10 000 л, библиотека Revit",
+   "state": "ok",
+   "url": "https://bimlib.pro/model/membrannye-baki-wester-wav-i-wao/18544/",
+   "ed": "Revit 2014, 2016"
+  },
+  {
+   "id": "росма-тм510-bim",
+   "maker": "Росма",
+   "mask": "^ТМ-?510",
+   "kind": "BIM-модель",
+   "name": "ТМ-510Р: STEP и семейство Revit серии 10",
+   "state": "ok",
+   "url": "https://bimlib.pro/model/manometrtmseriya10/27282/",
+   "ed": "Revit 2018"
+  },
+  {
+   "id": "овен-дтс035-bim",
+   "maker": "ОВЕН",
+   "mask": "^ДТС035",
+   "kind": "BIM-модель",
+   "name": "ДТС035: модели STEP",
+   "state": "link",
+   "url": "https://docs.owen.ru/product/dtshh5_termosoprotivleniya_s_kommutatcionnoj_golovkoj/schemes",
+   "note": "В файлах — исполнение 50М.В3, длина 80 мм"
+  },
+  {
+   "id": "овен-пд100-171-bim",
+   "maker": "ОВЕН",
+   "mask": "^ПД100-.*-171-",
+   "kind": "BIM-модель",
+   "name": "ПД100, модель 171: STEP",
+   "state": "link",
+   "url": "https://owen.ru/uploads/245/pd100-171_posle_2020.stp",
+   "ed": "после 2020",
+   "note": "Файл на модель 171 без указания ДИ"
+  },
+  {
+   "id": "адл-гранвэл-bim",
+   "maker": "АДЛ",
+   "mask": "Гранвэл ЗПВ",
+   "kind": "BIM-модель",
+   "name": "Затворы «Гранвэл»: Revit, DWG, Компас",
+   "state": "ok",
+   "url": "https://adl.ru/cad-library/#id1598-6",
+   "note": "Файлы на часть диаметров изготовитель даёт по запросу"
+  },
+  {
+   "id": "адл-гранар-kr14-bim",
+   "maker": "АДЛ",
+   "mask": "Гранар KR14",
+   "kind": "BIM-модель",
+   "name": "Задвижки «Гранар» KR14: Revit, DWG, Компас",
+   "state": "ok",
+   "url": "https://adl.ru/cad-library/#id1598-5"
+  },
+  {
+   "id": "адл-fc10-bim",
+   "maker": "АДЛ",
+   "mask": "^FC10",
+   "kind": "BIM-модель",
+   "name": "Гибкие вставки FC10: Revit, DWG, Компас",
+   "state": "ok",
+   "url": "https://adl.ru/cad-library/#id1598-3"
+  },
+  {
+   "id": "valtec-vt314-bim",
+   "maker": "VALTEC",
+   "mask": "^VT\\.314",
+   "kind": "BIM-модель",
+   "name": "Кран VT.314.N: 3D-модель STEP, архив",
+   "state": "link",
+   "url": "https://valtec.ru/document/technical/drawing/VT.314.N/Stp.zip",
+   "note": "Файла Revit у изготовителя нет"
+  },
+  {
+   "id": "ридан-насосы-bim",
+   "maker": "Ридан",
+   "mask": "^(RV|RW) ",
+   "kind": "BIM-модель",
+   "name": "Насосы RV и RW, библиотека Revit",
+   "state": "link",
+   "url": "https://bim-ridan.ru/pump-equipment/"
+  },
+  {
+   "id": "ридан-zkv-r-bim",
+   "maker": "Ридан",
+   "mask": "^ZKV-R",
+   "kind": "BIM-модель",
+   "name": "Гибкие вставки ZKV, библиотека Revit",
+   "state": "link",
+   "url": "https://bim-ridan.ru/pipeline-valve/"
+  },
+  {
+   "id": "спецавтоматика-св-bim",
+   "maker": "ПО «Спецавтоматика»",
+   "mask": "^СВ[ВН]-",
+   "kind": "BIM-модель",
+   "name": "Оросители СВВ и СВН, модели Revit",
+   "state": "ok",
+   "url": "https://sa-biysk.ru/novosti/3d-modeli-revit/",
+   "note": "Файлы лежат в карточках изделий"
   }
  ]
 }

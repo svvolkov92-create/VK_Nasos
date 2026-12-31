@@ -447,7 +447,7 @@ def spec_pages(rows: list[SpecRow], extra: list[dict]) -> list[Page]:
                 break
             cx = x
             for c, (_, w) in zip(row, SPEC_COLS, strict=True):
-                pg.cell(c, cx, yy - rh, cx + w, yy, (3.5,) if sec else (2.5,), "L" if w in (130, 60) and not sec else "C")
+                pg.cell(c, cx, yy - rh, cx + w, yy, (3.5, 2.5) if sec else (2.5,), "L" if w in (130, 60) and not sec else "C")
                 cx += w
             yy -= rh
             pg.line((20, yy), (415, yy), True)

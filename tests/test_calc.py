@@ -161,3 +161,35 @@ def test_units():
     assert fmt(1.005, 1) == "1,0" and fmt(None) == "—" and fmt(-0.001, 1) == "0,0"
     assert sig(0.01917) == "0,0192"
     assert interp([[0, 0], [1, 10]], 0.5) == 5
+
+
+def test_aged_steel():
+    """Неновые стальные трубы: формула Шевелёва, СНиП 2.04.02-84*, прил. 10. Нержавейка и полимеры не зарастают."""
+    old = HY.Pipe("Ст", 50, 0.060, 0.0035, 2e-4, "old", 16)
+    for v in (0.5, 1.0, 1.5, 3.0):
+        q = v * pi * old.d ** 2 / 4
+        lam = 0.0179 / old.d ** 0.3 * (1 + 0.867 / v) ** 0.3 if v < 1.2 else 0.021 / old.d ** 0.3
+        assert HY.friction(old, q) == pytest.approx(lam) and 1.4 < lam / HY.friction(ST, q) < 2.1
+    rec = {"method": "steel", "mat": "Сталь оцинкованная"}
+    assert HY.aged(rec)["method"] == "old" and rec["method"] == "steel"
+    for r in ({"method": "steel", "mat": "Сталь нержавеющая"}, {"method": "polymer", "mat": "Полиэтилен"}):
+        assert HY.aged(r) is r
+
+
+def test_aged_reaches_every_loss(env):
+    """Галочка меняет ввод, обвязку насосной и сеть дома, а выключенная — ничего."""
+    def run(on, mat="Сталь оцинкованная"):
+        p = env.load("two", True)
+        for g, k in (("inlet", "mat"), ("pref", "mat"), ("net", "mat_main"), ("net", "mat_riser"), ("net", "mat_flat")):
+            p.data[g][k] = mat
+        p.data["net"]["on"] = True
+        p.data["pref"]["aged"] = on
+        return env.run(p)
+    a, b = run(False), run(True)
+    assert 1.4 < b.x["dh_in"] / a.x["dh_in"] < 2.2
+    assert {t["method"] for t in b.x["db_pipes"]} == {"old"} and {t["method"] for t in a.x["db_pipes"]} == {"steel"}
+    for k, h in a.x["house"].items():
+        assert b.x["house"][k].total > h.total * 1.2
+    assert any("Шевел" in s.ref for s in b.steps) and not any("Шевел" in s.ref for s in a.steps)
+    c, d = run(False, "Сталь нержавеющая"), run(True, "Сталь нержавеющая")
+    assert c.x["dh_in"] == d.x["dh_in"]

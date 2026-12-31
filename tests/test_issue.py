@@ -102,3 +102,37 @@ def test_objects_list(env, tmp_path):
     cs = {c.path.stem: c for c in objects.scan(objects.folder(tmp_path))}
     assert set(cs) == {"а", "б"} and cs["а"].code == "ПРИМЕР-3-ВК" and cs["б"].state == "err" and "не хватает" in cs["б"].left
     assert "жилой" in cs["а"].text()
+
+
+def test_request_for_conditions(env, tmp_path):
+    """Запрос ТУ: нужен до технических условий, условные числа в него не идут, пустые места заполняются в просмотре."""
+    p = Project()
+    r = env.run(p)
+    assert docs.blockers(p, r)                                                    # выпуск закрыт, а запрос собрать можно
+    v = {k: a for _, rows in docs.request_rows(p.on(r.data), r) for k, _, a in rows}
+    assert all(v[k] is None for k in ("floors", "cold_s", "cold_h", "cold_d", "f_in", "k_d", "name", "to"))
+    p = env.load("two")
+    r = env.run(p)
+    v = {k: a for _, rows in docs.request_rows(p.on(r.data), r) for k, _, a in rows}
+    assert (v["cold_d"], v["cold_h"], v["cold_s"], v["f_in"], v["k_d"], v["floors"]) == ("97,20", "10,69", "4,24", "5,80", "97,20", "18") and "hot_s" not in v
+    d = next(a for a in docs.preview(p, r, env.norms, env.root / "data") if a.key == "request")
+    assert "fill:request|to" in d.html() and "go:fire#fire.n_pk" in d.html() and "№ 2130" in d.html()
+    p.fills["request|to"] = "=Водоканал"
+    f = tmp_path / "z.docx"
+    docs.request(p.on(r.data), r, env.root / "data/templates", f)
+    t = words(f)
+    assert "=Водоканал" in t and "97,20" in t and "заполнить" in t and "гарантируемый напор" in t
+    p.data["gvs"]["scheme"] = "open"
+    r = env.run(p)
+    v = {k: a for _, rows in docs.request_rows(p.on(r.data), r) for k, _, a in rows}
+    assert v["hot_d"] == "37,80" and v["cold_d"] == "59,40" and "горячее" in v["kind"]
+
+
+def test_old_issue_stays_fresh(env):
+    """Новое поле зарастания не делает прежние выпуски устаревшими; включённое — делает."""
+    p = env.load("two")
+    h = p.input_hash()
+    p.data["pref"].pop("aged")
+    assert p.input_hash() == h
+    p.data["pref"]["aged"] = True
+    assert p.input_hash() != h

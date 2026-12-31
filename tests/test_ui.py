@@ -21,7 +21,7 @@ def win(env, tmp_path, monkeypatch):
     monkeypatch.setenv("VK_HOME", str(tmp_path / "home"))
     errors = []
     monkeypatch.setattr(sys, "excepthook", lambda t, v, tb: errors.append(v))
-    app, w, left = main.window(["vk"])
+    app, w, left = main.window()
     assert left is None
     w.docs.c_files.setChecked(False)       # тесты в сеть не ходят
     w.show()
@@ -1350,3 +1350,36 @@ def test_approve_plan(env, win):
     win.app.processEvents()
     assert win.st.project.layout["approved"] and not any(c.code == "room:draft" for c in win.st.result.journal)
     assert not [b for b in win.stack.currentWidget().findChildren(QPushButton) if b.text() == "Утвердить план" and b.isVisible()]
+
+
+def test_request_from_conditions_page(env, win, tmp_path, monkeypatch):
+    """Кнопка на странице ТУ открывает запрос, его можно сохранить без выпуска."""
+    from PySide6.QtWidgets import QFileDialog, QPushButton
+
+    from vkapp import viewer
+    seen = []
+    monkeypatch.setattr(viewer.Viewer, "exec", lambda self: seen.append(self))
+    monkeypatch.setattr(viewer.QDesktopServices, "openUrl", lambda u: True)
+    win.go("tu")
+    next(b for b in win.stack.currentWidget().findChildren(QPushButton) if b.text().startswith("Запрос")).click()
+    v = seen[0]
+    assert v.cur == "request" and not v.b_save.isHidden() and "Нагрузка" not in v.text.toPlainText()
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(tmp_path / "q.docx"), ""))
+    v.b_save.click()
+    assert (tmp_path / "q.docx").stat().st_size > 5000
+    v.list.setCurrentRow(0)
+    assert v.b_save.isHidden() and not win.docs.ch["request"].isChecked()
+
+
+def test_bim_badge_and_pdf(env, win, monkeypatch):
+    from vkcore import papers
+    two(env, win)
+    win.go("papers")
+    assert any(a.paper.kind == papers.MODEL for a in papers.lines(win.papers.items))
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
+    assert win.docs.c_pdf.isChecked()
+    for k, c in win.docs.ch.items():
+        c.setChecked(k == "note")
+    win.docs.issue()
+    rec = win.st.project.issues[-1]
+    assert rec["files"][0].endswith("Комплект.pdf") and "pref.aged" in {k for f in win.findChildren(Form) for k in f.rows}

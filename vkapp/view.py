@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from math import hypot
+from types import SimpleNamespace
 from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
@@ -19,12 +20,15 @@ from vkcore.scheme import El, Line, Mov, Txt
 from vkcore.sheet import Page
 from vkcore.ugo import SYMS, tags
 
-from .style import C, lum, mix
+from .style import WHITE, C, lum, mix
 
 
-def pipe_color(sysm: str) -> str:
+def pipe_color(sysm: str, pal: Any = C) -> str:
     """Цвет системы на листе: на тёмном листе трубы светлее."""
-    return C.PIPES.get(sys_layer(sysm)[3:], C.PIPES["V0"])
+    return pal.PIPES.get(sys_layer(sysm)[3:], pal.PIPES["V0"])
+
+
+PRINT = SimpleNamespace(PAPER="#ffffff", PINK="#000000", PIPES=WHITE)          # на печати лист белый при любой теме
 
 
 ST = {"ok": "#2d7a33", "pre": "#d99a00", "old": "#d99a00", "bad": "#c4281c", "none": "#c4281c"}
@@ -69,6 +73,7 @@ class SchemeView(QWidget):
         self.fade = QTimer(self, singleShot=True, interval=4500)
         self.fade.timeout.connect(lambda: self.flash(set()))
         self.result: Any = None                # для подсказок по трубам
+        self.pal: Any = C                      # цвета листа: темы или печати
         self.last: tuple = ()
         self.load_font()
 
@@ -147,8 +152,15 @@ class SchemeView(QWidget):
     def _record(self, pg: Page) -> QPicture:
         pic = QPicture()
         q = QPainter(pic)
+        self.draw(q, pg)
+        q.end()
+        return pic
+
+    def draw(self, q: QPainter, pg: Page) -> None:
+        """Лист целиком, единица — миллиметр."""
         q.setRenderHint(QPainter.RenderHint.Antialiasing)
-        q.fillRect(QRectF(0, 0, pg.w, pg.h), QColor(C.PAPER))
+        c = self.pal
+        q.fillRect(QRectF(0, 0, pg.w, pg.h), QColor(c.PAPER))
         q.translate(0, pg.h)
         q.scale(1, -1)
         if pg.scheme:
@@ -156,28 +168,28 @@ class SchemeView(QWidget):
             q.save()
             q.translate(*pg.shift)
             for g in s.segs:
-                q.setPen(QPen(QColor(pipe_color(g.sysm)), 0.7))
+                q.setPen(QPen(QColor(pipe_color(g.sysm, c)), 0.7))
                 q.drawPolyline(QPolygonF([QPointF(*a) for a in g.pts]))
             for name, x, y, rot, attrs in s.marks:
                 if name == "UZEL_M" and "callouts" in self.hidden:
                     continue
                 if name == "UZEL_M":
                     q.setPen(Qt.PenStyle.NoPen)
-                    q.setBrush(QColor(C.PINK))
+                    q.setBrush(QColor(c.PINK))
                     q.drawEllipse(QPointF(x, y), 0.4, 0.4)
                 else:
                     self._sym(q, name, x, y, rot, attrs)
             for e in s.els:
                 if e.kind == "kip" and "kip" in self.hidden:
                     continue
-                self._sym(q, e.block, e.x, e.y, e.rot, {"TAG": e.tag, "POS": e.pos}, ("#b5520a" if lum(C.PAPER) > 0.4 else "#ffa866") if e.added else "")
+                self._sym(q, e.block, e.x, e.y, e.rot, {"TAG": e.tag, "POS": e.pos}, ("#b5520a" if lum(c.PAPER) > 0.4 else "#ffa866") if e.added else "")
             q.setBrush(Qt.BrushStyle.NoBrush)
-            q.setPen(QPen(QColor(C.PINK), 0.2))
+            q.setPen(QPen(QColor(c.PINK), 0.2))
             for ln in s.lines:
                 if ln.layer == "GRANITSA":
                     self._dash(q, ln)
                     continue
-                q.setPen(QPen(QColor(C.PINK), 0.2))
+                q.setPen(QPen(QColor(c.PINK), 0.2))
                 if ln.layer != "VYNOSKA" or "callouts" not in self.hidden:
                     q.drawPolyline(QPolygonF([QPointF(*a) for a in ln.pts]))
             for t in s.txts:
@@ -186,7 +198,7 @@ class SchemeView(QWidget):
                     self._text(q, t)
             q.restore()
         for pts, code in pg.pipes:
-            q.setPen(QPen(QColor(pipe_color(code)), 0.7))
+            q.setPen(QPen(QColor(pipe_color(code, c)), 0.7))
             q.drawPolyline(QPolygonF([QPointF(*a) for a in pts]))
         for name, x, y, rot, attrs in pg.syms:
             self._sym(q, name, x, y, rot, attrs)
@@ -194,22 +206,20 @@ class SchemeView(QWidget):
         for ln in pg.dashes:
             self._dash(q, ln)
         for ln in pg.lines:
-            q.setPen(QPen(QColor(C.PINK), 0.25 if ln.layer.endswith("TONK") else 0.5))
+            q.setPen(QPen(QColor(c.PINK), 0.25 if ln.layer.endswith("TONK") else 0.5))
             q.drawPolyline(QPolygonF([QPointF(*a) for a in ln.pts]))
         for t in pg.txts:
             self._text(q, t)
-        q.end()
-        return pic
 
     def _dash(self, q: QPainter, ln: Line) -> None:
         """Граница установки: короткий штрих, чтобы читался и на маленьком экране."""
-        pen = QPen(QColor(mix(C.PINK, C.PAPER, 0.45)), 0.3)
+        pen = QPen(QColor(mix(self.pal.PINK, self.pal.PAPER, 0.45)), 0.3)
         pen.setDashPattern([10, 5])
         q.setPen(pen)
         q.drawPolyline(QPolygonF([QPointF(*a) for a in ln.pts]))
 
     def _sym(self, q: QPainter, name: str, x: float, y: float, rot: int, attrs: dict[str, str], ink: str = "") -> None:
-        s, ink = SYMS[name], ink or C.PINK
+        s, ink = SYMS[name], ink or self.pal.PINK
         q.save()
         q.translate(x, y)
         q.rotate(rot)
@@ -239,7 +249,7 @@ class SchemeView(QWidget):
         q.restore()
 
     def _text(self, q: QPainter, t: Txt, ink: str = "") -> None:
-        w, ink = font.width(t.s, t.h), ink or C.PINK
+        w, ink = font.width(t.s, t.h), ink or self.pal.PINK
         q.save()
         q.translate(t.x, t.y)
         q.rotate(t.rot)

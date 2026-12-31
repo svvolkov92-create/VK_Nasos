@@ -9,11 +9,11 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from . import VERSION
-from .papers import KINDS, Item, Paper, Shelf, ascii_url
+from .papers import FILE, KINDS, MODEL, Item, Paper, Shelf, ascii_url
 
 LIMIT = 80 * 1024 * 1024
 TIMEOUT = 25
-KNOWN = {".pdf", ".dwg", ".docx", ".doc", ".xlsx", ".zip", ".rar", ".jpg", ".png"}
+KNOWN = {".pdf", ".dwg", ".docx", ".doc", ".xlsx", ".zip", ".rar", ".jpg", ".png", ".stp", ".step", ".rfa"}
 log = logging.getLogger("vk")
 
 
@@ -63,11 +63,11 @@ def get(url: str, dst: Path) -> Path:
 
 
 def plan(items: list[Item]) -> list[tuple[Item, Paper, str]]:
-    """Что скачивать: каждый файл один раз, с понятным именем. Просроченные не берём."""
+    """Что скачивать: каждый файл один раз, с понятным именем. Просроченные не берём, страницы библиотек BIM остаются ссылками."""
     out, urls, names = [], set(), set()
     for it in items:
         for p in it.papers:
-            if not p.url or p.state == "old" or p.url in urls:
+            if not p.url or p.state == "old" or p.url in urls or p.kind == MODEL and not p.url.startswith(FILE) and Path(urlsplit(p.url).path).suffix.lower() not in KNOWN:
                 continue
             urls.add(p.url)
             pos = ", ".join(it.pos[:3]) + (" и др" if len(it.pos) > 3 else "")

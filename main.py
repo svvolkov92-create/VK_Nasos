@@ -9,8 +9,10 @@ from __future__ import annotations
 import logging
 import sys
 import traceback
+from functools import cache
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from typing import Any
 
 from vkcore import APP, VERSION, paths
 
@@ -21,6 +23,13 @@ def setup_log() -> None:
     logging.getLogger().addHandler(h)
     logging.getLogger("vk").setLevel(logging.INFO)
     logging.getLogger("vk").info("%s %s", APP, VERSION)
+
+
+@cache
+def qt() -> Any:
+    """Одно приложение Qt на запуск: без него нет ни шрифтов, ни рисования."""
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([APP])
 
 
 def issue(project: Path, folder: Path, comment: str = "") -> dict:
@@ -39,16 +48,18 @@ def issue(project: Path, folder: Path, comment: str = "") -> dict:
         for c in r.open_warnings(p.comments):
             p.comments[c.code] = comment
     folder.mkdir(parents=True, exist_ok=True)
-    return docs.issue(p, r, norms, base, folder)
+    rec = docs.issue(p, r, norms, base, folder)
+    qt()
+    from vkapp import pdf
+    pdf.add(p, r, norms, base, rec, set(docs.KINDS))
+    return rec
 
 
-def window(argv: list[str]) -> tuple:
-    from PySide6.QtWidgets import QApplication
-
+def window() -> tuple:
     from vkapp.state import State
     from vkapp.style import apply
     from vkapp.window import Window
-    app = QApplication.instance() or QApplication(argv[:1])
+    app = qt()
     app.setApplicationName(APP)
     app.setStyle("Fusion")
     st = State()
@@ -70,8 +81,10 @@ def selftest(out: Path, shot: Path | None) -> int:
         ex = paths.examples_dir()
         for f in sorted(ex.glob("*.vkproj")):
             rec = issue(f, Path(tempfile.mkdtemp()), "самопроверка")
-            lines.append(f"OK выпуск «{f.stem}»: файлов {len(rec['files'])}, без данных {len(rec['missing'])}")
-        app, w, _ = window(["vk"])
+            size = (Path(rec["folder"]) / rec["files"][0]).stat().st_size
+            assert rec["files"][0].endswith(".pdf") and size > 100_000
+            lines.append(f"OK выпуск «{f.stem}»: файлов {len(rec['files'])}, без данных {len(rec['missing'])}, PDF {size / 1e6:.1f} МБ")
+        app, w, _ = window()
         from vkcore.project import Project
         w.show()
         w.st.replace(Project.load(next(ex.glob("Дом с двумя*"))))
@@ -145,7 +158,7 @@ def main() -> int:
             logging.getLogger("vk").exception("--issue")
             return 1
     from PySide6.QtWidgets import QMessageBox
-    app, w, left = window(sys.argv)
+    app, w, left = window()
 
     def hook(t: type, v: BaseException, tb: object) -> None:
         logging.getLogger("vk").error("".join(traceback.format_exception(t, v, tb)))

@@ -18,6 +18,7 @@ from vkcore.ugo import SYMS
 from vkcore.units import UNITS, fmt, parse
 from vkcore.why import lead, why
 
+from . import pdf
 from .fix import QuickEdit, busy, focused, refocus
 from .pages_in import clear
 from .papers_ui import download, summary
@@ -462,7 +463,7 @@ class DocsPage(Page):
         self.ch = {}
         for k, t in docs.KINDS.items():
             c = QCheckBox(t)
-            c.setChecked(True)
+            c.setChecked(k not in docs.ALONE)
             v.addWidget(c)
             self.ch[k] = c
         self.c_files = QCheckBox("Файлы изготовителей: скачать в папку «Паспорта» внутри выпуска")
@@ -470,6 +471,11 @@ class DocsPage(Page):
         self.c_files.setChecked(st.cfg.get("issue_files", True))
         self.c_files.toggled.connect(lambda on: (st.cfg.__setitem__("issue_files", on), st.save_cfg()))
         v.addWidget(self.c_files)
+        self.c_pdf = QCheckBox("Весь комплект ещё и одним файлом PDF")
+        self.c_pdf.setToolTip("Содержание, чертежи и отмеченные документы с закладками. Правки, внесённые потом в Word или САПР, в этот файл не попадут")
+        self.c_pdf.setChecked(st.cfg.get("issue_pdf", True))
+        self.c_pdf.toggled.connect(lambda on: (st.cfg.__setitem__("issue_pdf", on), st.save_cfg()))
+        v.addWidget(self.c_pdf)
         self.stop = label("", "", True)
         v.addWidget(self.stop)
         self.b_j = button("Открыть журнал проверок", lambda: self.go.emit("journal"))
@@ -627,6 +633,8 @@ class DocsPage(Page):
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             rec = docs.issue(self.st.project, self.st.result, self.st.norms, self.st.base, self.folder(), kinds, changed=changed)
+            if self.c_pdf.isChecked():                     # и при выпуске изменённого — весь комплект: получателю нужен действующий целиком
+                pdf.add(self.st.project, self.st.result, self.st.norms, self.st.base, rec, kinds)
         except Exception as e:
             log.exception("выпуск")
             QApplication.restoreOverrideCursor()

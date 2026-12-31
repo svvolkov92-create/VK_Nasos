@@ -11,7 +11,7 @@ import pytest
 from openpyxl import load_workbook
 
 from vkcore import docs, fetch, papers, paths, select
-from vkcore.papers import CERT, KINDS, MANUAL, PASS, TYPE, Shelf
+from vkcore.papers import CERT, KINDS, MANUAL, MODEL, PASS, TYPE, Shelf
 
 DAY = date(2026, 12, 28)
 
@@ -54,7 +54,7 @@ def test_masks_hit_the_base(env, shelf):
     """Записи справочника находят свои марки в базе, и только свои."""
     def have(maker, model, kind="valve"):
         return {p.id for p in shelf.find(maker, model, kind, today=DAY)}
-    models = {(r["maker"], r["model"], k) for k in ("pump", "meter", "valve", "prv", "check", "filter", "flex", "kip", "tank", "fire") for r in env.db.items(k) if r["maker"]}
+    models = {(r["maker"], r["model"], k) for k in ("pump", "meter", "valve", "prv", "check", "filter", "flex", "kip", "tank", "fire", "drain") for r in env.db.items(k) if r["maker"]}
     hit = {i for a in models for i in have(*a)}
     foreign = {"Rubooster", "Tecofi", "Weser", ""}                                  # этих изделий в базе нет, документы ждут марку, вписанную руками
     miss = [a["id"] for a in shelf.shipped if a["id"] not in hit and a["maker"] not in foreign and not re.search("KR20|IS40|TMW|Акселератор|СДУ|СВ|Вз", a["mask"]) and a["id"] != "ридан-rws-каталог"]
@@ -66,7 +66,7 @@ def test_masks_hit_the_base(env, shelf):
 def test_missing_and_terms(shelf):
     """Чего нет — «запросить»; срок считается от сегодняшнего дня."""
     ps = shelf.find("Антарус", "MLV 10-3", "pump", today=DAY)
-    assert kinds(ps, "ask") == {PASS, CERT} and kinds(ps, "ok") == {MANUAL}
+    assert kinds(ps, "ask") == {PASS, CERT} and kinds(ps, "ok") == {MANUAL, MODEL}
     assert kinds(shelf.find("Нет такого", "ХХ-1", "meter")) == {PASS, MANUAL, TYPE}
     assert not shelf.find("", "", "pump") and not shelf.find("Росма", "", "kip")
     old = next(p for p in shelf.find("CNP", "TD50-18/2", "pump", today=DAY) if p.kind == CERT)
@@ -145,7 +145,9 @@ def test_registry_xlsx(env, shelf, tmp_path):
     wb = load_workbook(tmp_path / "r.xlsx")
     a, b = wb["Паспорта"], wb["Расхождения"]
     assert [c.value for c in a[4]] == papers.HEAD and [c.value for c in b[4]] == papers.HEAD2 and a.freeze_panes == "A5"
-    assert a.max_row - 4 == len(papers.lines(items)) and b.max_row - 4 == len(papers.diffs(items))
+    models = [ln for ln in papers.lines(items) if ln.paper.kind == MODEL]
+    assert models and wb["BIM-модели"].max_row - 4 == len(models)
+    assert a.max_row - 4 == len(papers.lines(items)) - len(models) and b.max_row - 4 == len(papers.diffs(items))
     links = [c for c in a["F"][4:] if c.hyperlink]
     assert links and all(c.value == "Открыть" and c.hyperlink.target.startswith("https://") and " " not in c.hyperlink.target for c in links)
     assert all(c.data_type != "f" for row in a.iter_rows() for c in row) and any("=1+1" in str(c.value) for c in a["D"])
@@ -352,3 +354,20 @@ def test_download_window(env, win, site, tmp_path, monkeypatch):  # noqa: F811
     ok, bad = papers_ui.download(win, win.st, [it], tmp_path / "Паспорта")
     assert len(ok) == 2 and all(f.exists() for f in ok) and bad == [("Антарус MLV 10-3, сертификат", "это страница, а не файл")]
     assert "страница" in papers_ui.summary(ok, bad)
+
+
+def test_bim_models(env, shelf, tmp_path):
+    """BIM-модель — рядом с паспортом, но не вместо него: не обязательна, не в реестре паспортов, страница библиотеки не качается."""
+    def bim(maker, model, kind="pump"):
+        return [(p.state, p.url) for p in shelf.find(maker, model, kind, today=DAY) if p.kind == MODEL]
+    assert bim("Антарус", "MLV 10-3")[0][0] == "ok" and bim("Антарус", "MLV 32-3")[0][0] == "link" and len(bim("Антарус", "MLV 10-3")) == 1
+    assert "ddu80" in bim("Тепловодомер", "ВСХНд-80", "meter")[0][1] and not bim("Гекон", "WRV-100", "tank")
+    assert MODEL not in {k for kind in ("pump", "meter", "valve", "kip", "tank") for k in papers.needs(kind, "")}
+    assert papers.ascii_url("https://adl.ru/cad-library/#id1598-6").endswith("/#id1598-6")
+    p, r = full(env)
+    items = papers.collect(r, shelf, DAY)
+    assert not any(k == MODEL for it in items for k in [q.kind for q in it.papers if q.state == "ask"])
+    plan = [q for _, q, _ in fetch.plan(items) if q.kind == MODEL]
+    assert all(Path(urlsplit(q.url).path).suffix.lower() in fetch.KNOWN for q in plan)
+    urls = {papers.ascii_url(q.url) for it in items for q in it.papers if q.kind == MODEL}
+    assert not urls & set(papers.links(items).values())
