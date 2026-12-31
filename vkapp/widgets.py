@@ -186,6 +186,9 @@ class Edit(QWidget):
 LIMITED = {"tu.h_gar", "tu.h_max", "inlet.prv_set", "ps.prv_floor_set"}      # напоры, которые сравнивают с пределом у прибора
 
 
+TWO = 900                          # с этой ширины поля карточки стоят в два столбца
+
+
 class Form(QFrame):
     """Карточка группы полей проекта. Главные поля сверху, остальные — под строкой «Ещё полей»."""
 
@@ -196,24 +199,21 @@ class Form(QFrame):
         self.compact = compact
         self.st, self.group = st, group
         self.rows: dict[str, tuple[QLabel, Edit, QPushButton, F]] = {}
-        g = QGridLayout(self)
+        g = self.g = QGridLayout(self)
         g.setContentsMargins(*((0, 0, 0, 0) if compact else (16, 12, 16, 14)))
         g.setHorizontalSpacing(8 if compact else 12)
         g.setVerticalSpacing(7)
         g.setColumnStretch(1, 1)
-        n = 0
+        self.placed: Any = None                # как поля разложены сейчас
         if title:
-            g.addWidget(label(group.title, "h2"), 0, 0, 1, 3)
-            n = 1
+            g.addWidget(label(group.title, "h2"), 0, 0, 1, 7)
+        self.top = int(title)
         self.wide = compact or st.cfg.get("wide", {}).get(group.key, False)
         self.b_more = button("", self.toggle, "more")
         self.b_more.hide()
         rest = [] if compact else [f for f in group.fields if not main(f.key)]
-        for f in [*(f for f in group.fields if f not in rest), None, *rest]:
-            if f is None:
-                g.addWidget(self.b_more, n, 0, 1, 3)
-                n += 1
-                continue
+        self.rest = [f.key for f in rest]
+        for f in [*(f for f in group.fields if f not in rest), *rest]:
             t = label(f.title + (" *" if f.required else ""), wrap=True)
             t.setMinimumWidth(120 if compact else 170)
             t.setMaximumWidth(140 if compact else 300)
@@ -226,17 +226,54 @@ class Form(QFrame):
             chip.setObjectName("chip")
             chip.setFixedWidth(92)
             chip.clicked.connect(lambda _=False, k=f.key, c=chip: self.menu(k, c))
-            top = Qt.AlignmentFlag.AlignTop if e.alt else Qt.AlignmentFlag(0)
             if e.alt:
                 t.setContentsMargins(0, 5, 0, 0)
-            g.addWidget(t, n, 0, top)
-            g.addWidget(e, n, 1)
-            g.addWidget(chip, n, 2, top)
+            for w in (t, e, chip):
+                w.setParent(self)
             self.rows[f.key] = (t, e, chip, f)
-            n += 1
         st.replaced.connect(self.reload)
         st.changed.connect(self.sync)
         self.reload()
+
+    def space(self) -> int:
+        """Ширина под карточку. Своя не годится: два столбца не дали бы ей сузиться обратно."""
+        w = self.parentWidget()
+        while w is not None and not isinstance(w, QScrollArea):
+            w = w.parentWidget()
+        return w.viewport().width() - 8 if w is not None else self.width()
+
+    def flow(self) -> None:
+        """Разложить видимые поля: на широкой странице — в два столбца, порядок сверху вниз."""
+        two = not self.compact and self.space() >= TWO
+        parts = [[k for k in self.rows if (k in self.rest) == r and not self.rows[k][0].isHidden()] for r in (False, True)]
+        shape = two, parts
+        if shape == self.placed:
+            return
+        self.placed = shape
+        g, n = self.g, self.top
+        for row in self.rows.values():
+            for w in row[:3]:
+                g.removeWidget(w)
+        g.removeWidget(self.b_more)
+        g.setColumnMinimumWidth(3, 18 if two else 0)
+        g.setColumnStretch(5, int(two))
+        for i, keys in enumerate(parts):
+            if i:
+                g.addWidget(self.b_more, n, 0, 1, 7)
+                n += 1
+            half = -(-len(keys) // 2) if two else len(keys)
+            for j, k in enumerate(keys):
+                t, e, chip, _ = self.rows[k]
+                r, c = n + j % half, 4 * (j // half)
+                top = Qt.AlignmentFlag.AlignTop if e.alt else Qt.AlignmentFlag(0)
+                g.addWidget(t, r, c, top)
+                g.addWidget(e, r, c + 1)
+                g.addWidget(chip, r, c + 2, top)
+            n += half
+
+    def resizeEvent(self, e: Any) -> None:
+        super().resizeEvent(e)
+        self.flow()
 
     def set(self, key: str, v: Any) -> None:
         self.st.project.set(key, v)
@@ -305,6 +342,7 @@ class Form(QFrame):
             chip.setToolTip((f"Источник: {src}\n" if src else "Источник не указан\n") + "Щёлкните, чтобы подтвердить значение или указать источник")
         self.b_more.setVisible(more > 0)
         self.b_more.setText(("▾  Свернуть: " if self.wide else "▸  Ещё ") + f"{more} " + plural(more, "поле", "поля", "полей") + ("" if self.wide else ": приняты по нормам и умолчаниям, трогать не обязательно"))
+        self.flow()
 
     def menu(self, key: str, chip: QPushButton) -> None:
         p = self.st.project
@@ -355,6 +393,11 @@ class Page(QWidget):
             self.box = QVBoxLayout()
             self.box.setSpacing(8)
             out.addLayout(self.box, 1)
+
+    def resizeEvent(self, e: Any) -> None:
+        super().resizeEvent(e)
+        for f in self.findChildren(Form):
+            f.flow()
 
     # ------------------------------------------------------------ пересчёт видит только открытая страница
     stale = False                      # данные изменились, пока страница была закрыта
@@ -431,7 +474,12 @@ ICONS: dict[str, list[tuple]] = {
     "undo": [((6, 3), (3, 6), (6, 9)), ((3, 6), (11, 6), (14, 8), (14, 12), (11, 14), (7, 14))], "redo": [((12, 3), (15, 6), (12, 9)), ((15, 6), (7, 6), (4, 8), (4, 12), (7, 14), (11, 14))], "data": [((3, 4), (15, 4)), ((3, 9), (15, 9)), ((3, 14), (15, 14))],
     "split": [((2, 3), (16, 3), (16, 15), (2, 15), (2, 3)), ((9, 3), (9, 15))], "scheme": [((2, 3), (16, 3), (16, 15), (2, 15), (2, 3)), ((4, 9), (7, 9)), (9, 9, 2), ((11, 9), (14, 9))], "x": [((5, 5), (13, 13)), ((13, 5), (5, 13))],
     "ruler": [((2, 11), (11, 2), (16, 7), (7, 16), (2, 11)), ((5, 8), (7, 10)), ((8, 5), (10, 7))], "turn": [((14, 5), (15, 9), (12, 9)), ((15, 9), (13, 13), (9, 14), (5, 12), (4, 8), (6, 4), (10, 3))], "pipes": [((2, 6), (9, 6), (9, 13), (16, 13)), ((2, 9), (6, 9), (6, 16)), ((12, 4), (12, 10), (16, 10))],
-    "walk": [((2, 16), (6, 2)), ((16, 16), (12, 2)), ((9, 15), (9, 12)), ((9, 9), (9, 6.5)), ((9, 4), (9, 2.5))], "hang": [((2, 3), (16, 3)), ((9, 3), (9, 8)), (9, 11.5, 3.5)], "flow": [((2, 6), (12, 6)), ((9, 3), (12, 6), (9, 9)), ((6, 12), (16, 12)), ((13, 9), (16, 12), (13, 15))], "play": [((6, 4), (14, 9), (6, 14), (6, 4))], "copy": [((6, 6), (15, 6), (15, 15), (6, 15), (6, 6)), ((12, 3), (3, 3), (3, 12))], "erase": [((3, 15), (15, 15)), ((4, 11), (11, 4), (15, 8), (8, 15), (4, 11)), ((8, 7), (12, 11))],
+    "walk": [((2, 16), (6, 2)), ((16, 16), (12, 2)), ((9, 15), (9, 12)), ((9, 9), (9, 6.5)), ((9, 4), (9, 2.5))], "hang": [((2, 3), (16, 3)), ((9, 3), (9, 8)), (9, 11.5, 3.5)], "flow": [((2, 6), (12, 6)), ((9, 3), (12, 6), (9, 9)), ((6, 12), (16, 12)), ((13, 9), (16, 12), (13, 15))], "play": [((6, 4), (14, 9), (6, 14), (6, 4))], "copy": [((6, 6), (15, 6), (15, 15), (6, 15), (6, 6)), ((12, 3), (3, 3), (3, 12))], "compare": [((2, 3), (16, 3), (16, 15), (2, 15), (2, 3)), ((9, 1), (9, 17)), ((4, 9), (7, 9)), ((5.5, 7), (4, 9), (5.5, 11)), ((11, 9), (14, 9)), ((12.5, 7), (14, 9), (12.5, 11))], "below": [((2, 3), (16, 3), (16, 15), (2, 15), (2, 3)), ((2, 9), (16, 9))],
+    "folder": [((2, 5), (7, 5), (9, 7), (16, 7), (16, 15), (2, 15), (2, 5))], "tiles": [((3, 3), (8, 3), (8, 8), (3, 8), (3, 3)), ((10, 3), (15, 3), (15, 8), (10, 8), (10, 3)), ((3, 10), (8, 10), (8, 15), (3, 15), (3, 10)), ((10, 10), (15, 10), (15, 15), (10, 15), (10, 10))],
+    "house": [((2, 9), (9, 3), (16, 9)), ((4, 8), (4, 15), (14, 15), (14, 8)), ((7.5, 15), (7.5, 11), (10.5, 11), (10.5, 15))], "people": [(6.5, 6, 2.5), ((2, 15), (2.5, 11.5), (6.5, 10), (10.5, 11.5), (11, 15)), (12.5, 7, 2), ((12.5, 10.5), (15.5, 11.5), (16, 15))],
+    "pump": [(9, 9, 6.5), ((6.5, 5.5), (13, 9), (6.5, 12.5), (6.5, 5.5))], "calc": [((4, 2), (14, 2), (14, 16), (4, 16), (4, 2)), ((6, 5), (12, 5)), ((6, 9), (8, 9)), ((10, 9), (12, 9)), ((6, 12.5), (8, 12.5)), ((10, 12.5), (12, 12.5))],
+    "doc": [((4, 2), (11, 2), (14, 5), (14, 16), (4, 16), (4, 2)), ((6.5, 8), (11.5, 8)), ((6.5, 11), (11.5, 11))], "book": [((9, 4), (6, 3), (2, 3), (2, 14), (6, 14), (9, 15.5), (12, 14), (16, 14), (16, 3), (12, 3), (9, 4)), ((9, 4), (9, 15.5))], "left": [((11, 4), (6, 9), (11, 14))], "right": [((7, 4), (12, 9), (7, 14))],
+    "erase": [((3, 15), (15, 15)), ((4, 11), (11, 4), (15, 8), (8, 15), (4, 11)), ((8, 7), (12, 11))],
 }
 
 

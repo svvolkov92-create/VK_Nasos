@@ -175,6 +175,8 @@ def main() -> int:
         w.st.drop_old()
     if a and Path(a[0]).exists():
         w.open(Path(a[0]))
+    elif not w.st.dirty and not w.st.project.path:
+        w.go("objects")
     return app.exec()
 
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import gaps
 from .result import Check, Result
@@ -38,6 +38,32 @@ ASK = {"fire:confirm": "Число струй и расход верны?", "dia
 
 def question(c: Check) -> str:
     return ASK.get(c.code) or (ASK.get(c.code.split(":")[-1], "") if re.match(r"(zone\d+|fire\d*|jockey\d*|night\d*|circ):", c.code) else "")
+
+
+class Scale(NamedTuple):
+    now: float
+    lo: float
+    hi: float
+    unit: str
+
+
+NUM = r"(-?\d+(?:,\d+)?)"
+
+
+def scale(c: Check) -> Scale | None:
+    """Число и предел в одних единицах — их можно показать шкалой. Всё остальное остаётся словами."""
+    def num(t: str) -> float:
+        return float(t.replace(",", "."))
+    m = re.fullmatch(rf"(?:не (?:меньше|больше|менее|более) |до |≥ ?|≤ ?)?(?:{NUM}…)?{NUM}(?: ([^\d()]+?))?", c.limit.strip())
+    if not m:
+        return None
+    unit = (m[3] or "").strip()
+    found = re.findall(rf"{NUM}(?: ([^\d();,]+?))?(?=$|[();,])", c.actual)
+    mine = [num(a) for a, u in found if u.strip() == unit]
+    if len(mine) != 1 or mine[0] < 0:
+        return None
+    hi = num(m[2])
+    return Scale(mine[0], num(m[1]) if m[1] else hi, hi, unit)
 
 
 def answers(c: Check, r: Result) -> list[Answer]:

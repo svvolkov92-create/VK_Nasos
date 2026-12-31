@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QDialogButtonBox, Q
 
 from vkcore import docs, gaps, paste, water, water_forms, zoning
 from vkcore.schema import CONS, CONS_NORM, FIRE_ZONE, GROUPS, READY_ZONE, SEG, ZONE, F, fire_by_zones, new_zone
-from vkcore.units import LS, M3H, M_PER_MPA, fmt
+from vkcore.units import LS, M3H, M_PER_MPA, elev, fmt
 
 from .building import Building
 from .panels import HousePanel
@@ -438,35 +438,49 @@ class FoodDialog(Ask):
         return {"u": day, "u_hr": hour, **({"n": int(self.v("n"))} if self.v("n") else {})}, f"Блюд в сутки {day}, в час {hour}"
 
 
+TWO = 960                          # с этой ширины поля зоны стоят в два столбца
+
+
 class ZonesPage(Page):
     def __init__(self, st: State):
-        super().__init__("Зоны водоснабжения", "От одной до четырёх зон. Отметки — от 0,000. Потери в сети — числом или по схеме дома, она ниже.")
+        super().__init__("Зоны водоснабжения", "Щёлкните зону на доме — справа её поля; границу зон тяните мышью. Отметки — от 0,000.")
         self.st = st
-        row = QHBoxLayout()
-        self.b_add = button("Добавить зону", self.add)
-        row.addWidget(self.b_add)
-        row.addStretch(1)
-        self.b_view = QPushButton("Разрез здания")
-        self.b_view.setObjectName("seg")
-        self.b_view.setCheckable(True)
-        self.b_view.setToolTip("Показать этажи и зоны рисунком: границу можно тянуть мышью. Таблица остаётся ниже")
-        self.b_view.setChecked(bool(st.cfg.get("section")))
-        self.b_view.toggled.connect(self.show_section)
-        row.addWidget(self.b_view)
-        self.box.addLayout(row)
-        self.sect = QFrame()
-        self.sect.setObjectName("card")
-        sv = QVBoxLayout(self.sect)
-        self.house = Building(st)
-        self.house.moved.connect(self.bounds)
-        sv.addWidget(self.house)
-        self.box.addWidget(self.sect)
-        self.sect.setVisible(self.b_view.isChecked())
+        self.b_add = button("+", self.add)
+        self.b_add.setToolTip("Добавить зону, всего до четырёх")
+        self.b_add.setAccessibleName("Добавить зону")
+        self.sel = 0                                           # зона, поля которой открыты
         self.card = QFrame()
         self.card.setObjectName("card")
-        self.grid = QGridLayout(self.card)
-        self.grid.setContentsMargins(16, 12, 16, 14)
+        h = QHBoxLayout(self.card)
+        h.setContentsMargins(10, 10, 16, 12)
+        h.setSpacing(12)
+        self.house = Building(st)
+        self.house.moved.connect(self.bounds)
+        self.house.picked.connect(self.pick)
+        h.addWidget(self.house, 0, Qt.AlignmentFlag.AlignTop)
+        v = QVBoxLayout()
+        v.setSpacing(6)
+        self.tabs = QHBoxLayout()
+        self.tabs.setSpacing(4)
+        top = QHBoxLayout()
+        top.setSpacing(4)
+        top.addLayout(self.tabs)
+        top.addWidget(self.b_add)
+        top.addStretch(1)
+        self.b_seg = button("", lambda: self.segments(self.st.project.data["zones"][self.sel]), "link")
+        self.b_seg.setToolTip("Участки сети до диктующего прибора: длина, DN, местные сопротивления")
+        self.b_del = button("Удалить", lambda: self.drop(self.sel))
+        self.b_del.setToolTip("Удалить открытую зону")
+        top.addWidget(self.b_del)
+        v.addLayout(top)
+        self.about = label("", "sub", True)
+        v.addWidget(self.about)
+        self.grid = QGridLayout()
         self.grid.setHorizontalSpacing(12)
+        v.addLayout(self.grid)
+        v.addWidget(self.b_seg, 0, Qt.AlignmentFlag.AlignLeft)
+        v.addStretch(1)
+        h.addLayout(v, 1)
         self.box.addWidget(self.card)
         self.regs = label("", "sub", True)
         self.box.addWidget(self.regs)
@@ -477,13 +491,18 @@ class ZonesPage(Page):
         st.replaced.connect(self.rebuild)
         st.changed.connect(self.sync)
         self.mode: Any = None
+        self.two = False
         self.rebuild()
 
-    def show_section(self, on: bool) -> None:
-        self.st.cfg["section"] = on
-        self.st.save_cfg()
-        self.sect.setVisible(on)
-        self.house.refresh()
+    def pick(self, i: int) -> None:
+        """Открыть поля зоны."""
+        self.sel = i
+        self.rebuild()
+
+    def resizeEvent(self, e: Any) -> None:
+        super().resizeEvent(e)
+        if self.two != (self.width() >= TWO):
+            self.rebuild()
 
     def bounds(self, tops: list[int]) -> None:
         """Границу перетянули: этажи и отметки зон."""
@@ -509,7 +528,15 @@ class ZonesPage(Page):
     def marks(self) -> None:
         """Что программа взяла вместо пустого, и чего не хватает."""
         self.house.refresh()
-        r = self.st.result
+        r, d = self.st.result, self.st.project.data
+        z = next((z for z in r.zones if z.idx == self.sel), None)
+        a = r.data["zones"][self.sel] if z else {}
+        out = [f"приборы от {elev(a['z_low'])} до {elev(a['z'])}"] if a.get("z") is not None and a.get("z_low") is not None else []
+        if z:
+            out += [f"нужно {fmt(z.h_req, 1)} м", f"насосы {fmt(z.group.h, 1)} м" if z.group else "насосы не нужны"]
+        if z and z.h_low is not None:
+            out.append(f"у нижнего прибора {fmt(z.h_low / M_PER_MPA)} МПа")
+        self.about.setText("Этажи " + str(d["zones"][self.sel]["floors"] or "не заданы") + ("; " + "; ".join(out) if out else "") + ".")
         used = {g.key: g for g in r.gaps}
         out = [f"Зона {z.n}: на выходе регулятор, настройка {fmt(z.prv_set / M_PER_MPA)} МПа" for z in r.zones if z.prv] + [z.reg_text for z in r.zones if z.regs]
         self.regs.setText("Регуляторы давления (предел у прибора 0,45 МПа). " + "; ".join(out).rstrip(".") + ". Настройка и количество — на странице «Насосная»." if out else "")
@@ -522,6 +549,8 @@ class ZonesPage(Page):
 
     def edit_of(self, key: str) -> Edit | None:
         m = re.fullmatch(r"zone(\d+)\.(\w+)", key)
+        if m and int(m[1]) != self.sel and int(m[1]) < len(self.st.project.data["zones"]):
+            self.pick(int(m[1]))
         return self.eds.get((int(m[1]), m[2])) if m else None
 
     def rebuild(self) -> None:
@@ -530,47 +559,49 @@ class ZonesPage(Page):
         self.eds: dict[tuple[int, str], Edit] = {}
         ready, closed, fire = d["cons"]["mode"] == "ready", d["gvs"]["scheme"] == "closed", fire_by_zones(d)
         clear(self.grid)
+        clear(self.tabs)
+        self.two = self.width() >= TWO
+        j = self.sel = min(self.sel, len(d["zones"]) - 1)
+        self.house.sel = j
+        for i, z in enumerate(d["zones"]):
+            b = QPushButton(f"Зона {z['n']}" if self.two or len(d["zones"]) < 3 else str(z["n"]))
+            b.setAccessibleName(f"Зона {z['n']}")
+            b.setObjectName("seg")
+            b.setCheckable(True)
+            b.setChecked(i == j)
+            b.clicked.connect(lambda _, i=i: self.pick(i))
+            self.tabs.addWidget(b)
+        z = d["zones"][j]
+        self.b_seg.setText(f"Потери по участкам сети: {len(z['segments']) or 'не заданы'}…")
+        self.b_del.setVisible(len(d["zones"]) > 1)
         g = self.grid
-        r = 0
-        for f in ZONE:
-            if f.key in READY_ZONE and not ready or f.key == "h_h" and not closed or f.key in FIRE_ZONE and not fire:
-                continue
+        shown = [f for f in ZONE if not (f.key in READY_ZONE and not ready or f.key == "h_h" and not closed or f.key in FIRE_ZONE and not fire)]
+        half = -(-len(shown) // 2) if self.two else len(shown)
+        for r, f in enumerate(shown):
             must = f.required or f.key == "q_s" and len(d["zones"]) > 1
             auto = bool(d["net"]["on"] and (f.key in ("h_c", "h_h") or f.key == "h_pk_net" and d["net"]["fire"]))          # потери даст схема дома
-            must = must and not auto
-            t = label(f.title + (" *" if must else ""))
+            need = must and not auto
+            t = label(f.title + (" *" if need else ""))
             t.setToolTip(f.help)
-            g.addWidget(t, r, 0)
-            for j, z in enumerate(d["zones"]):
-                e = Edit(replace(f, unit="len") if f.unit == "head" else f, key=f"zone{j}.{f.key}")        # в таблице зон — только метры: столбцы узкие
-                e.put(z.get(f.key))
-                e.setMinimumWidth(110)
-                need = must
-                self.eds[(j, f.key)] = e
-                if f.key in ("h_c", "h_h") and any(s["sys"] == ("c" if f.key == "h_c" else "h") for s in z["segments"]):
-                    e.w.setEnabled(False)
-                    e.w.setText("")
-                    e.w.setPlaceholderText("по участкам")
-                    need = False
-                elif auto:
-                    e.w.setEnabled(False)
-                    e.w.setText("")
-                    e.w.setPlaceholderText("по схеме")
-                set_st(e.w, "miss" if need and z.get(f.key) in (None, "") else "")
-                e.changed.connect(lambda v, z=z, k=f.key, e=e, need=need: self.put(z, k, v, e, need))
-                g.addWidget(e, r, j + 1)
-            r += 1
-        for j, z in enumerate(d["zones"]):
-            w = QWidget()
-            h = QVBoxLayout(w)                                 # друг под другом: столбец зоны уже, две зоны видны рядом со схемой
-            h.setContentsMargins(0, 6, 0, 0)
-            h.addWidget(button(f"Участки ({len(z['segments'])})…", lambda z=z: self.segments(z)))
-            b = button("Удалить", lambda j=j: self.drop(j))
-            b.setEnabled(len(d["zones"]) > 1)
-            h.addWidget(b)
-            g.addWidget(w, r, j + 1)
-        for c in range(6):                                     # лишнее место — правее последней зоны, где бы она ни была раньше
-            g.setColumnStretch(c, int(c == len(d["zones"]) + 1))
+            t.setWordWrap(True)
+            e = Edit(f if self.two or f.unit != "head" else replace(f, unit="len"), key=f"zone{j}.{f.key}")          # в узкой карточке — только метры
+            e.put(z.get(f.key))
+            e.setMinimumWidth(110)
+            self.eds[(j, f.key)] = e
+            why = "по участкам" if f.key in ("h_c", "h_h") and any(s["sys"] == ("c" if f.key == "h_c" else "h") for s in z["segments"]) else "по схеме" if auto else ""
+            if why:
+                e.w.setEnabled(False)
+                e.w.setText("")
+                e.w.setPlaceholderText(why)
+                need = False
+            set_st(e.w, "miss" if need and z.get(f.key) in (None, "") else "")
+            e.changed.connect(lambda v, k=f.key, e=e, need=need: self.put(z, k, v, e, need))
+            c = 2 * (r // half)
+            g.addWidget(t, r % half, c)
+            g.addWidget(e, r % half, c + 1)
+        g.setColumnStretch(0, int(not self.two))
+        g.setColumnStretch(1, 1)
+        g.setColumnStretch(3, int(self.two))
         self.b_add.setEnabled(len(d["zones"]) < 4)
         self.marks()
 
@@ -586,6 +617,7 @@ class ZonesPage(Page):
     def add(self) -> None:
         zs = self.st.project.data["zones"]
         zs.append(new_zone(max((z["n"] or 0) for z in zs) + 1))
+        self.sel = len(zs) - 1
         self.st.touch()
         self.rebuild()
 

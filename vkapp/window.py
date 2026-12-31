@@ -6,7 +6,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, QUrl
+from PySide6.QtCore import QEvent, QSize, Qt, QUrl
 from PySide6.QtGui import QCursor, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QLineEdit, QMainWindow, QMenu, QMessageBox, QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 
@@ -16,7 +16,7 @@ from vkcore.result import ERROR
 from vkcore.schema import visible
 
 from .dialogs import History, Search, Settings
-from .nav import ORDER, Nav
+from .nav import ORDER, Nav, Side
 from .pages_home import HomePage
 from .pages_in import ConsumersPage, G, ZonesPage
 from .pages_objects import ObjectsPage
@@ -29,7 +29,9 @@ from .panels import DISK, NIGHT, TANK, DiskPanel, NightPanel, TankPanel, rest
 from .papers_ui import PapersPage
 from .preview import Preview, SchemeWindow, fill_makers
 from .state import State
+from .strip import Strip
 from .style import C, apply, dress
+from .tu import TuDialog
 from .update import Checker
 from .variants import VariantsDialog
 from .viewer import Viewer
@@ -40,6 +42,8 @@ log = logging.getLogger("vk")
 EXT = "Проект ВК-Конструктора (*.vkproj)"
 SUBS = {"tu": "Напор из ТУ обязательно привяжите к отметке.", "inlet": "DN можно задать или поручить программе.", "fire": "Число струй программа сверяет с табл. 7.1 СП 10.13130, решение подтверждаете вы.", "gvs": "Теплообменник и тепловую схему считает раздел ТМ.",
         "ps": "Группа насосов ставится на каждую зону, которой не хватает напора сети.", "wt": "Технологию очистки программа не подбирает."}
+PANE = 640                                                               # ширина, при которой поля помещаются без боковой прокрутки
+TIGHT = 700                                                              # уже этого подписи кнопок внизу короткие
 REF = {"db", "norms", "rules", "objects"}                                  # справочники: схема им не нужна
 MODES = {"select": "data", "papers": "data", "calc": "split", "cons": "data", "room": "data"}  # как открывать страницу в первый раз; остальные — «вместе»
 
@@ -70,8 +74,16 @@ class Window(QMainWindow):
         row = QHBoxLayout()
         row.setSpacing(0)
         self.nav = Nav()
-        row.addWidget(self.nav)
+        self.side = Side(self.nav, bool(st.cfg.get("rail")))
+        self.side.folded.connect(lambda on: (st.cfg.__setitem__("rail", on), st.save_cfg()))
+        row.addWidget(self.side)
+        right = QVBoxLayout()
+        right.setSpacing(0)
+        self.strip = Strip(st)
+        right.addWidget(self.strip)
         self.sp = QSplitter()
+        self.dragged = self.below = False
+        self.sp.splitterMoved.connect(lambda *_: setattr(self, "dragged", True))
         self.data = QWidget()
         d = QVBoxLayout(self.data)
         d.setContentsMargins(0, 0, 0, 0)
@@ -86,7 +98,8 @@ class Window(QMainWindow):
         self.sp.setStretchFactor(0, 2)
         self.sp.setStretchFactor(1, 3)
         self.place()
-        row.addWidget(self.sp, 1)
+        right.addWidget(self.sp, 1)
+        row.addLayout(right, 1)
         v.addLayout(row, 1)
         self.setCentralWidget(root)
         self.pages: dict[str, int] = {}
@@ -101,14 +114,19 @@ class Window(QMainWindow):
         self.preview.ask_window.connect(self.scheme_window)
         self.preview.go.connect(self.go)
         self.preview.explain.connect(self.explain)
+        self.preview.ask_place.connect(self.swap_place)
+        self.preview.ask_plan.connect(self.to_plan)
+        self.strip.explain.connect(self.explain)
+        self.strip.ask.connect(lambda: self.go("journal"))
         self.home.explain.connect(self.explain)
         self.home.confirm.connect(lambda: self.confirm(self.st.project.assumed()))
         self.calc.go.connect(self.go)
         self.sel.shown_el.connect(lambda k: self.preview.view.select(k, True))
         st.changed.connect(self.status)
         st.dirty_changed.connect(self.title)
+        st.replaced.connect(self.place)
         for keys, fn in (("Ctrl+S", self.save), ("Ctrl+O", self.open), ("Ctrl+N", self.new), ("Ctrl+Z", lambda: st.undo()), ("Ctrl+Y", lambda: st.undo(False)), ("Ctrl+Shift+S", self.save_as), ("Ctrl+K", self.search),
-                         ("Ctrl+H", self.history), ("Ctrl+,", self.settings), ("Ctrl+Shift+W", self.scheme_window), ("Esc", self.preview.escape)):
+                         ("Ctrl+H", self.history), ("Ctrl+,", self.settings), ("Ctrl+Shift+W", self.scheme_window), ("Ctrl+B", lambda: self.side.fold(self.side.rail.isHidden())), ("Esc", self.preview.escape)):
             QShortcut(QKeySequence(keys), self, activated=fn)
         QApplication.styleHints().colorSchemeChanged.connect(lambda _: self.apply_style() if st.cfg.get("theme") == "system" else None)
         QApplication.instance().focusChanged.connect(self.focused)
@@ -162,6 +180,7 @@ class Window(QMainWindow):
         h.setContentsMargins(14, 6, 14, 6)
         self.b_back = button("← Назад", lambda: self.step(-1))
         self.b_next = button("Дальше →", lambda: self.step(1))
+        self.b_ask = button("", self.to_question, "pri")
         self.miss = label("", "sub")
         self.miss.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)      # в узкой панели уступает место кнопкам
         self.b_gap = button("", lambda: self.next_field(None), "link")
@@ -173,6 +192,8 @@ class Window(QMainWindow):
         h.addWidget(self.b_gap)
         h.addWidget(self.b_ok)
         h.addWidget(self.b_next)
+        h.addWidget(self.b_ask)
+        w.installEventFilter(self)
         self.footer = w
         return w
 
@@ -199,6 +220,9 @@ class Window(QMainWindow):
                 b.setToolTip("Разное число насосов, изготовитель, регулирование — числа рядом")
                 p.box.addWidget(b, alignment=Qt.AlignmentFlag.AlignLeft)
             if keys[0] == "tu":
+                b = button("Вставить текст ТУ…", self.paste_tu, "pri")
+                b.setToolTip("Скопируйте письмо водоканала целиком: программа найдёт номер, дату, напоры, расходы и отметку, вы проверите")
+                p.box.insertWidget(0, b, alignment=Qt.AlignmentFlag.AlignLeft)
                 b = button("Запрос технических условий…", lambda: self.view_docs("request"))
                 b.setToolTip("Готовый запрос в водоканал из данных программы: нагрузки, объект, перечень приложений. Условия ещё не нужны")
                 p.box.addWidget(b, alignment=Qt.AlignmentFlag.AlignLeft)
@@ -207,20 +231,27 @@ class Window(QMainWindow):
         self.objs = ObjectsPage(st)
         self.objs.open.connect(self.open)
         self.objs.new.connect(self.new)
+        self.objs.from_tu.connect(self.new_tu)
+        self.objs.based.connect(self.based)
+        self.objs.example.connect(self.example)
+        self.objs.back.connect(lambda: self.go(self.last_page()))
+        self.objs.resume.connect(self.resume)
         self.home, self.quick = HomePage(st), QuickPage(st)
         self.quick.go.connect(self.go)
         self.papers = PapersPage(st)
         self.calc, self.sel, self.sch, self.jour, self.docs = CalcPage(st), SelectPage(st), SchemePage(st), JournalPage(st), DocsPage(st)
         self.db, self.norms, self.rules = DbPage(st), NormsPage(st), RulesPage(st)
+        self.room = RoomPage(st)
         items: list[tuple[str, str, Any]] = [
             ("objects", "Мои объекты", self.objs), ("home", "Обзор", self.home), ("quick", "Быстрый старт", self.quick), ("obj", "Объект", form("obj")), ("bld", "Здание", form("bld")), ("tu", "Технические условия", form("tu")), ("inlet", "Вводы", form("inlet")), ("zones", "Зоны", ZonesPage(st)), ("cons", "Потребители", ConsumersPage(st)),
-            ("gvs", "ГВС и циркуляция", form("gvs")), ("fire", "Пожаротушение", form("fire")), ("wt", "Водоподготовка", form("wt")), ("ps", "Насосная", form("ps")), ("room", "Помещение", RoomPage(st)), ("pref", "Предпочтения", form("pref")),
+            ("gvs", "ГВС и циркуляция", form("gvs")), ("fire", "Пожаротушение", form("fire")), ("wt", "Водоподготовка", form("wt")), ("ps", "Насосная", form("ps")), ("room", "Помещение", self.room), ("pref", "Предпочтения", form("pref")),
             ("calc", "Расчёт", self.calc), ("select", "Подбор оборудования", self.sel), ("papers", "Паспорта", self.papers), ("scheme", "Правки и замечания", self.sch), ("journal", "Журнал проверок", self.jour), ("docs", "Документы", self.docs),
             ("db", "База оборудования", self.db), ("norms", "Нормы", self.norms), ("rules", "Правила схемы", self.rules)]
         for key, title, w in items:
             self.pages[key] = self.stack.addWidget(w)
             self.titles[key] = title
         self.nav.build(self.titles)
+        self.side.build()
         self.home.go.connect(self.go)
         self.home.act.connect(lambda kind, f: self.example(f) if kind == "example" else self.open(f))
         self.jour.go.connect(self.go)
@@ -228,6 +259,14 @@ class Window(QMainWindow):
         self.docs.view.connect(lambda: self.view_docs())
         self.sch.pin.connect(lambda n: self.preview.view.show_pin(n))
         fill_makers(st, self.stack.widget(self.pages["pref"]).findChild(Form))
+
+    def paste_tu(self) -> bool:
+        d = TuDialog(self.st, self)
+        done = bool(d.exec())
+        if done:
+            self.go("tu")
+            self.preview.say(f"Из текста ТУ заполнено полей: {d.n}. Отменить — Ctrl+Z")
+        return done
 
     # ---------------------------------------------------------------- страницы и режимы
     def go(self, key: str) -> None:
@@ -251,6 +290,8 @@ class Window(QMainWindow):
     def turn(self, key: str) -> None:
         self.st.flush()
         self.key = key
+        if self.st.project.path and key != "objects":
+            self.st.cfg["last"] = {"path": str(self.st.project.path), "page": key}
         self.stack.setCurrentIndex(self.pages[key])
         page = self.stack.currentWidget()
         if getattr(page, "dressed", -1) != self.st.style:
@@ -263,7 +304,8 @@ class Window(QMainWindow):
         self.footer.setVisible(key not in REF)
         self.b_back.setEnabled(i > 0)
         self.b_next.setVisible(i < len(ORDER) - 1)
-        self.b_next.setText(f"Дальше: {self.titles[ORDER[i + 1]]} →" if i < len(ORDER) - 1 else "")
+        self.strip.allow(key not in REF and key != "home")
+        self.side.refresh(key)
         self.hint()
 
     def step(self, d: int) -> None:
@@ -271,7 +313,32 @@ class Window(QMainWindow):
         if 0 <= i + d < len(ORDER):
             self.go(ORDER[i + d])
 
+    def question(self) -> str:
+        """Ближайшая по порядку страница, где есть ошибка или вопрос; всё отвечено — выпуск."""
+        i = ORDER.index(self.key) if self.key in ORDER else -1
+        ring = ORDER[i + 1:] + ORDER[:max(i, 0)]
+        for want in ("err", "warn"):
+            k = next((k for k in ring if self.nav.states.get(k, ("", 0))[0] == want), "")
+            if k:
+                return k
+        return "docs" if self.key != "docs" and self.nav.states.get(self.key, ("", 0))[0] not in ("err", "warn") else ""
+
+    def to_question(self) -> None:
+        k = self.question()
+        if k:
+            self.go(k)
+
     def hint(self) -> None:
+        i = ORDER.index(self.key) if self.key in ORDER else -1
+        near = ORDER[i + 1] if i < len(ORDER) - 1 else ""
+        k, now = self.question(), self.st.result.ok or self.st.project.path
+        self.b_ask.setVisible(bool(k and now) and k != near)
+        tight = self.footer.width() < TIGHT
+        self.b_ask.setText("К выпуску →" if k == "docs" else "К вопросу →" if tight else f"К вопросу: {self.titles.get(k, '')} →")
+        self.b_ask.setToolTip(f"{self.titles.get(k, '')}: ближайшая страница, где ждут вашего ответа. Готовые страницы пропускаются")
+        if near:                                               # до вопроса далеко — соседняя страница остаётся стрелкой
+            self.b_next.setText("→" if not self.b_ask.isHidden() else f"Дальше: {self.titles[near]} →")
+            self.b_next.setToolTip(f"Следующая страница: {self.titles[near]}")
         s, n = self.nav.states.get(self.key, ("", 0))
         self.miss.setText(f"Нужно исправить: {n}" if s == "err" else f"Требует внимания: {n}" if s == "warn" and n else "")
         gap = self.missing(None)
@@ -279,13 +346,18 @@ class Window(QMainWindow):
         self.b_gap.setText(f"К пустому: {gap.title[0].lower() + gap.title[1:]}" if gap else "")
         k = len(self.st.project.assumed(self.groups()))
         self.b_ok.setVisible(k > 0)
-        self.b_ok.setText(f"Подтвердить допущения: {k}")
+        self.b_ok.setText(f"Верно: {k}" if tight else f"Подтвердить допущения: {k}")
         if k and s != "err":
             self.miss.setText("")                              # места на всё не хватает, а число вопросов видно в меню
 
     def groups(self) -> set[str]:
         """Группы полей открытой страницы."""
         return {f.group.key for f in self.stack.currentWidget().findChildren(Form)} if self.key not in REF else set()
+
+    def eventFilter(self, o: Any, ev: Any) -> bool:
+        if o is getattr(self, "footer", None) and ev.type() == QEvent.Type.Resize and (ev.size().width() < TIGHT) != (ev.oldSize().width() < TIGHT):
+            self.hint()
+        return False
 
     def confirm_page(self) -> None:
         self.confirm(self.st.project.assumed(self.groups()))
@@ -306,12 +378,20 @@ class Window(QMainWindow):
             gs = gs[i:] + gs[:i - 1]
         return gs[0] if gs else None
 
+    def order(self, a: Edit) -> tuple[int, int, int]:
+        """Порядок обхода: карточки сверху вниз, в карточке — порядок полей, а не место: столбцов может быть два."""
+        f: Any = a.parentWidget()
+        if isinstance(f, Form):
+            return f.mapTo(self, f.rect().topLeft()).y(), list(f.rows).index(a.key), 0
+        at = a.mapTo(self, a.rect().topLeft())
+        return at.y(), at.x(), 0
+
     def next_field(self, e: Edit | None) -> None:
         """Enter в поле: следующее пустое на этой странице, потом — нужное на других, потом кнопка «Дальше»."""
         self.st.flush()
         if e is not None:
             es = [a for a in self.stack.currentWidget().findChildren(Edit) if a.key and isinstance(a.w, QLineEdit) and a.isVisible() and a.w.isEnabled()]
-            es.sort(key=lambda a: (a.mapTo(self, a.rect().topLeft()).y(), a.mapTo(self, a.rect().topLeft()).x()))
+            es.sort(key=self.order)
             i = es.index(e) if e in es else -1
             a = next((a for a in es[i + 1:] if a.value in (None, "")), None)
             if a:
@@ -320,6 +400,8 @@ class Window(QMainWindow):
         g = self.missing(e.key if e else None)
         if g:
             self.go(f"{gaps.page_of(g.key)}#{g.key}")
+        elif self.b_ask.isVisible():
+            self.b_ask.setFocus()
         elif self.b_next.isVisible():
             self.b_next.setFocus()
 
@@ -350,10 +432,44 @@ class Window(QMainWindow):
             b.setEnabled(self.key not in REF or k == "data")
 
     def place(self) -> None:
-        """Схема справа от данных или под ними."""
-        below = self.st.cfg.get("place") == "below"
-        self.sp.setOrientation(Qt.Orientation.Vertical if below else Qt.Orientation.Horizontal)
-        self.sp.setSizes([400, 420] if below else [560, 690])
+        """Схема справа от данных или под ними. «Сама» — длинный лист кладёт вниз; решает, когда открывают проект, а не посреди правок."""
+        want = self.st.cfg.get("place", "auto")
+        pg = self.preview.pages[0] if self.preview.pages else None
+        self.below = want == "below" or want == "auto" and pg is not None and pg.w > 1.9 * pg.h
+        o = Qt.Orientation.Vertical if self.below else Qt.Orientation.Horizontal
+        if self.sp.orientation() != o or not self.sp.count():
+            self.sp.setOrientation(o)
+            self.dragged = False
+            self.share()
+        self.preview.b_place.name_ = "split" if self.below else "below"
+        self.preview.b_place.paint_icon()
+
+    def share(self) -> None:
+        """Сколько места полям, сколько схеме, пока черту не подвинули сами: полям рядом со схемой — столько, чтобы не было боковой прокрутки."""
+        if self.dragged:
+            return
+        if self.below:
+            self.sp.setSizes([430, 340])
+        else:
+            w = self.width() - self.side.sizeHint().width()
+            data = min(max(round(w * .4), PANE), 760)
+            self.sp.setSizes([data, max(w - data, 300)])
+
+    def resizeEvent(self, e: Any) -> None:
+        super().resizeEvent(e)
+        self.share()
+
+    def swap_place(self) -> None:
+        self.st.cfg["place"] = "right" if self.below else "below"
+        self.st.save_cfg()
+        self.place()
+
+    def to_plan(self, unit: str) -> None:
+        """Агрегат на плане помещения."""
+        self.go("room")
+        if self.mode == "scheme":
+            self.set_mode("data")
+        self.room.choose(unit)
 
     def scheme_window(self) -> None:
         if self.other is None:
@@ -400,7 +516,7 @@ class Window(QMainWindow):
 
     def redress(self) -> None:
         """Оформить то, что видно. Остальные страницы — когда их откроют."""
-        for w in (self.bar, self.nav, self.footer, self.statusBar(), self.preview, self.sp.handle(1), self.stack.currentWidget(), self.other):
+        for w in (self.bar, self.side, self.strip, self.footer, self.statusBar(), self.preview, self.sp.handle(1), self.stack.currentWidget(), self.other):
             if w is not None:
                 self.clothe(w)
 
@@ -415,6 +531,7 @@ class Window(QMainWindow):
         done = set(self.st.project.papers.get("done", []))
         r.x["papers_open"] = sum(1 for d in papers.diffs(papers.collect(r, self.st.shelf)) if d.id not in done) if r.ok else 0
         self.nav.refresh(self.st.project, r)
+        self.side.refresh(self.key)
         self.hint()
         self.title()
 
@@ -494,7 +611,7 @@ class Window(QMainWindow):
         m = self.m_file
         m.clear()
         m.addAction("Новый\tCtrl+N", self.new)
-        m.addAction("Новый на основе текущего", self.based)
+        m.addAction("Новый на основе текущего", lambda: self.based())
         m.addAction("Открыть…\tCtrl+O", lambda: self.open())
         rec = m.addMenu("Последние")
         for f in self.st.cfg.get("recent", []):
@@ -569,16 +686,41 @@ class Window(QMainWindow):
             self.st.replace(self.st.new_project())
             self.go("quick")
 
-    def based(self) -> None:
+    def new_tu(self) -> None:
+        """Новый объект с письма водоканала."""
         if self.leave():
-            self.st.replace(self.st.project.as_new_base(), True)
+            self.st.replace(self.st.new_project())
+            if self.paste_tu():
+                self.go("quick")
+            else:
+                self.go("objects")
+
+    def based(self, f: Path | None = None) -> None:
+        """Новый объект как этот файл; без файла — как открытый сейчас."""
+        if self.leave():
+            try:
+                src = Project.load(f) if f else self.st.project
+            except (ProjectError, OSError) as e:
+                QMessageBox.critical(self.bar, "Проект не открыт", f"{f}: {e}")
+                return
+            self.st.replace(src.as_new_base(), True)
             self.go("obj")
+
+    def last_page(self) -> str:
+        a = self.st.cfg.get("last") or {}
+        return a.get("page", "home") if a.get("path") == str(self.st.project.path) else "home"
+
+    def resume(self, f: Path, page: str) -> None:
+        self.open(f)
+        if self.st.project.path == f and page in self.pages:
+            self.go(page)
 
     def example(self, f: Path) -> None:
         if self.leave():
             p = Project.load(f)
             p.path = None
             self.st.replace(p)
+            self.go("home")
 
     def open(self, f: Path | None = None) -> None:
         if not self.leave():
@@ -610,6 +752,7 @@ class Window(QMainWindow):
     def write(self, f: Path) -> bool:
         try:
             self.st.save(f)
+            self.objs.thumbs.keep(f, self.preview.pages)
         except OSError as e:
             QMessageBox.critical(self.bar, "Проект не сохранён", f"{f}: {e.strerror or e}")
             return False
@@ -639,6 +782,7 @@ class Window(QMainWindow):
         if self.leave():
             if self.other:
                 self.other.close()
+            self.st.save_cfg()                            # страница, где остановились
             self.st.end_session()
             e.accept()
         else:

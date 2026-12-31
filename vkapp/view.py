@@ -74,6 +74,13 @@ class SchemeView(QWidget):
         self.fade.timeout.connect(lambda: self.flash(set()))
         self.result: Any = None                # для подсказок по трубам
         self.pal: Any = C                      # цвета листа: темы или печати
+        self.other: Page | None = None         # прежний лист: слева от черты сравнения
+        self.pic2: QPicture | None = None
+        self.cut = 0.5                         # где черта, доля ширины окна
+        self.cutting = False
+        self.spot: QRectF | None = None        # строка таблицы, на которую показали; координаты листа
+        self.t_spot = QTimer(self, singleShot=True, interval=4500)
+        self.t_spot.timeout.connect(lambda: self.show_spot(None))
         self.last: tuple = ()
         self.load_font()
 
@@ -107,6 +114,20 @@ class SchemeView(QWidget):
     def redraw(self) -> None:
         """Слои поменялись: перерисовать тот же лист."""
         self.pic = self._record(self.page) if self.page else None
+        self.pic2 = self._record(self.other) if self.other else None
+        self.update()
+
+    def compare(self, pg: Page | None) -> None:
+        """Показать прежний лист слева от черты; None — убрать сравнение."""
+        self.other, self.pic2 = pg, self._record(pg) if pg else None
+        self.update()
+
+    def show_spot(self, r: QRectF | None) -> None:
+        """Подсветить строку таблицы и подъехать к ней."""
+        self.spot = r
+        if r is not None:
+            self.t_spot.start()
+            self.show_rect(QRectF(0, r.center().y() - 60, self.page.w if self.page else 420, 120))
         self.update()
 
     def flash(self, keys: set[str]) -> None:
@@ -282,6 +303,13 @@ class SchemeView(QWidget):
         q.drawPicture(0, 0, self.pic)
         s = self.page.scheme
         if s is None:
+            if self.spot is not None:
+                q.setPen(QPen(QColor("#e8731a"), 0.7))
+                q.setBrush(QColor(232, 115, 26, 45))
+                q.drawRect(self.spot)
+            return
+        if self.other and self.pic2:
+            self._old(q)
             return
         acc = QColor("#e8731a")
         m = next((m for m in s.mods if m.key == self.zone), None)
@@ -338,6 +366,38 @@ class SchemeView(QWidget):
             q.setBrush(QColor(232, 115, 26, 40))
             q.drawRoundedRect(self._rect(e).adjusted(-1.5, -1.5, 1.5, 1.5), 1, 1)
         self._pins(q)
+
+    def _old(self, q: QPainter) -> None:
+        """Прежняя схема слева от черты. Узлы совмещены по вводу: формат листа мог смениться."""
+        assert self.page and self.other and self.pic2
+        x = self.cut * self.width()
+        d = self._p(0, 0) - QPointF(self.other.shift[0], self.other.h - self.other.shift[1])
+        q.save()
+        q.setClipRect(QRectF(-self.off.x() / self.scale, -self.off.y() / self.scale, x / self.scale, self.height() / self.scale))
+        q.fillRect(QRectF(-self.off.x() / self.scale, -self.off.y() / self.scale, self.width() / self.scale, self.height() / self.scale), QColor(C.DESK))
+        q.translate(d)
+        q.drawPicture(0, 0, self.pic2)
+        q.restore()
+        q.resetTransform()
+        q.setPen(QPen(QColor("#e8731a"), 3))
+        q.drawLine(QPointF(x, 0), QPointF(x, self.height()))
+        q.setBrush(QColor("#e8731a"))
+        q.drawEllipse(QPointF(x, self.height() / 2), 9, 9)
+        f = q.font()
+        f.setPixelSize(13)
+        f.setBold(True)
+        q.setFont(f)
+        for t, right in (("Было", True), ("Стало", False)):
+            w = QFontMetricsF(f).horizontalAdvance(t) + 18
+            b = QRectF(x - w - 10 if right else x + 10, 10, w, 24)
+            q.setPen(Qt.PenStyle.NoPen)
+            q.setBrush(QColor("#b5520a"))
+            q.drawRoundedRect(b, 4, 4)
+            q.setPen(QColor("white"))
+            q.drawText(b, Qt.AlignmentFlag.AlignCenter, t)
+
+    def on_cut(self, pos: QPointF) -> bool:
+        return self.other is not None and abs(pos.x() - self.cut * self.width()) < 10
 
     def _glow(self, q: QPainter, s: Any) -> None:
         """Рамка у частей схемы, которые меняет открытое поле."""
@@ -489,6 +549,9 @@ class SchemeView(QWidget):
 
     def mousePressEvent(self, ev: Any) -> None:
         self.drag, self.moved = ev.position(), False
+        if self.on_cut(ev.position()):
+            self.cutting, self.drag = True, None
+            return
         if self.moving and ev.button() == Qt.MouseButton.LeftButton:
             m = self.mov_at(ev.position())
             if m:
@@ -496,6 +559,14 @@ class SchemeView(QWidget):
 
     def mouseMoveEvent(self, ev: Any) -> None:
         pos = ev.position()
+        if self.cutting:
+            self.cut = min(max(pos.x() / max(self.width(), 1), 0.02), 0.98)
+            self.update()
+            return
+        if self.on_cut(pos):
+            self.setCursor(Qt.CursorShape.SplitHCursor)
+            self.setToolTip("Тяните черту: слева прежняя схема, справа новая")
+            return
         if self.drag is not None and ev.buttons():
             d = pos - self.drag
             if self.moved or abs(d.x()) + abs(d.y()) > 4:
@@ -539,6 +610,9 @@ class SchemeView(QWidget):
         self.dragged.emit(self.grab[0], round(d.x() * 2) / 2, round(-d.y() * 2) / 2, done)
 
     def mouseReleaseEvent(self, ev: Any) -> None:
+        if self.cutting:
+            self.cutting = False
+            return
         if self.grab:
             if self.moved:
                 self._send(ev.position(), True)
@@ -609,7 +683,7 @@ class MiniMap(QWidget):
     def place(self) -> None:
         v, pg = self.view, self.view.page
         full = min((v.width() - 16) / pg.w, (v.height() - 16) / pg.h) if pg else 1
-        if not pg or not pg.scheme or v.scale < full * 1.35 or v.width() < 380 or v.height() < 300:
+        if not pg or not pg.scheme or v.scale < full * 1.35 or v.width() < 380 or v.height() < 200:
             self.hide()
             return
         h = round(self.W * pg.h / pg.w)

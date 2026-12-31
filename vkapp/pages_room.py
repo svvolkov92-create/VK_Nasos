@@ -286,7 +286,7 @@ class RoomPage(Page):
         self.view.update()
 
     def copy(self) -> None:
-        QGuiApplication.clipboard().setPixmap(self.view.grab())
+        QGuiApplication.clipboard().setPixmap(QWidget.grab(self.view))              # у вида есть своё поле grab — что тянут мышью
         self.hint.setText("Картинка в буфере обмена — вставьте её в письмо или документ.")
 
     # ---------------------------------------------------------------- данные

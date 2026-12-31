@@ -80,8 +80,14 @@ class HomePage(Page):
         n = len(p.assumed())
         if n:
             v = self.card(f"Допущений в проекте: {n}")
-            v.addWidget(label("Значения по умолчанию, которые вы ещё не подтвердили. На расчёт и выпуск не влияют, в отчёте отмечены.", "sub", True))
-            v.addWidget(button("Подтвердить все", self.confirm.emit), alignment=Qt.AlignmentFlag.AlignLeft)
+            v.addWidget(label("Значения по умолчанию, которые вы ещё не подтвердили. Выпуску не мешают, в отчёте отмечены.", "sub", True))
+            h = QHBoxLayout()
+            b = button("Проверить важные", lambda: self.go.emit("journal"))
+            b.setToolTip("Программа меняет каждое число и смотрит, сдвинется ли подбор насосов: важные допущения окажутся сверху")
+            h.addWidget(b)
+            h.addWidget(button("Подтвердить все", self.confirm.emit, "link"))
+            h.addStretch(1)
+            v.addLayout(h)
         v = self.card(f"Осталось сделать: {len(todo)}" if todo else "Всё готово")
         for s, t, page in todo[:SHOW]:
             v.addWidget(RowButton(t, lambda page=page: self.go.emit(page), mark(s)))

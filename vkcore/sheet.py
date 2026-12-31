@@ -4,8 +4,8 @@
 """
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field, replace
 from math import ceil
 
 from . import font
@@ -306,6 +306,75 @@ def moved(pg: Page, p: Project, key: str, title: str, box: tuple[float, float, f
     return sx, sy
 
 
+EDGE = 11.0                        # выноски и граница установки выступают за узел
+
+
+def bare(pg: Page, gap: float = 8.0) -> Page:
+    """Лист для экрана: только трубы и узлы, без рамки, таблиц и примечаний. Узлы, что стоят ниже магистралей, — на свободное место: полоса ниже, надписи крупнее.
+    Работает с копией: чертёж, правки мышью и выпуск от этого вида не зависят."""
+    s = pg.scheme
+    if s is None:
+        return pg
+    mods = {m.key: m.rect for m in s.mods}
+    home = [k for k in mods if not k.startswith(("circ", "drain"))]
+    low = [(k, m) for k, m in mods.items() if k not in home]
+    if not home:
+        return pg
+
+    def hull(bs: Iterable[Box]) -> Box:
+        a = list(bs)
+        return min(b[0] for b in a), min(b[1] for b in a), max(b[2] for b in a), max(b[3] for b in a)
+
+    def owner(b: Box) -> str:
+        return next((k for k, m in low if b[0] >= m[0] - EDGE and b[1] >= m[1] - EDGE and b[2] <= m[2] + EDGE and b[3] <= m[3] + EDGE), "")
+
+    def of(pts: list[tuple[float, float]]) -> Box:
+        return min(a[0] for a in pts), min(a[1] for a in pts), max(a[0] for a in pts), max(a[1] for a in pts)
+    busy = [mods[k] for k in home] + [b for b in (of(a.pts) for a in s.segs) if not owner(b)]          # магистрали лежат вне узлов
+    mine = {e.key: next((m.key for m in s.mods if m.key not in home and e.key in m.keys), "") for e in s.els}
+    spots = [((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, mine[e.key]) for e in s.els for b in [e.rect()]]
+    # выноска идёт за своим элементом: её номер лежит у чужого узла не реже, чем у своего
+    txt = [mine.get(t.id[2:], "") if t.id[:2] == "c:" else owner(t.rect()) for t in s.txts]
+    line = [min(spots, key=lambda b, p=a.pts[0]: (b[0] - p[0]) ** 2 + (b[1] - p[1]) ** 2)[2] if a.layer == "VYNOSKA" and low else owner(of(a.pts)) for a in s.lines]
+    real = {k: hull([m, *(t.rect() for t, w in zip(s.txts, txt, strict=True) if w == k), *(of(a.pts) for a, w in zip(s.lines, line, strict=True) if w == k)]) for k, m in low}          # с выносками и границей установки
+    move: dict[str, tuple[float, float]] = {}
+    for k in sorted(real, key=lambda k: real[k][1] - real[k][3]):
+        x0, y0, x1, y1 = real[k]
+        w, h, (a0, b0, a1, b1) = x1 - x0, y1 - y0, hull(busy)
+        best: tuple[float, float, float, float] | None = None
+        for i in range(int((a1 - a0) / 20) + 1):
+            for j in range(int((b1 - b0 + h) / 4) + 5):
+                x, y = a0 + 20 * i, b0 - h - gap + 4 * j
+                for b in busy:
+                    if b[0] < x + w + gap and b[2] > x - gap and b[1] < y + h + gap and b[3] > y - gap:
+                        break
+                else:
+                    big = hull([*busy, (x, y, x + w, y + h)])
+                    c = (big[3] - big[1] + (big[2] - big[0]) * 0.25, x, -y, y)
+                    best = min(best, c) if best else c
+        if best:
+            move[k] = (best[1] - x0, best[3] - y0)
+            busy.append((best[1], best[3], best[1] + w, best[3] + h))
+
+    def d(b: Box) -> tuple[float, float]:
+        return at(owner(b))
+
+    def at(k: str) -> tuple[float, float]:
+        return move.get(k, (0.0, 0.0))
+
+    def go(pts: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        dx, dy = d(of(pts))
+        return [(x + dx, y + dy) for x, y in pts]
+
+    def shift(b: Box, by: tuple[float, float]) -> Box:
+        return b[0] + by[0], b[1] + by[1], b[2] + by[0], b[3] + by[1]
+    n = replace(s, els=[replace(e, x=e.x + a, y=e.y + b) for e in s.els for a, b in [at(mine[e.key])]], segs=[replace(a, pts=go(a.pts)) for a in s.segs], txts=[replace(t, x=t.x + a, y=t.y + b) for t, w in zip(s.txts, txt, strict=True) for a, b in [at(w)]],
+                lines=[replace(a, pts=[(x + dx, y + dy) for x, y in a.pts]) for a, w in zip(s.lines, line, strict=True) for dx, dy in [at(w)]], marks=[(k, x + a, y + b, rot, att) for k, x, y, rot, att in s.marks for a, b in [d((x, y, x, y))]],
+                movs=[replace(m, rect=shift(m.rect, d(m.rect))) for m in s.movs], mods=[replace(m, rect=shift(m.rect, at(m.key))) for m in s.mods], gaps=[(q[0], q[1]) for a in s.gaps for q in [go(list(a))]])
+    x0, y0, x1, y1 = n.bounds()
+    return Page(pg.title, pg.fmt, x1 - x0 + 12, y1 - y0 + 12, scheme=n, shift=(6 - x0, 6 - y0), tab=pg.tab)
+
+
 def compose(p: Project, r: Result, wanted: str = "", rest: list[Page] | None = None) -> list[Page]:
     """Листы комплекта: схема и спецификация. Не помещается — берётся больший формат. rest — готовые остальные листы: при протяжке мышью меняется только первый."""
     p = p.on(r.data)
@@ -428,7 +497,7 @@ def spec_pages(rows: list[SpecRow], extra: list[dict]) -> list[Page]:
     pages: list[Page] = []
     title = "Спецификация оборудования, изделий и материалов"
     while data or not pages:
-        pg = Page(title, "А3", 420, 297, tab=str(len(pages) + 1) if pages else "Спец. 1")
+        pg = Page(title, "А3", 420, 297, tab=f"Спец. {len(pages) + 1}")
         bottom = 5 + (55 if not pages else 15)
         y = 292.0
         x = 20.0
@@ -461,4 +530,4 @@ def spec_pages(rows: list[SpecRow], extra: list[dict]) -> list[Page]:
     return pages
 
 
-__all__ = ["compose", "Page", "indicators", "notes", "spec_rows", "SPEC_COLS", "M_PER_MPA"]
+__all__ = ["bare", "compose", "Page", "indicators", "notes", "spec_rows", "SPEC_COLS", "M_PER_MPA"]

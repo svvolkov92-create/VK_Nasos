@@ -1251,7 +1251,16 @@ def compute(src: Project, norms: Norms, db: EquipDB, rules: Rules) -> Result:
     return finish(c, src, norms, rules)
 
 
-def once(p: Project, gaps: list[Gap], norms: Norms, db: EquipDB, rules: Rules, hints: dict[str, float]) -> Calc:
+def rough(src: Project, norms: Norms, db: EquipDB, rules: Rules, base: Result) -> Result:
+    """Быстрая проба «а что если»: потери в обвязке — с готового плана base, помещение заново не раскладывается."""
+    from . import piping
+    data, gaps = complete(src.data, norms)
+    pl = base.x.get("room")
+    hints = {key: piping.up(v) for key, lo in pl.loss.items() for key, v in ((key, lo.total), (key + ":in", lo.suction))} if pl and data["room"]["l"] and data["room"]["w"] else {}
+    return once(src.on(data), gaps, norms, db, rules, hints, False).r
+
+
+def once(p: Project, gaps: list[Gap], norms: Norms, db: EquipDB, rules: Rules, hints: dict[str, float], draw: bool = True) -> Calc:
     c = Calc(p, norms, db, rules, hints)
     try:
         c.validate(gaps)
@@ -1265,7 +1274,7 @@ def once(p: Project, gaps: list[Gap], norms: Norms, db: EquipDB, rules: Rules, h
         c.r.ok = True
     except Stop:
         pass
-    if c.r.ok:
+    if c.r.ok and draw:
         from .scheme import build, overlaps
         c.r.x["db_pipes_all"] = c.tubes()
         c.r.x["db_pipes"] = [a for a in c.r.x["db_pipes_all"] if a["mat"] == p.data["pref"]["mat"]] or c.r.x["db_pipes_all"]

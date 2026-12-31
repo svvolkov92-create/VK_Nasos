@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from vkcore import zoning
-from vkcore.units import M_PER_MPA, elev, fmt
+from vkcore.units import elev, fmt
 
 from .state import State
 from .style import C
@@ -18,18 +18,19 @@ COLS = ["#0f7fe0", "#5b48c2", "#0c8a8a", "#a0570f"]
 
 class Building(QWidget):
     moved = Signal(list)                       # новые верхние этажи зон
+    picked = Signal(int)                       # щёлкнули зону
 
     def __init__(self, st: State):
         super().__init__()
-        self.st, self.tops, self.grab = st, [1], -1
-        self.setMinimumSize(360, 420)
+        self.st, self.tops, self.grab, self.sel = st, [1], -1, 0
+        self.setFixedWidth(222)
         self.setMouseTracking(True)
-        self.setToolTip("Тяните границу между зонами мышью")
+        self.setToolTip("Щёлкните зону — справа её поля. Границу между зонами тяните мышью")
 
     def refresh(self) -> None:
         if self.grab < 0:
             self.tops = zoning.bounds(self.st.project.data)
-        self.setMinimumHeight(min(max(self.floors * 16 + 90, 300), 760))
+        self.setFixedHeight(min(max(self.floors * 15 + 60, 230), 460))
         self.update()
 
     @property
@@ -39,7 +40,7 @@ class Building(QWidget):
     # ------------------------------------------------------------ геометрия
     @property
     def fh(self) -> float:
-        return max(min((self.height() - 76) / self.floors, 30.0), 4.0)
+        return max(min((self.height() - 50) / self.floors, 30.0), 4.0)
 
     def y(self, floor: int) -> float:
         """Верх этажа."""
@@ -54,7 +55,7 @@ class Building(QWidget):
         q = QPainter(self)
         q.setRenderHint(QPainter.RenderHint.Antialiasing)
         d, r = self.st.project.data, self.st.result
-        x, w, fh = 44.0, min(self.width() * .34, 190.0), self.fh
+        x, w, fh = 44.0, self.width() - 62.0, self.fh
         small = QFont(self.font())
         small.setPixelSize(11)
         lo = 1
@@ -65,7 +66,7 @@ class Building(QWidget):
             for f in range(lo, top + 1):
                 y = self.y(f)
                 b = QColor(col)
-                b.setAlpha(46)
+                b.setAlpha(90 if i == self.sel else 34)
                 q.setPen(QPen(col, .8))
                 q.setBrush(b)
                 q.drawRect(QRectF(x, y, w, fh - 1))
@@ -83,20 +84,32 @@ class Building(QWidget):
                     q.drawText(QRectF(0, y, x - 8, fh), int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), str(f))
             z = d["zones"][i] if i < len(d["zones"]) else None
             zr = next((a for a in r.zones if a.idx == i), None)
-            h = d["bld"]["floor_h"] or 3.0
-            lines = [f"Зона {z['n'] if z else i + 1}: этажи {lo}–{top}" if top > lo else f"Зона {z['n'] if z else i + 1}: этаж {top}", f"верхний прибор {elev((top - 1) * h + zoning.TAP_H)}", f"нижний прибор {elev((lo - 1) * h + zoning.TAP_H)}"]
+            name = f"Зона {z['n'] if z else i + 1}"
+            band = QRectF(x, self.y(top), w, self.y(lo) + fh - 1 - self.y(top))
+            if i == self.sel:
+                q.setPen(QPen(col, 2.4))
+                q.setBrush(Qt.BrushStyle.NoBrush)
+                q.drawRect(band)
+            lines = [name, f"эт. {lo}–{top}" if top > lo else f"эт. {top}"]
             if zr and self.grab < 0:
-                lines.append(f"нужно {fmt(zr.h_req, 1)} м" + (f", насосы {fmt(zr.group.h, 1)} м" if zr.group else ", насосы не нужны"))
-                if zr.h_low is not None:
-                    lines.append(f"у нижнего {fmt(zr.h_low / M_PER_MPA)} МПа" + (f", регуляторы на {len(zr.regs)} эт." if zr.regs else ""))
-            mid = (self.y(top) + self.y(lo) + fh) / 2 - len(lines) * 8
-            for k, t in enumerate(lines):
-                f_ = QFont(self.font())
-                f_.setPixelSize(13 if k == 0 else 12)
-                f_.setBold(k == 0)
-                q.setFont(f_)
-                q.setPen(col if k == 0 and not C.dark else QColor(C.INK if k < 3 else C.MUT))
-                q.drawText(QPointF(x + w + 22, mid + 12 + k * 16.5), t)
+                lines.append(f"{fmt(zr.group.h, 1)} м" if zr.group else "от сети")
+            while len(lines) > 1 and len(lines) * 16 > band.height() - 4:
+                lines.pop()
+            if len(lines) == 1:
+                lines = [f"{name}, эт. {top}"] if band.height() > 14 else []
+            if lines:                                                 # табличка поверх окон
+                bw, bh = 92.0, len(lines) * 16.0 + 6
+                plate = QRectF(band.center().x() - bw / 2, band.center().y() - bh / 2, bw, bh)
+                q.setPen(QPen(col, 1.4 if i == self.sel else .6))
+                q.setBrush(QColor(C.SF))
+                q.drawRoundedRect(plate, 4, 4)
+                for k, t in enumerate(lines):
+                    f_ = QFont(self.font())
+                    f_.setPixelSize(13 if k == 0 else 12)
+                    f_.setBold(k == 0)
+                    q.setFont(f_)
+                    q.setPen(QColor(C.INK if k == 0 else C.MUT))
+                    q.drawText(QRectF(plate.x(), plate.y() + 3 + k * 16, bw, 16), Qt.AlignmentFlag.AlignCenter, t)
             lo = top + 1
         base = self.y(1) + fh
         q.setPen(QPen(QColor(C.MUT), 1))
@@ -109,7 +122,7 @@ class Building(QWidget):
         for i in range(len(self.tops) - 1):
             y = self.edge(i) - .5
             q.setPen(QPen(QColor(C.ACC), 2.6 if i == self.grab else 2))
-            q.drawLine(QPointF(x - 12, y), QPointF(self.width() - 14, y))
+            q.drawLine(QPointF(x - 12, y), QPointF(self.width() - 4, y))
             q.setBrush(QColor(C.ACC))
             q.drawEllipse(QPointF(x - 14, y), 5, 5)
 
@@ -118,13 +131,19 @@ class Building(QWidget):
         return next((i for i in range(len(self.tops) - 1) if abs(self.edge(i) - y) < max(self.fh / 2, 7)), -1)
 
     def mousePressEvent(self, ev: Any) -> None:
-        self.grab = self.near(ev.position().y())
+        y = ev.position().y()
+        self.grab = self.near(y)
+        if self.grab < 0 and y >= 18:
+            top = self.floors - int((y - 18) / self.fh)
+            i = next((i for i, t in enumerate(self.tops) if top <= t), len(self.tops) - 1)
+            if top >= 1 and i != self.sel:
+                self.picked.emit(i)
         self.update()
 
     def mouseMoveEvent(self, ev: Any) -> None:
         y = ev.position().y()
         if self.grab < 0:
-            self.setCursor(Qt.CursorShape.SizeVerCursor if self.near(y) >= 0 else Qt.CursorShape.ArrowCursor)
+            self.setCursor(Qt.CursorShape.SizeVerCursor if self.near(y) >= 0 else Qt.CursorShape.PointingHandCursor)
             return
         i = self.grab
         top = self.floors - round((y - 18) / self.fh)

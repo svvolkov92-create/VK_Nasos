@@ -658,8 +658,6 @@ def test_building_section(env, win):
     two(env, win)
     win.go("zones")
     page = win.stack.currentWidget()
-    assert not page.sect.isVisible()
-    page.b_view.setChecked(True)
     win.app.processEvents()
     b = page.house
     y = b.edge(0)
@@ -668,7 +666,7 @@ def test_building_section(env, win):
     QTest.mouseMove(b, QPointF(100, y - 3 * b.fh).toPoint())
     QTest.mouseRelease(b, Qt.MouseButton.LeftButton, pos=QPointF(100, y - 3 * b.fh).toPoint())
     z = win.st.project.data["zones"]
-    assert [a["floors"] for a in z] == ["1–12", "13–18"] and page.eds[(1, "z_low")].value == 37.1 and win.st.cfg["section"]
+    assert [a["floors"] for a in z] == ["1–12", "13–18"] and page.edit_of("zone1.z_low").value == 37.1 and page.sel == 1
     win.st.undo()
     assert zoning_tops(win) == [9, 18]
 
@@ -868,7 +866,7 @@ def test_enter_goes_to_next_blank(env, win):
     e = field(win, "tu", "tu.q_day")
     e.w.setFocus()
     QTest.keyClick(e.w, Qt.Key.Key_Return)
-    assert win.focusWidget() is win.b_next
+    assert win.b_ask.isVisible() and win.focusWidget() is win.b_ask
 
 
 def test_short_pages(env, win):
@@ -917,6 +915,7 @@ def test_confirm_assumptions(env, win):
 
 def test_scheme_follows_page_and_field(env, win):
     """Страница открыта — её узел крупно; курсор в поле — на схеме рамка у того, что оно меняет."""
+    win.st.cfg["place"] = "right"
     two(env, win)
     v = win.preview.view
     win.go("fire")
@@ -1330,7 +1329,7 @@ def test_assumptions_by_page(env, win):
         [b for b in win.jour.findChildren(QPushButton) if b.text() == text and b.isVisible()][i].click()
     n = len(p.assumed())
     assert not [b for b in win.jour.findChildren(QPushButton) if b.text() == "Верно"]
-    press("Показать")
+    win.jour.toggle("as")
     press("Верно")
     assert len(p.assumed()) == n - 1
     press("Подтвердить страницу")

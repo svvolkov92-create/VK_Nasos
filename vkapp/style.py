@@ -126,7 +126,17 @@ QLabel#tiny {{ color: {c.MUT}; font-size: {z - 2}px; }}
 QFrame#card {{ background: {c.SF}; border: {b}px solid {c.LINE}; border-radius: {r + 1 if r else 0}px; }}
 QFrame#top {{ background: {c.SF}; border-bottom: 1px solid {c.LINE}; }}
 QLabel#logo {{ background: {c.ACC}; color: {c.ACT}; font-weight: 700; border-radius: {min(r, 6)}px; }}
-QTreeWidget#nav {{ background: {c.NAV}; color: {c.NAV_INK}; border: 0; border-right: {b}px solid {c.LINE}; border-radius: 0; outline: 0; padding: 6px 4px; }}
+QFrame#side {{ background: {c.NAV}; border: 0; border-right: {b}px solid {c.LINE}; }}
+QPushButton#side {{ background: transparent; border: 0; color: {c.NAV_MUT}; text-align: left; padding: 6px 12px; }}
+QPushButton#side:hover, QToolButton#rail:hover {{ background: {mix(c.NAV, c.NAV_SEL, 0.5)}; }}
+QToolButton#rail {{ background: transparent; border: 0; padding: 7px 8px; min-width: 24px; min-height: 24px; }}
+QToolButton#rail[st="on"] {{ background: {c.NAV_SEL}; }}
+QToolButton#shot {{ padding: 6px; }}
+QToolButton#shot:checked {{ background: {c.ACC_BG}; border-color: {c.ACC}; color: {c.ACC_INK}; font-weight: 600; }}
+QFrame#numbers {{ background: {c.SF}; border: 0; border-bottom: 1px solid {c.LINE}; }}
+QPushButton#num2 {{ font-size: {z + 2}px; font-weight: 600; border: 0; border-radius: 0; background: transparent; color: {c.ACC_INK}; padding: 0; text-align: left; }}
+QPushButton#num2:hover {{ text-decoration: underline; }}
+QTreeWidget#nav {{ background: {c.NAV}; color: {c.NAV_INK}; border: 0; border-radius: 0; outline: 0; padding: 6px 4px; }}
 QTreeWidget#nav::item {{ padding: 6px 4px; border: 0; }}
 QTreeWidget#nav::item:selected {{ background: {c.NAV_SEL}; color: {c.NAV_SELI}; }}
 QTreeWidget#nav::item:hover:!selected {{ background: {mix(c.NAV, c.NAV_SEL, 0.5)}; }}
@@ -186,7 +196,7 @@ QPushButton#needh {{ border: 0; background: transparent; color: {c.ERR}; font-we
 QFrame#need QPushButton#link {{ color: {c.INK}; }}
 QLabel#toast {{ background: {c.INK}; color: {c.SF}; border-radius: 6px; padding: 7px 12px; }}
 QToolButton#ic {{ padding: 4px; min-width: 20px; min-height: 22px; }}
-QToolButton#ic:checked, QPushButton#seg:checked {{ background: {c.ACC_BG}; border-color: {c.ACC}; color: {c.ACC_INK}; }}
+QToolButton#ic:checked, QPushButton#seg:checked, QToolButton#seg:checked {{ background: {c.ACC_BG}; border-color: {c.ACC}; color: {c.ACC_INK}; }}
 QPushButton#seg {{ border-radius: 0; padding: 5px 10px; margin-left: -1px; }}
 QPushButton#link {{ border: 0; background: transparent; color: {c.ACC_INK}; padding: 2px 0; text-align: left; }}
 QPushButton#link:hover {{ text-decoration: underline; }}

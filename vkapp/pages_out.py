@@ -11,14 +11,15 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QTextBrowser, QVBoxLayout, QWidget
 
 from vkcore import docs, gaps, papers, remarks
-from vkcore.answers import AS_IS, Answer, act, answers, question
+from vkcore.answers import AS_IS, Answer, act, answers, question, scale
 from vkcore.result import ERROR, INFO, WARN, Check
-from vkcore.schema import FIELDS, GROUPS
+from vkcore.schema import GROUPS
 from vkcore.ugo import SYMS
 from vkcore.units import UNITS, fmt, parse
 from vkcore.why import lead, why
 
 from . import pdf
+from .assumed import AssumedPanel, Probe, ScaleBar
 from .fix import QuickEdit, busy, focused, refocus
 from .pages_in import clear
 from .papers_ui import download, summary
@@ -284,6 +285,9 @@ class JournalPage(Page):
         self.st = st
         self.shape: Any = None
         self.open: set[str] = {"info"}
+        self.undone: tuple[str, str] | None = None        # что подтвердили последним и состояние проекта после этого
+        self.probe = Probe(st)
+        self.probe.moved.connect(self.refresh)
         self.body = QVBoxLayout()
         self.body.setSpacing(6)
         self.box.addLayout(self.body)
@@ -299,7 +303,10 @@ class JournalPage(Page):
         soft = [c for c in r.journal if c.soft]
         info = [c for c in r.journal if c.level == INFO and not c.code.startswith("as:")]
         mine = p.assumed()
-        shape = (mine, [(c.code, c.title, c.actual, com.get(c.code)) for c in r.journal], sorted(self.open), self.st.style)
+        if mine and self.isVisible():
+            self.probe.start()
+        s = self.probe.study
+        shape = (mine, s and (s.done, s.total), bool(self.undone and self.undone[1] == self.st.current), [(c.code, c.title, c.actual, com.get(c.code)) for c in r.journal], sorted(self.open), self.st.style)
         if shape == self.shape or busy(self):
             return
         at = focused(self)
@@ -318,65 +325,49 @@ class JournalPage(Page):
                 self.card(c, "ask")
         if not errs and not ask:
             self.body.addWidget(label("Вопросов нет, документы можно выпускать.", "h2"))
+        if mine:
+            self.assumed(mine)
         for key, t, items in (("done", "Решено", done), ("soft", "Не заполнено, расчёту не мешает", soft), ("info", "К сведению", info)):
             if items:
                 on = key in self.open
                 self.body.addWidget(button(("▾  " if on else "▸  ") + f"{t}: {len(items)}", lambda key=key: self.toggle(key), "more"))
                 for c in items if on else []:
                     self.card(c, key)
-        if mine:
-            self.assumed(mine)
         refocus(self, at)
 
     def assumed(self, keys: list[str]) -> None:
-        """Допущения одной строкой; раскрытые — по страницам, у каждой своя кнопка."""
-        f = QFrame()
-        f.setObjectName("card")
-        v = QVBoxLayout(f)
-        v.setContentsMargins(12, 8, 12, 9)
-        v.setSpacing(4)
-        on = "as" in self.open
-        h = QHBoxLayout()
-        t = QVBoxLayout()
-        t.setSpacing(0)
-        t.addWidget(label(f"Допущения: {len(keys)}", "h2"))
-        t.addWidget(label("Значения, которые программа поставила сама. В отчёте они перечислены все.", "sub", True))
-        h.addLayout(t, 1)
-        h.addWidget(button("Подтвердить все", lambda: self.confirm(keys)))
-        h.addWidget(button("Скрыть" if on else "Показать", lambda: self.toggle("as")))
-        v.addLayout(h)
-        pages: dict[str, list[str]] = {}
-        for k in keys if on else []:
-            pages.setdefault(gaps.page_of(k), []).append(k)
-        for page, ks in pages.items():
-            h = QHBoxLayout()
-            h.setContentsMargins(0, 8, 0, 0)
-            h.addWidget(label(f"{PAGE_NAMES.get(page, page)}: {len(ks)}", "h2"), 1)
-            h.addWidget(button("Открыть", lambda page=page: self.go.emit(page), "link"))
-            h.addSpacing(10)
-            h.addWidget(button("Подтвердить страницу", lambda ks=ks: self.confirm(ks), "link"))
-            v.addLayout(h)
-            for k in ks:
-                h = QHBoxLayout()
-                h.addWidget(label(FIELDS[k].title, "", True), 3)
-                h.addWidget(label(self.st.result.x.get("show", {}).get(k, ""), "sub", True), 2)
-                b = button("Верно", lambda k=k: self.confirm([k]))
-                b.setAccessibleName(f"Верно: {FIELDS[k].title}")
-                h.addWidget(b)
-                v.addLayout(h)
+        p = AssumedPanel(self.st, self.probe, keys, self.open, self.confirm, self.toggle, PAGE_NAMES)
+        p.go.connect(self.go)
         self.body.addSpacing(6)
-        self.body.addWidget(f)
+        if self.undone and self.undone[1] == self.st.current:
+            h = QHBoxLayout()
+            h.addWidget(label(self.undone[0], "sub"))
+            h.addWidget(button("Отменить", self.st.undo, "link"))
+            h.addStretch(1)
+            self.body.addLayout(h)
+        self.body.addWidget(p)
+        self.body.addSpacing(6)
 
     def confirm(self, keys: list[str]) -> None:
         self.st.project.confirm(keys)
         self.st.touch()
+        self.undone = f"Подтверждено допущений: {len(keys)}.", self.st.current
         self.st.flush()
+
+    def hideEvent(self, e: Any) -> None:
+        super().hideEvent(e)
+        self.probe.stop()
+
+    def showEvent(self, e: Any) -> None:
+        super().showEvent(e)
+        self.refresh()
 
     def toggle(self, key: str) -> None:
         self.open ^= {key}
         self.refresh()
 
     def card(self, c: Check, kind: str) -> None:
+        """Коротко: вопрос, шкала, кнопки. Почему спрашивает — по щелчку."""
         f = QFrame()
         f.setObjectName("card")
         f.setProperty("code", c.code)                      # по нему карточку находят тесты
@@ -388,12 +379,23 @@ class JournalPage(Page):
         ask = question(c) if kind == "ask" else ""
         t = label(ask or c.title.removeprefix("Не хватает: ").removeprefix("Не заполнено: "), "", True)
         t.setStyleSheet("font-weight: 600" + (f"; color: {C.ERR}" if kind == "err" else ""))
-        v.addWidget(t)
-        facts = f"{c.actual}, допустимо {c.limit}" if c.actual and c.limit else c.actual or c.limit
+        why, short = f"why:{c.code}", kind == "ask"
+        on = not short or why in self.open
+        top = QHBoxLayout()
+        top.addWidget(t, 1)
+        if short:
+            b = button("Скрыть" if on else "Почему спрашивает", lambda: self.toggle(why), "link")
+            b.setAccessibleName(f"Почему спрашивает: {ask or c.title}")
+            top.addWidget(b, 0, Qt.AlignmentFlag.AlignTop)
+        v.addLayout(top)
         if self.st.project.comments.get(c.code) and kind == "done":
             v.addWidget(label("Решение: " + self.st.project.comments[c.code], "", True))
-        lines = [t for t in (c.title if ask else "", facts, c.hint if kind in ("err", "ask", "info") else "", c.ref) if t]
-        if lines:
+        bar = scale(c) if kind in ("err", "ask") else None
+        facts = f"{c.actual}, допустимо {c.limit}" if c.actual and c.limit else c.actual or c.limit
+        if bar:
+            v.addWidget(ScaleBar(*bar))
+        lines = [t for t in (c.title if ask else "", "" if bar and not short else facts, c.hint if kind in ("err", "ask", "info") else "", c.ref) if t]
+        if lines and on:
             v.addWidget(label(". ".join(a.rstrip(".") for a in lines) + ".", "sub", True))
         if kind == "done":
             h.addWidget(button("Вернуть", lambda: self.reopen(c)))

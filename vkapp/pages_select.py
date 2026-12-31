@@ -6,9 +6,9 @@ from typing import Any
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QCheckBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
-from vkcore import papers, select
+from vkcore import papers, select, sets
 from vkcore.charts import pump_chart
 from vkcore.equipdb import EquipError
 from vkcore.result import Option
@@ -22,9 +22,10 @@ from .papers_ui import PaperPanel, handle, marks_of
 from .preview import HAND, fill_makers, set_mark, take
 from .state import State
 from .style import C
-from .widgets import Combo, Page, Table, button, label, set_st
+from .widgets import Combo, Page, Table, button, label, set_st, tool
 
-GROUPS = [("all", "Все позиции"), ("todo", "Без марки и под вопросом"), ("pumps", "Насосы и счётчики"), ("arm", "Арматура и баки"), ("kip", "Приборы и прочее")]
+GROUPS = [("all", "Все виды"), ("pumps", "Насосы и счётчики"), ("arm", "Арматура и баки"), ("kip", "Приборы и прочее")]
+CHIPS = {"": "Все", "none": "Нет марки", "bad": "Не подходит", "old": "Устарело", "pre": "Предварительно", "ok": "Подобрано"}
 MODES = {"list": ("Насосы и позиции", "Позиции"), "groups": ("Арматура группами", "Группами")}      # обычная и короткая подпись
 PUMP = ["", "Изготовитель", "Марка", "DN", "Режим", "Запас", "КПД", "кВт", "Масса", "Вывод", "Документы"]
 METER = ["", "Изготовитель", "Марка", "DN", "Потери", "При пожаре", "Qmin", "Qmax", "Масса", "Вывод", "Документы"]
@@ -78,19 +79,41 @@ class SelectPage(Page):
         self.maker.setToolTip("Изготовитель, из которого программа подбирает все насосные группы")
         self.maker.activated.connect(self.set_maker)
         bar.addWidget(self.maker)
-        self.b_fill = button("Заполнить пустые из базы", self.fill_empty)
-        self.b_fill.setToolTip("Поставить первую подходящую марку из базы всем позициям без марки")
+        self.b_sets = tool("Набор марок", menu=QMenu(self), tip="Запомнить серии этого объекта и поставить их на другой")
+        self.b_sets.menu().aboutToShow.connect(self.sets)
+        bar.addWidget(self.b_sets)
+        self.b_fill = button("", self.fill_empty, "pri")
+        self.b_fill.setToolTip("Поставить первую подходящую марку из базы всем позициям без марки. Выбранное вручную не меняется")
         bar.addWidget(self.b_fill)
-        self.gap = QWidget()
-        bar.addWidget(self.gap, 1)
         self.box.addLayout(bar)
+        self.done = QWidget()                   # что сделано только что, и отмена
+        row = QHBoxLayout(self.done)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.l_done = label("", "", True)
+        row.addWidget(self.l_done, 1)
+        row.addWidget(button("Отменить", st.undo, "link"))
+        self.undone = ""
+        self.done.hide()
+        self.box.addWidget(self.done)
         self.tools = QWidget()
         row = QHBoxLayout(self.tools)
         row.setContentsMargins(0, 0, 0, 0)
-        self.count = label("", "sub")
-        row.addWidget(self.count, 1)
-        self.b_all, self.b_none = button("Раскрыть все", lambda: self.expand(True)), button("Свернуть все", lambda: self.expand(False))
+        row.setSpacing(4)
+        self.chips: dict[str, QPushButton] = {}
+        self.want = ""                          # какой счётчик нажат: состояние позиций в списке
+        for k in CHIPS:
+            b = QPushButton()
+            b.setObjectName("seg")
+            b.setCheckable(True)
+            b.clicked.connect(lambda _=False, k=k: self.set_want(k))
+            row.addWidget(b)
+            self.chips[k] = b
+        row.addStretch(1)
+        self.b_all, self.b_none = button("Раскрыть", lambda: self.expand(True), "link"), button("Свернуть", lambda: self.expand(False), "link")
+        self.b_all.setToolTip("Раскрыть все позиции списка")
+        self.b_none.setToolTip("Свернуть все позиции")
         row.addWidget(self.b_all)
+        row.addSpacing(10)
         row.addWidget(self.b_none)
         self.box.addWidget(self.tools)
         self.fams = FamiliesView(st)
@@ -175,10 +198,8 @@ class SelectPage(Page):
         self.area.setVisible(k == "list")
         self.tools.setVisible(k == "list")
         self.fams.setVisible(k == "groups")
-        for w in (self.flt, self.gap2, self.l_maker, self.maker):
-            w.setVisible(k == "list" and not (self.tight and w is self.l_maker))
-        self.b_fill.setVisible(k == "groups")
-        self.gap.setVisible(k == "groups")
+        for w in (self.flt, self.l_maker, self.maker):
+            w.setVisible(k == "list" and not self.tight)
         if k == "groups":
             self.fams.refresh()
 
@@ -197,7 +218,10 @@ class SelectPage(Page):
         super().resizeEvent(e)
         if self.tight != (self.width() < 780):
             self.tight = not self.tight
-            self.l_maker.setVisible(not self.tight and self.view_ == "list")
+            for w in (self.l_maker, self.maker, self.flt):
+                w.setVisible(not self.tight and self.view_ == "list")
+            for w in (self.b_all, self.b_none):
+                w.setVisible(not self.tight)
             for k, b in self.b_mode.items():
                 b.setText(MODES[k][self.tight])
             self.columns()
@@ -226,20 +250,37 @@ class SelectPage(Page):
     def fill(self) -> None:
         r = self.st.result
         s = r.scheme
-        self.b_fill.setEnabled(bool(s))
+        self.b_fill.setVisible(bool(s))
+        self.b_sets.setEnabled(bool(s))
+        self.done.setVisible(bool(self.undone) and self.undone == self.st.current)
         if s is None:
             self.rows, self.cur = [], None
-            self.count.setText("")
+            self.count({})
             self.build({})
             return
         st, f = r.x["status"], self.flt.currentData()
-        n = {k: sum(1 for t in st.values() if t == k) for k in select.STATUS}
-        self.count.setText(", ".join(f"{t} {n[k]}" for k, t in select.STATUS.items() if n[k]))
+        self.count({k: sum(1 for t in st.values() if t == k) for k in select.STATUS})
         head = {k: a.keys[0] for a in s.spec for k in a.keys}      # после правки позицию может возглавить другой элемент
         self.open = {head[k] for k in self.open if k in head}
         self.cur = head.get(self.cur or "")
-        self.rows = [a for a in s.spec if f == "all" or (st[a.pos] != "ok" if f == "todo" else self.kind(s.el(a.keys[0])) == f)]
+        self.rows = [a for a in s.spec if (f == "all" or self.tight or self.kind(s.el(a.keys[0])) == f) and (not self.want or st[a.pos] == self.want or a.keys[0] in self.open)]
         self.build({k: it for it in papers.collect(r, self.st.shelf) for k in it.keys})
+
+    def count(self, n: dict[str, int]) -> None:
+        """Числа на кнопках. Пустые состояния не занимают места."""
+        if self.want and not n.get(self.want):
+            self.want = ""                      # последнюю такую позицию только что закрыли
+        for k, b in self.chips.items():
+            v = n.get(k, 0) if k else sum(n.values())
+            b.setText(f"{CHIPS[k]} {v}")
+            b.setVisible(bool(v))
+            b.setChecked(k == self.want)
+        self.b_fill.setText(f"Подобрать {n.get('none', 0)}")
+        self.b_fill.setVisible(bool(n.get("none")))
+
+    def set_want(self, k: str) -> None:
+        self.want, self.cur, self.open = k, None, set()
+        self.fill()
 
     def line(self, a: SpecRow, it: papers.Item | None) -> Line:
         t = self.st.result.x["status"][a.pos]
@@ -343,6 +384,7 @@ class SelectPage(Page):
             self.flt.blockSignals(True)
             self.flt.setCurrentIndex(0)
             self.flt.blockSignals(False)
+            self.want = ""
             self.cur = next((r.keys[0] for r in s.spec if e.key in r.keys), None)
             if self.cur:
                 self.open.add(self.cur)
@@ -519,9 +561,69 @@ class SelectPage(Page):
         assert self.st.db is not None
         n = select.fill_empty(self.st.project.elements, self.st.result, self.st.db.items)
         if n:
-            self.st.touch()
+            self.commit()
+            left = sum(1 for t in self.st.result.x["status"].values() if t == "none")
+            self.tell(f"Марки поставлены: {n} шт." + (f" Позиций, для которых в базе ничего нет: {left}, впишите марку сами." if left else ""))
         else:
             QMessageBox.information(self, "Подбор арматуры", "Для позиций без марки в базе ничего не нашлось. Впишите марку сами или пополните базу.")
+
+    def commit(self) -> None:
+        self.st.touch()
+        self.st.flush()
+
+    def tell(self, text: str) -> None:
+        """Сообщение с отменой: стоит, пока проект не изменили дальше."""
+        self.undone = self.st.current
+        self.l_done.setText(text)
+        self.done.show()
+
+    # ---------------------------------------------------------------- наборы марок
+    def sets(self) -> None:
+        m = self.b_sets.menu()
+        m.clear()
+        have = sets.load(self.st.base)
+        for name, s in have.items():
+            a = m.addAction(f"Поставить: {name}", lambda name=name, s=s: self.use_set(name, s))
+            a.setToolTip("; ".join(" ".join(filter(None, v[0])) for v in s["series"].values() if v))
+        if have:
+            m.addSeparator()
+        m.addAction("Запомнить марки этого объекта…", self.keep_set)
+        if have:
+            d = m.addMenu("Удалить набор")
+            for name in have:
+                d.addAction(name, lambda name=name: self.drop_set(name))
+        m.setToolTipsVisible(True)
+
+    def use_set(self, name: str, s: dict[str, Any]) -> None:
+        assert self.st.db is not None
+        n, blank = sets.put(self.st.project, self.st.result, self.st.db.items, s)
+        self.commit()
+        self.tell(f"Набор «{name}»: марки поставлены на {n} шт." + (f" Не хватило: {', '.join(t[0].lower() + t[1:] for t in blank)}." if blank else ""))
+
+    def keep_set(self, name: str = "") -> None:
+        s = sets.take(self.st.project, self.st.result)
+        if not s["series"]:
+            QMessageBox.information(self, "Набор марок", "В этом объекте ещё нет ни одной марки арматуры: подберите её, потом запомните набор.")
+            return
+        if not name:
+            name, ok = QInputDialog.getText(self, "Набор марок", "Название набора. Его увидят все, кто работает с этой базой:", text="Наш обычный")
+            if not ok or not name.strip():
+                return
+        name = name.strip()
+        have = sets.load(self.st.base)
+        if name in have and QMessageBox.question(self, "Набор марок", f"Набор «{name}» уже есть. Заменить?") != QMessageBox.StandardButton.Yes:
+            return
+        self.write_sets({**have, name: s})
+
+    def drop_set(self, name: str) -> None:
+        if QMessageBox.question(self, "Набор марок", f"Удалить набор «{name}»? В объектах марки останутся.") == QMessageBox.StandardButton.Yes:
+            self.write_sets({k: v for k, v in sets.load(self.st.base).items() if k != name})
+
+    def write_sets(self, d: dict[str, Any]) -> None:
+        try:
+            sets.save(self.st.base, d)
+        except OSError as ex:
+            QMessageBox.critical(self, "Набор марок", f"Не записалось в папку базы: {ex}")
 
     def put(self, k: str) -> None:
         e, w = self.el(), self.eds[k]

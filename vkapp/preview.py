@@ -5,9 +5,9 @@ import html
 import logging
 from typing import Any
 
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QShortcut
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QScrollArea, QTabBar, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
 from vkcore import APP, info, papers, remarks, select, why
 from vkcore.net import Section
@@ -19,6 +19,7 @@ from vkcore.units import fmt, parse
 
 from .fix import NeedBar
 from .papers_ui import open_paper
+from .sheets import Sheets
 from .state import State
 from .style import C
 from .view import LAYERS, MiniMap, SchemeView
@@ -344,6 +345,8 @@ class Preview(QWidget):
     ask_window = Signal()
     explain = Signal(str)
     go = Signal(str)                           # страница или «страница#поле»
+    ask_place = Signal()                       # переставить схему: справа или снизу
+    ask_plan = Signal(str)                     # показать агрегат на плане помещения
 
     def __init__(self, st: State, own: bool = False):
         """own — панель в отдельном окне."""
@@ -352,6 +355,8 @@ class Preview(QWidget):
         self.pages: list[Any] = []
         self.msg = ""
         self.seen: tuple[int, Any, str] = (-1, None, "")  # какая схема показана и на каком листе: чтобы сказать, что изменилось
+        self.now: Any = None                   # лист схемы, который показан сейчас, и тот, что был до последней правки
+        self.before: Any = None
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
@@ -360,19 +365,25 @@ class Preview(QWidget):
         top = QHBoxLayout(strip)
         top.setContentsMargins(8, 4, 8, 4)
         top.setSpacing(4)
-        self.tabs = QTabBar()
-        self.tabs.setExpanding(False)
-        self.tabs.setDrawBase(False)
-        self.tabs.currentChanged.connect(lambda _: self.draw())
-        top.addWidget(self.tabs, 1)
         self.view = SchemeView()
+        self.tabs = Sheets(self.view)
+        self.tabs.currentChanged.connect(lambda _: self.draw())
+        top.addWidget(self.tabs)
         self.parts = Combo()
         self.parts.setToolTip("Показать часть схемы крупно")
-        self.parts.setMinimumContentsLength(7)
-        self.parts.setMaximumWidth(124)
+        self.parts.setMinimumContentsLength(4)
+        self.parts.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.parts.setMaximumWidth(250)
         self.parts.view().setMinimumWidth(230)
         self.parts.activated.connect(lambda i: (self.tabs.setCurrentIndex(0), self.view.focus_mod(self.parts.itemData(i))))
-        top.addWidget(self.parts)
+        top.addWidget(self.parts, 1)
+        top.addStretch(1)
+        self.b_bare = IconButton("pipes", "Только трубы: без рамки, таблиц и примечаний, надписи крупнее. На чертёж не влияет", self.set_bare, check=True)
+        self.b_bare.setText("Только трубы")
+        self.b_bare.setChecked(st.cfg.get("bare", True))
+        self.b_cmp = IconButton("compare", "Сравнить: схема до последней правки и сейчас", self.set_compare, check=True)
+        top.addWidget(self.b_bare)
+        top.addWidget(self.b_cmp)
         self.b_move = IconButton("move", "Двигать мышью узлы, подписи, выноски и таблицы. Двойной щелчок — вернуть на место", self.set_moving, check=True)
         self.b_stat = IconButton("status", "Статус подбора: зелёный — подобрано, жёлтый — предварительно, красный — нет марки", self.draw_status, check=True)
         self.m_view = QMenu(self)
@@ -380,10 +391,13 @@ class Preview(QWidget):
         top.addWidget(self.b_move)
         top.addWidget(self.b_stat)
         top.addWidget(IconButton("layers", "Вид схемы: слои, формат, расстановка", menu=self.m_view))
-        top.addWidget(IconButton("minus", "Уменьшить", lambda: self.view.zoom(1 / 1.3)))
+        self.b_zoom = [IconButton("minus", "Уменьшить", lambda: self.view.zoom(1 / 1.3)), IconButton("plus", "Увеличить", lambda: self.view.zoom(1.3))]
+        top.addWidget(self.b_zoom[0])
         top.addWidget(IconButton("fit", "Весь лист (двойной щелчок по пустому месту)", self.whole))
-        top.addWidget(IconButton("plus", "Увеличить", lambda: self.view.zoom(1.3)))
+        top.addWidget(self.b_zoom[1])
         if not own:
+            self.b_place = IconButton("below", "Схема под полями или справа от них", self.ask_place.emit)
+            top.addWidget(self.b_place)
             top.addWidget(IconButton("window", "Схема в отдельном окне, например на втором мониторе (Ctrl+Shift+W)", self.ask_window.emit))
         v.addWidget(strip)
         self.need = NeedBar(st)
@@ -399,6 +413,7 @@ class Preview(QWidget):
         self.toast = label("", "toast", True)
         self.toast.setParent(self.view)
         self.toast.hide()
+        self.toast.linkActivated.connect(lambda _: (self.b_cmp.setChecked(True), self.set_compare()))
         self.t_toast = QTimer(self, singleShot=True, interval=6000)
         self.t_toast.timeout.connect(self.toast.hide)
         self.view.installEventFilter(self)
@@ -425,16 +440,7 @@ class Preview(QWidget):
                 self.pages = sheet.compose(self.st.project, r, self.fmt)
             except ValueError as e:
                 self.msg = str(e)
-        names = [a.tab for a in self.pages]
-        cur = self.tabs.currentIndex()
-        self.tabs.blockSignals(True)
-        while self.tabs.count() > len(names):
-            self.tabs.removeTab(self.tabs.count() - 1)
-        for i, n in enumerate(names):
-            self.tabs.setTabText(i, n) if i < self.tabs.count() else self.tabs.addTab(n)
-        if 0 <= cur < len(names):
-            self.tabs.setCurrentIndex(cur)
-        self.tabs.blockSignals(False)
+        self.tabs.fill(self.pages)
         self.view.result = r if r.ok else None
         n, old, was = self.seen
         now = self.pages[0].fmt if self.pages else ""
@@ -444,12 +450,17 @@ class Preview(QWidget):
             if was and now and was != now:
                 t.append(f"лист {was} → {now}")
             if t:
-                self.say("Изменилось: " + "; ".join(t[:4]) + (f"; и ещё {len(t) - 4}" if len(t) > 4 else ""))
+                if not self.b_cmp.isChecked():                                      # пока сравнивают, «было» не сдвигается вслед за правками
+                    self.before = self.now
+                self.say("Изменилось: " + "; ".join(t[:4]) + (f"; и ещё {len(t) - 4}" if len(t) > 4 else ""), "Сравнить" if self.before and not self.b_cmp.isChecked() else "")
                 self.view.flash(keys)
         elif n != self.st.opened:
             self.card.close_()
             self.view.flash(set())
             self.toast.hide()
+            self.before = None
+            self.b_cmp.setChecked(False)
+        self.now = self.pages[0] if self.pages else None
         self.fill_parts()
         self.draw()
         self.card.refresh() if self.card.isVisible() or self.card.key else None
@@ -472,13 +483,41 @@ class Preview(QWidget):
     def draw(self) -> None:
         i = max(self.tabs.currentIndex(), 0)
         self.draw_status(False)
-        self.view.show_page(self.pages[i] if i < len(self.pages) else None, self.msg)
-        self.pins()
         on = bool(self.pages) and i == 0
-        for w in (self.b_move, self.b_stat, self.parts):
+        self.view.show_page(self.face(self.pages[i]) if i < len(self.pages) else None, self.msg)
+        cmp_ = on and self.b_cmp.isChecked() and self.before is not None
+        self.view.compare(self.face(self.before) if cmp_ else None)
+        self.pins()
+        for w in (self.b_move, self.b_stat, self.parts, self.b_bare):
             w.setEnabled(on)
+        self.b_cmp.setEnabled(on and self.before is not None)
         if not on:
             self.card.hide()
+
+    def face(self, pg: Any) -> Any:
+        """Лист так, как его показывают: целиком или только трубы. Двигают по целому листу: там видно, куда всё встанет."""
+        from vkcore import sheet
+        return sheet.bare(pg) if pg.scheme and self.b_bare.isChecked() and not self.view.moving else pg
+
+    def set_bare(self) -> None:
+        self.st.cfg["bare"] = self.b_bare.isChecked()
+        self.st.save_cfg()
+        self.tabs.setCurrentIndex(0)
+        self.draw()
+
+    def set_compare(self) -> None:
+        self.tabs.setCurrentIndex(0)
+        if self.b_cmp.isChecked():
+            self.card.close_()
+            self.toast.hide()
+            self.say("Тяните черту: слева схема до правки, справа — сейчас. Можно править дальше. Выйти — Esc")
+        self.draw()
+
+    @property
+    def shown(self) -> Any:
+        """Схема в тех координатах, в каких она на экране."""
+        pg = self.view.page
+        return pg.scheme if pg and pg.scheme else self.st.result.scheme
 
     def draw_status(self, tell: bool = True) -> None:
         r = self.st.result
@@ -489,16 +528,18 @@ class Preview(QWidget):
             n = {k: sum(1 for t in st.values() if t == k) for k in select.STATUS}
             self.say("Позиции: " + ", ".join(f"{t} {n[k]}" for k, t in select.STATUS.items() if n[k]))
 
-    def say(self, text: str) -> None:
-        self.toast.setText(text)
+    def say(self, text: str, link: str = "") -> None:
+        """link — ссылка «Сравнить» в конце сообщения."""
+        self.plain = text + ("  " + link if link else "")
+        self.toast.setText(html.escape(text) + f"&nbsp; <a href='#' style='color:{C.ACC}'><b>{link}</b></a>" if link else text)
         self.place_toast()
         self.toast.show()
         self.t_toast.start()
 
     def place_toast(self) -> None:
-        w = min(self.toast.fontMetrics().horizontalAdvance(self.toast.text()) + 30, self.view.width() - 24)
+        w = min(self.toast.fontMetrics().horizontalAdvance(self.plain) + 34, self.view.width() - 24)
         self.toast.setFixedWidth(max(w, 60))
-        self.toast.adjustSize()
+        self.toast.setFixedHeight(max(self.toast.heightForWidth(self.toast.width()), self.toast.fontMetrics().height() + 14))
         self.toast.move(12, self.view.height() - self.toast.height() - 12)
 
     def eventFilter(self, o: Any, ev: Any) -> bool:
@@ -507,11 +548,20 @@ class Preview(QWidget):
                 self.place_toast()
             if self.card.isVisible():
                 self.card.adjust()
+            self.squeeze()
         return False
+
+    def squeeze(self) -> None:
+        """Рядом с полями места мало: у кнопок остаются только рисунки, масштаб меняют колесом."""
+        tight = self.width() < 860
+        self.tabs.squeeze(tight)
+        for b in self.b_zoom:
+            b.setVisible(not tight)
+        self.b_bare.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly if tight else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
 
     # ---------------------------------------------------------------- замечания
     def pins(self) -> None:
-        s = self.st.result.scheme
+        s = self.shown
         out = []
         for a in self.st.project.remarks if s else []:
             at = remarks.point(s, a)
@@ -521,17 +571,65 @@ class Preview(QWidget):
         self.view.update()
 
     def context(self, e: El | None, at: tuple[float, float], where: Any) -> None:
+        self.menu_for(e, at).exec(where)
+
+    def menu_for(self, e: El | None, at: tuple[float, float]) -> QMenu:
+        """Правая кнопка: всё, что можно сделать с элементом, не уходя со схемы."""
         m = QMenu(self)
-        m.addAction("Замечание здесь…", lambda: self.remark(e.key if e else "", at))
         if e:
-            m.addAction("Открыть параметры", lambda: self.picked(e))
-            m.addAction("Подбор оборудования", lambda: self.ask_select.emit(e.key))
+            m.addAction((f"Поз. {e.pos}. " if e.pos else "") + e.name + (f" — {e.model}" if e.model else "")).setEnabled(False)
+            m.addSeparator()
+            n = self.st.result.data["ps"]["n_work"] if self.st.result.data else 0
+            if e.kind == "pump" and "ps.n_work" in info.quick(e):
+                for k in (n + 1, n - 1):
+                    if 1 <= k <= 10:
+                        m.addAction(f"Рабочих насосов: {n} → {k}", lambda k=k: self.put("ps.n_work", k))
+            m.addAction("Параметры и быстрые правки", lambda: (self.view.select(e.key), self.picked(e)))
+            m.addAction("Выбрать марку…", lambda: self.ask_select.emit(e.key))
+            ps = [p for p in self.card.papers_of(e) if p.url]
+            if ps:
+                sub = m.addMenu("Документы")
+                for p in ps:
+                    sub.addAction(f"{p.kind}: {p.name}", lambda p=p: open_paper(self.st, p, self.window()))
+            if self.spec_row(e):
+                m.addAction("Показать в спецификации", lambda: self.to_spec(e))
+            u = self.unit_of(e)
+            if u:
+                m.addAction("Показать на плане помещения", lambda: self.ask_plan.emit(u))
+            m.addSeparator()
+        m.addAction("Замечание…" if e else "Замечание здесь…", lambda: self.remark(e.key if e else "", at))
         m.addSeparator()
-        m.addAction("Весь лист", self.whole)
-        m.exec(where)
+        m.addAction("Весь лист" if not self.b_bare.isChecked() else "Вся схема", self.whole)
+        return m
+
+    def put(self, key: str, v: Any) -> None:
+        self.st.project.set(key, v)
+        self.st.touch()
+
+    def unit_of(self, e: El) -> str:
+        """Агрегат на плане, в который входит элемент."""
+        pl = self.st.result.x.get("room")
+        return next((u.key for u in pl.units if e.key in u.keys), "") if pl else ""
+
+    def spec_row(self, e: El) -> tuple[int, Any] | None:
+        """Лист спецификации и строка с этой позицией."""
+        for i, pg in enumerate(self.pages):
+            if pg.scheme is None and pg.tab.startswith("Спец"):
+                t = next((t for t in pg.txts if t.s == e.pos and t.x < 60), None)
+                if t:
+                    return i, t
+        return None
+
+    def to_spec(self, e: El) -> None:
+        hit = self.spec_row(e)
+        if hit:
+            i, t = hit
+            self.tabs.setCurrentIndex(i)
+            pg = self.pages[i]
+            self.view.show_spot(QRectF(20, pg.h - t.y - 4.5, pg.w - 25, 9))
 
     def remark(self, key: str, at: tuple[float, float] | None = None, text: str = "") -> None:
-        s = self.st.result.scheme
+        s = self.shown
         if s is None:
             return
         if not text:
@@ -612,7 +710,11 @@ class Preview(QWidget):
     def set_moving(self) -> None:
         on = self.b_move.isChecked()
         self.view.moving, self.view.mov = on, None
+        if self.b_bare.isChecked():
+            self.draw()
+            self.view.whole()
         if on:
+            self.b_cmp.setChecked(False)
             self.card.close_()
             self.say("Тяните узлы, подписи, выноски и таблицы. Двойной щелчок — вернуть на место. Сдвиг сохраняется в проекте и попадает в DXF")
         self.view.update()
@@ -633,6 +735,11 @@ class Preview(QWidget):
         """Esc: закрыть карточку, выйти из режима. True — было что закрывать."""
         if self.card.isVisible():
             self.card.close_()
+            return True
+        if self.view.other:
+            self.b_cmp.setChecked(False)
+            self.toast.hide()
+            self.draw()
             return True
         if self.view.moving:
             self.b_move.setChecked(False)

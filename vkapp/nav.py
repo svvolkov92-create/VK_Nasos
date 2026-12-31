@@ -5,13 +5,14 @@ from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import QHeaderView, QTreeWidget, QTreeWidgetItem
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QHeaderView, QMenu, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from vkcore import docs
 from vkcore.project import Project
 from vkcore.result import ERROR, WARN, Result
 
 from .style import C, lum
+from .widgets import IconButton, button, icon
 
 STAGES = [("Объект и ТУ", ["quick", "obj", "bld", "tu", "inlet"]), ("Потребители и зоны", ["zones", "cons", "gvs"]), ("Системы", ["fire", "wt", "ps", "room", "pref"]), ("Расчёт и подбор", ["calc", "select", "papers"]),
           ("Схема и выпуск", ["scheme", "journal", "docs"]), ("Справочники", ["db", "norms", "rules"])]
@@ -149,6 +150,107 @@ class Nav(QTreeWidget):
                 top.setForeground(1, QColor(C.NAV_MUT))
 
 
+class RailButton(IconButton):
+    """Этап одним значком: справа вверху — сколько на нём вопросов."""
+
+    def __init__(self, name: str, tip: str, fn: Any):
+        self.n, self.bad, self.here = 0, False, False
+        super().__init__(name, tip, fn)
+        self.setObjectName("rail")
+
+    def paint_icon(self) -> None:
+        self.setIcon(icon(self.name_, C.NAV_SELI if self.here else C.NAV_INK))
+
+    def say(self, n: int, bad: bool, here: bool) -> None:
+        self.n, self.bad, self.here = n, bad, here
+        self.setProperty("st", "on" if here else "")
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.paint_icon()
+        self.update()
+
+    def paintEvent(self, e: Any) -> None:
+        super().paintEvent(e)
+        if self.n:
+            q = QPainter(self)
+            q.setRenderHint(QPainter.RenderHint.Antialiasing)
+            f = QFont(self.font())
+            f.setPixelSize(10)
+            f.setBold(True)
+            q.setFont(f)
+            t = str(self.n) if self.n < 100 else "99+"
+            w = max(q.fontMetrics().horizontalAdvance(t) + 7, 15)
+            b = QRectF(self.width() - w - 1, 1, w, 14)
+            q.setPen(Qt.PenStyle.NoPen)
+            q.setBrush(QColor(C.NAV_ERR if self.bad else C.NAV_WRN))
+            q.drawRoundedRect(b, 7, 7)
+            q.setPen(QColor(C.NAV))
+            q.drawText(b, Qt.AlignmentFlag.AlignCenter, t)
+
+
+class Side(QFrame):
+    """Меню целиком или узкой полосой значков."""
+    folded = Signal(bool)
+
+    def __init__(self, nav: Nav, folded: bool):
+        super().__init__()
+        self.setObjectName("side")
+        self.nav = nav
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
+        self.full, self.rail = QWidget(), QWidget()
+        v = QVBoxLayout(self.full)
+        v.setContentsMargins(0, 0, 0, 6)
+        v.setSpacing(0)
+        v.addWidget(nav, 1)
+        b = button("«  Свернуть меню", lambda: self.fold(True), "side")
+        b.setToolTip("Оставить только значки: полям и схеме достанется больше места (Ctrl+B)")
+        v.addWidget(b)
+        self.v = QVBoxLayout(self.rail)
+        self.v.setContentsMargins(4, 8, 4, 6)
+        self.v.setSpacing(4)
+        h.addWidget(self.full)
+        h.addWidget(self.rail)
+        self.bs: list[tuple[RailButton, list[str]]] = []
+        self.set(folded)
+
+    def build(self) -> None:
+        for name, keys in zip(("folder", "tiles", "house", "people", "pump", "calc", "doc", "book"), [["objects"], ["home"], *(ks for _, ks in STAGES)], strict=True):
+            i = len(self.bs) - 2
+            b = RailButton(name, STAGES[i][0] if i >= 0 else self.nav.items[keys[0]].text(0), lambda i=i, ks=keys: self.menu(i) if i >= 0 else self.nav.go(ks[0]))
+            b.setIconSize(QSize(20, 20))
+            self.v.addWidget(b)
+            self.bs.append((b, keys))
+        self.v.addStretch(1)
+        self.v.addWidget(RailButton("right", "Развернуть меню (Ctrl+B)", lambda: self.fold(False)))
+
+    def items(self, i: int) -> QMenu:
+        """Страницы этапа: то, что в развёрнутом меню видно под его названием."""
+        m = QMenu(self)
+        for k in STAGES[i][1]:
+            s, n = self.nav.states.get(k, ("", 0))
+            m.addAction(mark(s) if s else QIcon(), self.nav.items[k].text(0) + (f"  ({n})" if n else ""), lambda k=k: self.nav.go(k))
+        return m
+
+    def menu(self, i: int) -> None:
+        b = self.bs[i + 2][0]
+        self.items(i).exec(b.mapToGlobal(b.rect().topRight()))
+
+    def fold(self, on: bool) -> None:
+        self.set(on)
+        self.folded.emit(on)
+
+    def set(self, on: bool) -> None:
+        self.full.setVisible(not on)
+        self.rail.setVisible(on)
+
+    def refresh(self, here: str) -> None:
+        for b, keys in self.bs:
+            ss = [self.nav.states.get(k, ("", 0)) for k in keys]
+            b.say(sum(n for _, n in ss), any(s == "err" for s, _ in ss), here in keys)
+
+
 def left(p: Project, r: Result) -> list[tuple[str, str, str]]:
     """Что осталось: (состояние, текст, страница). Сначала то, без чего нет расчёта."""
     out = [("err", c.title, f"{c.page}#{c.fix}" if c.fix else c.page) for c in r.journal if c.level == ERROR]
@@ -169,4 +271,4 @@ def left(p: Project, r: Result) -> list[tuple[str, str, str]]:
     return out
 
 
-__all__ = ["Nav", "STAGES", "ORDER", "state", "left", "mark", "Any"]
+__all__ = ["Nav", "Side", "STAGES", "ORDER", "state", "left", "mark", "Any"]

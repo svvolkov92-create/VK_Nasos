@@ -91,7 +91,7 @@ class Settings(QDialog):
         self.c_acc = self.combo(v, "Акцент прежних тем", [(k, a[0]) for k, a in ACCENTS.items()], self.st.cfg.get("accent", "orange"), style("accent"))
         self.c_acc.setEnabled(self.st.cfg.get("theme") in OLD)
         v.addWidget(label("В «Синьке» и «Чёрном поле» лист схемы на экране тёмный, в остальных темах белый. DXF и документы от темы не зависят.", "sub", True))
-        self.combo(v, "Схема рядом с данными", [("right", "справа"), ("below", "снизу")], self.st.cfg.get("place", "right"), lambda x: (self.cfg("place", x), self.win.place()))
+        self.combo(v, "Схема рядом с данными", [("auto", "сама: длинный лист — снизу"), ("right", "справа"), ("below", "снизу")], self.st.cfg.get("place", "auto"), lambda x: (self.cfg("place", x), self.win.place()))
         v.addWidget(label("Ширину панелей меняйте, перетаскивая границу. Режим «данные / вместе / схема» запоминается для каждой страницы.", "sub", True))
 
     def fresh(self, v: QVBoxLayout) -> None:

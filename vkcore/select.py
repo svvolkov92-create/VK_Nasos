@@ -248,6 +248,7 @@ class Family:
     title: str
     els: list[Any]
     marks: list[str]               # какие марки уже стоят, без диаметров
+    key: str = ""                  # вид изделия: по нему набор марок находит группу в другом проекте
 
     @property
     def dns(self) -> list[float]:
@@ -269,7 +270,7 @@ def families(r: Result) -> list[Family]:
     for e in r.scheme.els:
         if e.counted and str(e.params.get("position", "")) not in r.positions:
             itype = e.params.get("itype") if e.block == "DATCHIK" else None          # реле и датчики — разные группы
-            out.setdefault(e.block + (itype or ""), Family(e.block, ITYPE.get(itype or "") or FAMILY.get(e.block, e.name.split(" DN")[0]), [], [])).els.append(e)
+            out.setdefault(e.block + (itype or ""), Family(e.block, ITYPE.get(itype or "") or FAMILY.get(e.block, e.name.split(" DN")[0]), [], [], e.block + (itype or ""))).els.append(e)
     for f in out.values():
         f.marks = list(dict.fromkeys(f"{e.maker} {series_of(e.model)}".strip() for e in f.els if e.model))
     return sorted(out.values(), key=lambda f: -len(f.els))
@@ -292,15 +293,19 @@ def series(f: Family, items: Any) -> list[tuple[str, str, int]]:
     return sorted(((m, s, c) for (m, s), c in n.items()), key=lambda a: (-a[2], a[0], a[1]))
 
 
+def cover(f: Family, maker: str, name: str, items: Any) -> list[tuple[Any, dict]]:
+    """Каким изделиям группы серия подходит и какой записью базы."""
+    rows = items(f.els[0].kind)
+    out = ((e, next((o.rec for o in candidates(rows, e) if o.ok and (o.rec.get("maker") or "", series_of(o.rec["model"])) == (maker, name)), None)) for e in f.els)
+    return [(e, rec) for e, rec in out if rec]
+
+
 def put_series(elements: dict[str, dict], f: Family, maker: str, name: str, items: Any) -> int:
     """Поставить серию всем изделиям группы, где есть нужный диаметр. Остальные не трогаются. Возвращает число заполненных."""
-    n, rows = 0, items(f.els[0].kind)
-    for e in f.els:
-        o = next((o for o in candidates(rows, e) if o.ok and (o.rec.get("maker") or "", series_of(o.rec["model"])) == (maker, name)), None)
-        if o:
-            elements.setdefault(e.key, {}).update(element_edit(e, o.rec))
-            n += 1
-    return n
+    found = cover(f, maker, name, items)
+    for e, rec in found:
+        elements.setdefault(e.key, {}).update(element_edit(e, rec))
+    return len(found)
 
 
 def put_own(elements: dict[str, dict], f: Family, maker: str, name: str) -> int:
