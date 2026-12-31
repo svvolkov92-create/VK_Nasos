@@ -6,6 +6,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from .motor import settle
+
 KINDS = {"pump": "Насосы", "meter": "Счётчики воды", "filter": "Фильтры", "valve": "Запорная арматура",
          "evalve": "Электрозатворы", "check": "Обратные клапаны", "flex": "Гибкие вставки", "prv": "Регуляторы давления", "tank": "Баки",
          "wt": "Водоподготовка", "pipe": "Трубы", "kip": "КИП", "drain": "Дренажные насосы", "fire": "Пожарное оборудование"}
@@ -13,10 +15,13 @@ COMMON = [("maker", "Производитель"), ("model", "Марка"), ("ar
           ("doc", "Документ (ГОСТ/ТУ)"), ("dn", "DN"), ("pn", "PN, бар"), ("conn", "Присоединение"), ("size", "Габариты"),
           ("mass", "Масса, кг"), ("url", "Ссылка"), ("source", "Источник"), ("date", "Дата каталога"),
           ("verified", "Проверено (да/нет)")]
+MOTOR = [("u", "Напряжение, В"), ("ph", "Фаз"), ("f", "Частота сети, Гц"), ("i", "Ток номинальный, А"), ("p1", "Мощность из сети P1, кВт"), ("cos", "cos φ"), ("eff", "КПД двигателя, %"),
+         ("ik", "Пусковой ток, раз к номинальному"), ("rpm", "Обороты, 1/мин"), ("ip", "Степень защиты IP"), ("ins", "Класс изоляции"), ("ie", "Класс энергоэффективности"), ("starts", "Пусков в час, не больше"),
+         ("est", "Оценка, не данные изготовителя (поля: i cos eff ik rpm)"), ("msrc", "Источник данных двигателя")]
 EXTRA: dict[str, list[tuple[str, str]]] = {
     "pump": [("series", "Серия"), ("q", "Q номинальная, м³/ч"), ("h", "H номинальный, м"), ("n", "P2, кВт"),
              ("qh", "Кривая Q–H: Q;H через |"), ("qn", "Кривая Q–N: Q;кВт через |"), ("qnpsh", "Кривая Q–NPSH: Q;м через |"),
-             ("rpm", "Обороты, 1/мин"), ("u", "Напряжение, В"), ("i", "Ток, А"), ("noise", "Шум, дБА"),
+             *MOTOR, ("noise", "Шум, дБА"),
              ("t_max", "Температура до, °C"), ("qlow", "Наименьшая подача, м³/ч"), ("approx", "Кривая приближённая (да/пусто)")],
     "meter": [("mtype", "Тип: vane / turbine"), ("qmin", "Qmin, м³/ч"), ("qexp", "Эксплуатационный, м³/ч"),
               ("qn", "Qном, м³/ч"), ("qmax", "Qmax, м³/ч"), ("thr", "Порог, м³/ч"), ("s", "S, м/(л/с)²"),
@@ -24,7 +29,7 @@ EXTRA: dict[str, list[tuple[str, str]]] = {
     "filter": [("ftype", "Тип"), ("cell", "Ячейка, мм"), ("kv", "Kv, м³/ч")],
     "valve": [("vtype", "Тип"), ("drive", "Привод"), ("mat", "Материал"), ("kv", "Kv, м³/ч")],
     "flex": [("t_max", "Температура до, °C")],
-    "evalve": [("n", "Мощность, кВт"), ("u", "Напряжение, В"), ("t_open", "Время открытия, с"), ("fail", "При отключении")],
+    "evalve": [("n", "Мощность, кВт"), *(a for a in MOTOR if a[0] in ("u", "ph", "f", "i", "ip", "msrc")), ("t_open", "Время открытия, с"), ("fail", "При отключении")],
     "check": [("kv", "Kv, м³/ч"), ("p_open", "Давление открытия, бар")],
     "prv": [("kv", "Kv, м³/ч"), ("pmin", "Настройка от, бар"), ("pmax", "Настройка до, бар"),
             ("qmin", "Расход от, м³/ч"), ("qmax", "Расход до, м³/ч")],
@@ -34,12 +39,13 @@ EXTRA: dict[str, list[tuple[str, str]]] = {
              ("method", "steel / polymer"), ("m1", "Масса 1 м, кг")],
     "kip": [("itype", "Прибор"), ("range", "Диапазон"), ("cls", "Класс точности"), ("out", "Сигнал"), ("diff", "Дифференциал, бар"),
             ("pmin", "Предел от, бар"), ("pmax", "Предел до, бар"), ("qmin", "Расход от, м³/ч"), ("qmax", "Расход до, м³/ч"), ("t_max", "Среда до, °C")],
-    "drain": [("q", "Q номинальная, м³/ч"), ("h", "H номинальный, м"), ("n", "P2, кВт"), ("qh", "Кривая Q–H: Q;H через |"), ("u", "Напряжение, В"),
+    "drain": [("q", "Q номинальная, м³/ч"), ("h", "H номинальный, м"), ("n", "P2, кВт"), ("qh", "Кривая Q–H: Q;H через |"), *MOTOR,
               ("free", "Проход частиц, мм"), ("t_max", "Температура до, °C")],
     "fire": [("ftype", "Изделие"), ("xi", "Коэффициент потерь ξ·10⁷")],
 }
+MOTORS = 4                       # выпуск каталога, где у насосов появились данные двигателей
 CURVES = {"qh", "qn", "qnpsh"}
-TEXTS = {"series", "mtype", "s_note", "ftype", "vtype", "drive", "mat", "fail", "method", "range", "cls", "out", "approx", "itype", "diff"}
+TEXTS = {"series", "mtype", "s_note", "ftype", "vtype", "drive", "mat", "fail", "method", "range", "cls", "out", "approx", "itype", "diff", "ip", "ins", "ie", "est", "msrc"}
 
 
 class EquipError(ValueError):
@@ -79,7 +85,7 @@ class EquipDB:
         self.con.execute(f"PRAGMA user_version = {ver:d}")
 
     def update_from(self, shipped: Path) -> int:
-        """Дописывает записи, которых не было в прежней поставке. Свои записи, правки и удаления пользователя не трогает."""
+        """Дописывает записи, которых не было в прежней поставке, и пустые поля двигателей. Свои записи, правки и удаления пользователя не трогает."""
         src = sqlite3.connect(shipped)
         try:
             have, new = (c.execute("PRAGMA user_version").fetchone()[0] for c in (self.con, src))
@@ -87,6 +93,7 @@ class EquipDB:
                 return 0
             cols = "kind, " + ", ".join(k for k, _ in COMMON) + ", extra"
             rows = src.execute(f"SELECT {cols} FROM equipment WHERE id IN (SELECT rid FROM since WHERE ver > ?) ORDER BY id", (have,)).fetchall()
+            motors = src.execute("SELECT kind, maker, model, extra FROM equipment WHERE kind IN ('pump', 'drain', 'evalve')").fetchall() if have < MOTORS else []
         finally:
             src.close()
         with self.con:                               # общая база: второй запуск ждёт первого и видит уже новый номер
@@ -96,8 +103,27 @@ class EquipDB:
             mine = {tuple(r) for r in self.con.execute("SELECT kind, maker, model FROM equipment")}
             add = [r for r in rows if (r[0], r[1], r[2]) not in mine]
             self.con.executemany(f"INSERT INTO equipment({cols}) VALUES({','.join('?' * (len(COMMON) + 2))})", add)
+            fixed = self.motors(motors)
             self.con.execute(f"PRAGMA user_version = {new:d}")
-        return len(add)
+        return len(add) + fixed
+
+    def motors(self, rows: list[Any]) -> int:
+        """Данные двигателей к записям, которые были у пользователя раньше. Мощность он поменял — двигатель другой, запись не трогаем."""
+        ship = {(k, a, b): json.loads(x) for k, a, b, x in rows}
+        n = 0
+        for rid, kind, maker, model, x in self.con.execute("SELECT id, kind, maker, model, extra FROM equipment WHERE kind IN ('pump', 'drain', 'evalve')").fetchall() if ship else []:
+            mine, s = json.loads(x or "{}"), ship.get((kind, maker, model))
+            if s is None or mine.get("n") != s.get("n") or mine.get("msrc"):
+                continue
+            new = {k: s[k] for k, _ in MOTOR if s.get(k) is not None and mine.get(k) in (None, "")}
+            if s.get("u") == 400 and mine.get("u") == 380:             # было общее 380, ток изготовитель даёт при 400
+                new["u"] = 400
+            if new.get("est"):
+                new["est"] = " ".join(k for k in new["est"].split() if k in new)
+            if new:
+                self.con.execute("UPDATE equipment SET extra = ? WHERE id = ?", (json.dumps({**mine, **new}, ensure_ascii=False), rid))
+                n += 1
+        return n
 
     def close(self) -> None:
         self.con.close()
@@ -174,7 +200,8 @@ class EquipDB:
         known = {k for k, _ in COMMON + EXTRA[kind]}
         if "model" not in keys or not set(keys) - {None} <= known:
             raise EquipError(f"строка 2 должна содержать служебные имена полей — возьмите шаблон «{KINDS[kind]}» из программы")
-        have = {(r["maker"], r["model"]): r["id"] for r in self.items(kind)}
+        old = {r["id"]: r for r in self.items(kind)}
+        have = {(r["maker"], r["model"]): i for i, r in old.items()}
         num = known - TEXTS - CURVES - {"maker", "model", "article", "name", "doc", "conn", "size", "url", "source", "date",
                                         "verified"}
         add = upd = 0
@@ -203,6 +230,7 @@ class EquipDB:
                 rid = have.get((rec.get("maker"), rec.get("model")))
                 if rid:
                     rec["id"] = rid
+                    settle(old[rid], rec)
                 self.put(kind, rec, commit=False)
                 add, upd = (add, upd + 1) if rid else (add + 1, upd)
             except (EquipError, ValueError) as e:

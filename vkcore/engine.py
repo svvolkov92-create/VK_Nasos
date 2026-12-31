@@ -11,7 +11,7 @@ from . import flows as FL
 from . import house, reserve, water
 from . import hydraulics as HY
 from . import pumps as P
-from .equipdb import EquipDB
+from .equipdb import MOTOR, EquipDB
 from .gaps import Gap, complete, fix_for, page_of, shown
 from .norms import Norms, fire_height, interp, jet_height, jets_by_norm
 from .project import ASSUMED, Project
@@ -363,7 +363,7 @@ class Calc:
         pos.options = opts
         mine = self.p.selection.get(pos.key)
         if mine:
-            pos.chosen, pos.by_user = again(mine), True
+            pos.chosen, pos.by_user = again(self.fresh(mine) if pos.kind == "pump" else mine), True
         else:
             pos.chosen = next((o for o in opts if o.ok and not o.rank[0]), None) or next((o for o in opts if o.ok), None)
         self.r.positions[pos.key] = pos
@@ -371,6 +371,11 @@ class Calc:
         if ch and not ch.rec.get("verified"):
             self.r.x.setdefault("unverified_equipment", []).append(f"{ch.rec['maker']} {ch.rec['model']}")
         return ch
+
+    def fresh(self, rec: dict) -> dict:
+        """Копия насоса в проекте старше данных о двигателе — дописать их из базы, если это тот же насос."""
+        now = None if rec.get("msrc") else next((a for a in self.db.items("pump") if (a["maker"], a["model"], a.get("n")) == (rec.get("maker"), rec.get("model"), rec.get("n"))), None)
+        return {**rec, **{k: now[k] for k, _ in MOTOR if now.get(k) is not None}} if now else rec
 
     # ---------------------------------------------------------------- 4.4 напоры зон
     def net_loss(self, z: dict, s: str) -> float:
@@ -1283,6 +1288,7 @@ def once(p: Project, gaps: list[Gap], norms: Norms, db: EquipDB, rules: Rules, h
         base = c.r.x["base"] = {(a or "", b): {"model": b, "mass": m, "code": s or "", "verified": bool(v), "url": u, "source": o, "dn": d} for a, b, m, s, v, u, o, d in rows}
         c.r.scheme = build(p, c.r, rules)
         c.r.x["status"] = statuses(c.r, base)
+        c.r.x["power"] = {e.kind: a for e in c.r.scheme.els if e.kind in ("drain", "evalve") and e.model for a in db.items(e.kind) if (a["maker"] or "", a["model"]) == (e.maker or "", e.model)}
         if p.shifts:
             bad = overlaps(c.r.scheme)
             if bad:

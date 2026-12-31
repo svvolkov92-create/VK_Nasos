@@ -54,7 +54,7 @@ def seed(folder: Path) -> list[str]:
     try:
         n = db.update_from(data_dir() / "equipment.sqlite")
         if n:
-            done.append(f"оборудование: добавлено записей {n}")
+            done.append(f"оборудование: новых и дополненных записей {n}")
     except sqlite3.OperationalError:                       # общая база только для чтения или занята: работаем с тем, что есть
         logging.getLogger("vk").warning("каталог не обновлён", exc_info=True)
     finally:

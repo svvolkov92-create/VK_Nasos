@@ -8,7 +8,7 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLineEdit, QScrollArea, QVBoxLayout, QWidget
 
-from vkcore import select
+from vkcore import motor, select
 from vkcore.result import Position
 from vkcore.select import ZONE, Family, Pick
 from vkcore.units import fmt
@@ -191,7 +191,7 @@ class Trio(QWidget):
         r, m = a.o.rec, a.o.metrics
         v.addWidget(label(a.head, "sub", True))
         v.addWidget(label(f"{r['maker']} {r['model']}", "h2", True))
-        v.addWidget(label(f"{fmt(r.get('n'), 2, True)} кВт" + (f", масса {fmt(r['mass'], 0)} кг" if r.get("mass") else "")))
+        v.addWidget(label(f"{fmt(r.get('n'), 2, True)} кВт, {motor.short(r)}" + (f", масса {fmt(r['mass'], 0)} кг" if r.get("mass") else "")))
         v.addWidget(ZoneBar(m.get("zone")))
         for t, c, s in [*((t, C.OK, "+") for t in a.plus), *((t, C.WRN, "−") for t in a.minus)]:
             q = label(f"<span style='color:{c}'><b>{s}</b></span> {t}", "", True)

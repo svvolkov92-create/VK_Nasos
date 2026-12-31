@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import hydraulics as HY
+from .motor import motor
 from .net import Section
 from .result import Result
 from .scheme import El
@@ -108,6 +109,9 @@ def element(r: Result, e: El) -> list[Row]:
         if ch and ch.metrics.get("eta"):
             out.append(("КПД", f"{fmt(ch.metrics['eta'] * 100, 0)} %"))
         out.append(("Двигатель", f"{fmt(g.p_motor, 2, True)} кВт" + (f", на валу {fmt(g.p_shaft / 1000)} кВт" if g.p_shaft else "")))
+        if ch:
+            m = motor(ch.rec)
+            out += [(t, v) for t, v in (("Питание", ", ".join(a for a in (m.supply, f"{m.text('i', 2)} А" if m.i else "", f"cos φ {m.text('cos', 2)}" if m.cos else "") if a)), ("Пусковой ток", f"≈ {fmt(m.start, 0)} А при прямом пуске" if m.start else ""), ("Исполнение", m.body)) if v]
         if g.npsh_a is not None:
             out.append(("Кавитационный запас", f"{fmt(g.npsh_a, 1)} м" + (f", насосу нужно {fmt(g.npsh_r, 1)} м" if g.npsh_r else "")))
     elif q and q.kind == "meter" and ch:

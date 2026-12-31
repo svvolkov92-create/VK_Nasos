@@ -13,6 +13,7 @@ from .charts import pump_chart
 from .docx_kit import MISSING, ORANGE, YELLOW, Blank, HtmlKit, Kit, fields, render
 from .engine import Calc
 from .gaps import BLANK, page_of
+from .motor import motor
 from .norms import Norms, fire_height
 from .project import ASSUMED, Project, today
 from .result import ERROR, Option, Position, PumpGroup, Result
@@ -21,6 +22,7 @@ from .select import STATUS, verdict
 from .units import LS, M3H, M_PER_MPA, elev, fmt, ranges
 
 Row = tuple[str, str, Any]              # ключ, показатель, значение (None — заполнить)
+NEAR = "≈ — оценка по типовым данным двигателей той же мощности и класса: изготовитель этих чисел не публикует. Перед выбором автомата и кабеля сверьте их с табличкой двигателя."
 SECTIONS = {"ЭОМ": "Электроснабжение", "АК": "Автоматизация, связь, пожарная сигнализация (АК, СС, АПС)", "АР": "Архитектурные решения", "КР": "Конструктивные решения", "ОВ": "Отопление и вентиляция",
             "ТМ": "Тепломеханические решения (ИТП)", "ПБ": "Пожарная безопасность", "НВ": "Наружные сети водоснабжения и канализации (НВ, НК)", "РСО": "Ресурсоснабжающая организация"}
 
@@ -356,6 +358,53 @@ def power_class(p: Project, r: Result) -> str:
     return ("II" if high else "III") + " (СП 30.13330.2020, п. 13.20)"
 
 
+def electro(g: PumpGroup, rec: dict[str, Any], cls: str) -> list[Row]:
+    """Строки задания ЭОМ на одну насосную группу. Насос не выбран — пустые места."""
+    m, t, out = motor(rec), g.title, []
+
+    def row(k: str, title: str, v: Any) -> None:
+        out.append((f"{g.key}.{k}", f"{t}: {title}", v))
+    ia, work, all_ = m.start, g.n_work, g.n_work + g.n_res
+    soft, near = g.vfd, "≈ " if m.est & {"i", "ik"} else ""
+    row("m", "насос", f"{rec['maker']} {rec['model']}" if rec else None)
+    row("n", "рабочих / резервных, шт.", f"{work} / {g.n_res}")
+    row("p", "мощность одного двигателя, кВт", ("мокрый ротор" if m.wet else fmt(g.p_motor, 2, True)) if g.p_motor else None)
+    row("p1", "мощность одного насоса из сети, кВт", m.text("p1", 3 if m.wet else 2))
+    row("u", "питание", m.supply)
+    row("i", "номинальный ток одного насоса, А", m.text("i", 2))
+    row("cos", "cos φ", m.text("cos", 2) or ("изготовитель не даёт" if rec else None))
+    if not m.wet:
+        row("eff", "КПД двигателя, %", m.text("eff"))
+        row("ik", "пусковой ток при прямом пуске, А", f"{near}{fmt(ia, 0)}" if ia else None)
+        row("rpm", "обороты при 50 Гц, 1/мин", m.text("rpm", 0))
+    row("reg", "пуск и регулирование", ("преобразователь частоты, пуск плавный" + (f"; рабочая частота около {fmt(g.ratio * m.f, 0)} Гц" if g.ratio else "")) if soft else "без регулирования" if m.wet else "без преобразователя частоты")
+    row("ip", "исполнение", m.body or ("изготовитель не даёт" if rec else None))
+    if m.starts:
+        row("h", "пусков в час, не больше", fmt(m.starts, 0))
+    row("s", "мощность группы: все / рабочие, кВт", f"{fmt(g.p_motor * all_, 3 if m.wet else 2, True)} / {fmt(g.p_motor * work, 3 if m.wet else 2, True)}" if g.p_motor else None)
+    row("si", "ток рабочих насосов, А", ("≈ " if "i" in m.est else "") + fmt(m.i * work, 1) if m.i else None)
+    row("c", "категория надёжности", "I (СП 10.13130.2020, п. 12.5)" if g.fire else cls)
+    return out
+
+
+def task_table(k: Any, rows: list[tuple[str, str, Any]], changed: set[str] | None = None, size: float = 9) -> None:
+    """Задание таблицей. Насосные группы — столбцами: электрику нужна строка «ток» по всем насосам сразу."""
+    keys, changed = [a[:-4] for a, _, _ in rows if a.endswith(".reg")], changed or set()
+    for i in range(0, len(keys), 4):
+        part = keys[i:i + 4]
+        cells = {a: (t, v) for a, t, v in rows if a.rpartition(".")[0] in part}
+        lines = dict.fromkeys(a.rpartition(".")[2] for a in cells)
+        names = {a.rpartition(".")[2]: t.partition(": ")[2] for a, (t, _) in cells.items()}
+        head = [cells[g + ".reg"][0].partition(": ")[0].removeprefix("Насосная установка ") for g in part]
+        w = 128 / len(part)
+        k.table(["Насосы", *(h[:1].upper() + h[1:] for h in head)], [[names[n][:1].upper() + names[n][1:], *(cells.get(f"{g}.{n}", ("", "—"))[1] for g in part)] for n in lines], [52, *[w] * len(part)],
+                {(y, x): ORANGE for y, n in enumerate(lines) for x, g in enumerate(part, 1) if cells.get(f"{g}.{n}", ("",))[0] in changed}, size=9)
+    rest = [(a, t, v) for a, t, v in rows if a.rpartition(".")[0] not in keys]
+    k.table(["Показатель", "Значение"], [[t, v] for _, t, v in rest], [95, 85], {(i, -1): ORANGE for i, (_, t, _) in enumerate(rest) if t in changed}, size=size)
+    if any(str(v).startswith("≈") for a, _, v in rows if a.rpartition(".")[0] in {*keys, "dr", "ez"}):
+        k.p(NEAR, small=True)
+
+
 def tasks(p: Project, r: Result) -> dict[str, list[Row]]:
     return {sec: filled(p, sec, rows) for sec, rows in _tasks(p, r).items()}
 
@@ -368,13 +417,21 @@ def _tasks(p: Project, r: Result) -> dict[str, list[Row]]:
     eo: list[Row] = []
     for g in r.groups:
         q = r.positions[g.key].chosen
-        rec = q.rec if q else {}
-        eo += [(g.key + ".n", f"{g.title}: рабочих / резервных, шт.", f"{g.n_work} / {g.n_res}"), (g.key + ".p", f"{g.title}: мощность одного двигателя, кВт", fmt(g.p_motor, 2, True) if g.p_motor else None), (g.key + ".u", f"{g.title}: напряжение, В", fmt(rec.get("u"), 0) if rec.get("u") else None),
-               (g.key + ".i", f"{g.title}: ток, А", fmt(rec["i"], 1) if rec.get("i") else None), (g.key + ".c", f"{g.title}: категория надёжности", "I (СП 10.13130.2020, п. 12.5)" if g.fire else power_class(p, r))]
+        eo += electro(g, q.rec if q else {}, power_class(p, r))
+    total, work = sum((g.p_motor or 0) * (g.n_work + g.n_res) for g in r.groups), sum((g.p_motor or 0) * g.n_work for g in r.groups)
+    if total:
+        eo += [("sum", "Мощность всех насосов с резервными, кВт", fmt(total, 2, True)), ("sum1", "Из них рабочих, с пожарными, кВт", fmt(work, 2, True))]
     if x["bypass_electro"]:
-        eo += [("ez.n", f"Электрозатвор {around(r)}, шт.", str(d["inlet"]["count"])), ("ez.p", "Электрозатвор: мощность, кВт", None), ("ez.c", "Электрозатвор: категория надёжности", "I")]
+        rec, m = x["power"].get("evalve") or {}, motor(x["power"].get("evalve") or {})
+        eo += [("ez.n", f"Электрозатвор {around(r)}, шт.", str(d["inlet"]["count"])), ("ez.p", "Электрозатвор: мощность, кВт", fmt(rec["n"], 3, True) if rec.get("n") else None)]
+        if rec:
+            eo += [("ez.u", "Электрозатвор: питание", m.supply), ("ez.i", "Электрозатвор: номинальный ток, А", m.text("i", 2) or "изготовитель не даёт")]
+        eo.append(("ez.c", "Электрозатвор: категория надёжности", "I"))
     if ro["pit"]:
-        eo += [("dr.n", "Дренажный насос: рабочих / резервных, шт.", "1 / 1"), ("dr.p", "Дренажный насос: мощность, кВт", None)]
+        rec, m = x["power"].get("drain") or {}, motor(x["power"].get("drain") or {})
+        eo += [("dr.n", "Дренажный насос: рабочих / резервных, шт.", "1 / 1"), ("dr.p", "Дренажный насос: мощность, кВт", fmt(rec["n"], 2, True) if rec.get("n") else None)]
+        if rec:
+            eo += [("dr.p1", "Дренажный насос: мощность из сети, кВт", m.text("p1", 2)), ("dr.u", "Дренажный насос: питание", m.supply), ("dr.i", "Дренажный насос: номинальный ток, А", m.text("i", 2))]
         if x.get("fire_group"):
             eo.append(("dr.c", "Дренажный насос: категория надёжности", "I — в подвальной пожарной насосной (СП 10.13130.2020, п. 12.23)"))
     if x.get("fire_group"):
@@ -483,7 +540,7 @@ def write_tasks(p: Project, r: Result, tpl: Path, folder: Path, only: set[str] |
 
         def build(k: Kit, now: dict = now, diff: list = diff, changed: set = changed, sec: str = sec, rev: int = rev, num: str = num) -> None:
             k.p(f"Раздел: {SECTIONS[sec]}. Задание № {num}, изменение {rev}.", bold=True)
-            k.table(["Показатель", "Значение"], [[a, v] for a, v in now.values()], [95, 85], {(i, -1): ORANGE for i, (a, _) in enumerate(now.values()) if a in changed}, size=10)
+            task_table(k, [(key, a, v) for key, (a, v) in now.items()], changed, 10)
             if diff:
                 k.h("Изменения: было — стало", 2)
                 k.table(["Показатель", "Было", "Стало"], diff, [80, 50, 50])
@@ -770,7 +827,7 @@ def preview(src: Project, r: Result, norms: Norms, base: Path) -> list[Doc]:
     def rows_doc(sec: str, title: str, rows: list[Row], raw: list[Row]) -> Callable[[HtmlKit], None]:
         def make(k: HtmlKit) -> None:
             k.title = title
-            k.table(["Показатель", "Значение"], [[a, place(p, sec, key, v)] for key, a, v in rows], [95, 85])
+            task_table(k, [(key, a, place(p, sec, key, v)) for key, a, v in rows])
             if any(v is None for _, _, v in raw):
                 k.p(CLICK, small=True)
         return make

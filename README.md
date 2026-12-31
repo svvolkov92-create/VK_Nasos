@@ -8,7 +8,7 @@
 
 | Папка | Что внутри |
 | --- | --- |
-| `vkcore/` | Расчётное ядро, без интерфейса: `flows` расходы, `hydraulics` трубы, `pumps` насосы, `engine` расчёт объекта, `select` подбор, `rules` правила схемы, `gaps` чего не хватает и чем заменено, `water` расчёт потребителей, `water_forms` две формы по нему: расчёт расходов и баланс, `insert` водомерная вставка, `room` и `room_sheet` компоновка помещения и лист плана, `clash` проверка на коллизии, `route` прокладка труб в обход, `piping` обвязка по плану: фитинги, опоры, материалы, потери, `flow` куда и с какой скоростью течёт вода, `house` сеть дома до диктующего прибора, `reserve` насосы ночью, резервуар и диафрагмы, `sizes` габариты, `scheme` единая модель схемы и раскладка, `sheet` лист, `dxf`, `docs`, `excelio`, `equipdb`, `papers` документы изготовителей и реестр, `fetch` их скачивание, `info` карточка элемента, `diff` журнал правок, `influence` важность допущений, `sets` наборы марок, `tu_text` разбор текста ТУ |
+| `vkcore/` | Расчётное ядро, без интерфейса: `flows` расходы, `hydraulics` трубы, `pumps` насосы, `engine` расчёт объекта, `select` подбор, `rules` правила схемы, `gaps` чего не хватает и чем заменено, `water` расчёт потребителей, `water_forms` две формы по нему: расчёт расходов и баланс, `insert` водомерная вставка, `room` и `room_sheet` компоновка помещения и лист плана, `clash` проверка на коллизии, `route` прокладка труб в обход, `piping` обвязка по плану: фитинги, опоры, материалы, потери, `flow` куда и с какой скоростью течёт вода, `house` сеть дома до диктующего прибора, `reserve` насосы ночью, резервуар и диафрагмы, `sizes` габариты, `scheme` единая модель схемы и раскладка, `sheet` лист, `dxf`, `docs`, `excelio`, `equipdb`, `papers` документы изготовителей и реестр, `fetch` их скачивание, `info` карточка элемента, `diff` журнал правок, `influence` важность допущений, `sets` наборы марок, `tu_text` разбор текста ТУ, `motor` электродвигатели |
 | `vkapp/` | Окно на PySide6 (Qt 6): `window`, `nav` этапы, `preview` и `view` живая схема, `pages_*` страницы, `room_view` план и 3D помещения, `panels` рисунки к исходным данным, `style` и `themes` темы, `mesh` форма арматуры и агрегатов в 3D, `grid` рисованная таблица, `papers_ui` документы изготовителей, `assumed` допущения по важности, `strip` строка главных чисел, `sheets` выбор листа, `thumbs` миниатюры объектов, `tu` вставка текста ТУ, `dialogs` настройки и поиск |
 | `data/` | Нормы, правила, база, шаблоны DOCX, шрифт, руководство. При первом запуске копируются в папку базы |
 | `tools/` | Скрипты, из которых собраны нормы, база, примеры, шаблоны и значок |
@@ -34,7 +34,7 @@ python main.py --selftest отчёт.txt                          # провер
 ```bat
 pip install -e .[dev]
 pyinstaller installer/vk.spec --noconfirm --distpath build/dist --workpath build/work
-makensis /DVERSION=0.17.0 /DROOT=%CD% /DDIST=%CD%\build\dist\VK-Konstruktor /DOUT=%CD%\setup.exe installer\setup.nsi
+makensis /DVERSION=0.18.0 /DROOT=%CD% /DDIST=%CD%\build\dist\VK-Konstruktor /DOUT=%CD%\setup.exe installer\setup.nsi
 ```
 
 Каждый push в `main` собирает установщик в GitHub Actions на Windows и публикует его в [Releases](https://github.com/svvolkov92-create/VK_Nasos/releases/latest). На Linux — `installer/build.sh` (Wine + Windows-Python + NSIS).

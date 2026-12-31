@@ -9,6 +9,7 @@ from typing import Any
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QTableWidgetItem, QVBoxLayout, QWidget
 
+from vkcore import motor
 from vkcore.equipdb import COMMON, CURVES, EXTRA, KINDS, TEXTS, EquipError, curve_text, parse_curve
 from vkcore.units import fmt, parse
 
@@ -50,12 +51,14 @@ class DbPage(Page):
 
     def text(self, k: str, r: dict) -> str:
         if k == "pump":
-            return f"Q={fmt(r.get('q'), 1)} м³/ч, H={fmt(r.get('h'), 1)} м, N={fmt(r.get('n'), 2, True)} кВт; кривая: {len(r.get('qh') or [])} т., NPSH: {'есть' if r.get('qnpsh') else 'нет'}"
+            return f"Q={fmt(r.get('q'), 1)} м³/ч, H={fmt(r.get('h'), 1)} м, N={fmt(r.get('n'), 2, True)} кВт, {motor.short(r)}; кривая: {len(r.get('qh') or [])} т., NPSH: {'есть' if r.get('qnpsh') else 'нет'}"
         if k == "meter":
             return f"{'крыльчатый' if r.get('mtype') == 'vane' else 'турбинный'}, Qmin {fmt(r.get('qmin'), 2)}, Qэкс {fmt(r.get('qexp'), 1)}, Qmax {fmt(r.get('qmax'), 0)} м³/ч, S={fmt(r.get('s'), 5, True)}"
         if k == "pipe":
             return f"{fmt(r.get('d'), 1, True)}×{fmt(r.get('s'), 1, True)} мм, {r.get('doc') or ''}"
-        return "; ".join(f"{t}: {r[a]}" for a, t in EXTRA[k] if r.get(a) not in (None, ""))
+        if k == "drain":
+            return f"Q={fmt(r.get('q'), 1)} м³/ч, H={fmt(r.get('h'), 1)} м, N={fmt(r.get('n'), 2, True)} кВт, {motor.short(r)}"
+        return "; ".join(f"{t}: {r[a]}" for a, t in EXTRA[k] if a != "msrc" and r.get(a) not in (None, ""))
 
     def refresh(self) -> None:
         assert self.st.db is not None
@@ -78,7 +81,9 @@ class DbPage(Page):
         dlg = RecDialog(k, rec, self)
         while dlg.exec():
             try:
-                self.st.db.put(k, dlg.value())
+                new = dlg.value()
+                motor.settle(rec or {}, new)
+                self.st.db.put(k, new)
                 self.done()
                 return
             except (EquipError, ValueError) as e:

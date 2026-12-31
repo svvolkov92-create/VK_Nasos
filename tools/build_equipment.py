@@ -5,12 +5,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from tools import motors  # noqa: E402
 from tools.catalog3 import fill  # noqa: E402
 from vkcore.equipdb import KINDS, EquipDB  # noqa: E402
 from vkcore.pumps import at  # noqa: E402
 
 path = ROOT / "data/equipment.sqlite"
-CATALOG = 3                                  # выпуск каталога: записи новее, чем в базе у пользователя, добавляются при обновлении
+CATALOG = 4                                  # выпуск каталога: записи новее, чем в базе у пользователя, добавляются при обновлении
 path.unlink(missing_ok=True)
 db = EquipDB(path)
 for s in json.loads((ROOT / "tools/pumps_source.json").read_text("utf-8"))["series"]:
@@ -141,7 +142,11 @@ old = db.con.execute("SELECT MAX(id) FROM equipment").fetchone()[0]
 # ---------------------------------------------------------------- выпуск 3: приборы, дренажные насосы, вторые изготовители
 fill(db)
 db.con.commit()
-db.mark_since(old, CATALOG)
+db.mark_since(old, 3)
+
+# ---------------------------------------------------------------- выпуск 4: двигатели к записям прежних выпусков
+motors.fill(db)
+db.con.execute(f"PRAGMA user_version = {CATALOG}")
 db.con.commit()
 print({k: len(db.items(k)) for k in KINDS})
 db.con.execute("VACUUM")
